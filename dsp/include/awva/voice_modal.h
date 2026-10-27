@@ -25,7 +25,10 @@
  *   (fully at release); the pedal is the sustain pedal (lifts the damper).
  * - vibraphone: pressing harder than a normal hold, or rotating the instrument (gyro), adds the
  *   motor tremolo. Wine glass: held pressure rubs the rim (sustained singing tone, level follows
- *   pressure); the other presets ignore pressure after the strike.
+ *   pressure); the other presets ignore pressure after the strike, unless `bow` is on: then
+ *   pressing harder than a normal hold (0.55) bows the bar's fundamental, per note: it sustains, and
+ *   swells back up gently towards `bow` x half a medium strike at full pressure (a bowed vibraphone
+ *   or marimba); a hold without a strike bows it from silence. The strike itself is unchanged.
  *
  * Safety: per-voice NaN/energy guard and reset, decay changes smoothed (no envelope kinks), master
  * one-block lookahead limiter at 4 and a final clamp at 7.5. No libm (polynomial exp2/sin/cos).
@@ -112,6 +115,12 @@ static constexpr real BOW_DAMP = 6.0f;                    // max extra damping b
 static constexpr real ENERGY_CAP = 9.0f;                  // soft cap on a voice's mode energy (sum |z|^2)
 static constexpr real ENERGY_BAD = 1e4f;                  // above this (or NaN) the voice is reset
 static constexpr real GATE_ENERGY = 1e-10f;               // released voice below this goes idle
+// expression: the bow (held pressure on a struck bar). Its amount is the pressure from BOWX_P0 (a
+// normal hold: none) to 1; it drives the fundamental only, never damps it (unlike the wine glass's rub)
+static constexpr real BOWX_P0 = 0.55f;
+static constexpr real BOWX_LVL = 0.5f;    // target amplitude at bow 1, full pressure: half a medium strike
+static constexpr real BOWX_GROW = 8.0f;   // its growth rate (1/s, about 70 dB/s at most) below the target
+static constexpr real BOWX_NOISE = 0.05f; // the bow hair: noise for an rms of this share of the target
 // master limiter threshold (host experiments: -DMODAL_LIMIT=...)
 #ifdef MODAL_LIMIT
 static constexpr real LIMIT = MODAL_LIMIT;
@@ -153,6 +162,7 @@ struct Params {
 	float rub;       // rub: rubbed level per unit pressure (wine glass; 0 = off)
 	float rubnoise;  // rub: noise share of the rubbed excitation
 	float model;     // model: the instrument (models[]: its partials and decays)
+	float bow;       // expression: held pressure bows the fundamental of a struck bar (0 = off)
 };
 static constexpr int NUM_PARAMS = (int)(sizeof(Params) / sizeof(float));
 
@@ -182,6 +192,7 @@ static constexpr awva::ParamDesc param_desc[NUM_PARAMS] = {
     {"rub", "rub", 0.0f, 1.0f, awva::ParamKind::continuous, AWVA_TEXT(modal, rub)},
     {"rubnoise", "rub", 0.0f, 0.3f, awva::ParamKind::continuous, AWVA_TEXT(modal, rubnoise)},
     {"model", "model", 0.0f, 5.0f, awva::ParamKind::steps, AWVA_TEXT(modal, model)},
+    {"bow", "expression", 0.0f, 1.0f, awva::ParamKind::continuous, AWVA_TEXT(modal, bow)},
 };
 
 struct VoiceState {
@@ -455,8 +466,10 @@ static inline void process_voice(Engine& e, int v, real trem_lfo) {
 
 	// --- rub (wine glass) -------------------------------------------------------------------------
 	const real rublev = Q.rub * rmax(pres - 0.05f, 0.0f);
-	const bool rubbing = held && rublev > 1e-4f;
 	const real bdamp = -BOW_DAMP * pres;
+	// --- bow (expression): the fundamental's target amplitude from the held pressure
+	const real bowt = Q.bow > 0.0f && held ? Q.bow * BOWX_LVL * Q.level * clampr((pres - BOWX_P0) * (1.0f / (1.0f - BOWX_P0)), 0.0f, 1.0f) : 0.0f;
+	const bool rubbing = (held && rublev > 1e-4f) || bowt > 1e-4f;
 
 	// --- partials -------------------------------------------------------------------------------
 	uint32_t mask = 0;
@@ -509,7 +522,14 @@ static inline void process_voice(Engine& e, int v, real trem_lfo) {
 		// decay: natural (per partial, over the keyboard), damper (stronger for high partials), rub
 		real sigma = rmax(e.sig_ref[k] * pitch_decay, SIGMA_MIN) + damp * (1.0f + f * (1.0f / 3000.0f));
 		real b = 0.0f;
-		if (rubbing && pt.bow > 0.0f) {
+		if (k == 0 && bowt > 1e-4f) { // the bow: drive below the target, never damp above it
+			const real T = bowt * fade;
+			const real mag2 = re * re + im * im;
+			const real beta = clampr(BOWX_GROW * (1.0f - mag2 / (T * T)), 0.0f, BOWX_GROW);
+			const real an = rmax(sigma * e.inv_sr, 1e-6f);
+			b = BOWX_NOISE * 1.7320508f * T * 2.0f * (an * rsqrt_fast(an));
+			sigma -= beta;
+		} else if (rubbing && pt.bow > 0.0f && rublev > 1e-4f) {
 			const real T = rublev * pt.bow * fade;
 			const real mag2 = re * re + im * im;
 			const real beta = clampr(BOW_GROW * (1.0f - mag2 / (T * T)), bdamp, BOW_GROW);

@@ -105,6 +105,11 @@
       "label": "Instrument",
       "icon": "instrument",
       "hover": "Which instrument: vibraphone, marimba, glockenspiel, church bell, kalimba or wine glass. Range steps 0 to 5."
+    },
+    "bow": {
+      "label": "Pressure bow",
+      "icon": "bow+press",
+      "hover": "Press harder than a normal hold and the note's fundamental is bowed: it sustains and swells back up gently, or sounds from silence without a strike. The strike stays as it is; 0 is off. Range 0 to 1."
     }
   }
 }

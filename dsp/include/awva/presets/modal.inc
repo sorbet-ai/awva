@@ -7,7 +7,7 @@
 // presets/modal/00-vibraphone.preset.json
 inline constexpr char factory_json_0[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "modal", "params_hash": "77b3f666"},
+  "engine": {"id": "modal", "params_hash": "e67b3855"},
   "title": "vibraphone",
   "heroes": ["hard", "decay", "upper", "keytrack", "hfdamp", "damper", "tremdepth", "rub"],
   "params": {
@@ -31,7 +31,8 @@ inline constexpr char factory_json_0[] = R"awva-preset({
     "tremthr": 0.7,
     "rub": 0,
     "rubnoise": 0.05,
-    "model": 0
+    "model": 0,
+    "bow": 0
   }
 }
 )awva-preset";
@@ -39,7 +40,7 @@ inline constexpr char factory_json_0[] = R"awva-preset({
 // presets/modal/01-marimba.preset.json
 inline constexpr char factory_json_1[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "modal", "params_hash": "77b3f666"},
+  "engine": {"id": "modal", "params_hash": "e67b3855"},
   "title": "marimba",
   "heroes": ["hard", "decay", "upper", "keytrack", "hfdamp", "damper", "tremdepth", "rub"],
   "params": {
@@ -63,7 +64,8 @@ inline constexpr char factory_json_1[] = R"awva-preset({
     "tremthr": 0.7,
     "rub": 0,
     "rubnoise": 0.05,
-    "model": 1
+    "model": 1,
+    "bow": 0
   }
 }
 )awva-preset";
@@ -71,7 +73,7 @@ inline constexpr char factory_json_1[] = R"awva-preset({
 // presets/modal/02-glockenspiel.preset.json
 inline constexpr char factory_json_2[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "modal", "params_hash": "77b3f666"},
+  "engine": {"id": "modal", "params_hash": "e67b3855"},
   "title": "glockenspiel",
   "heroes": ["hard", "decay", "upper", "keytrack", "hfdamp", "damper", "tremdepth", "rub"],
   "params": {
@@ -95,7 +97,8 @@ inline constexpr char factory_json_2[] = R"awva-preset({
     "tremthr": 0.7,
     "rub": 0,
     "rubnoise": 0.05,
-    "model": 2
+    "model": 2,
+    "bow": 0
   }
 }
 )awva-preset";
@@ -103,7 +106,7 @@ inline constexpr char factory_json_2[] = R"awva-preset({
 // presets/modal/03-bell.preset.json
 inline constexpr char factory_json_3[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "modal", "params_hash": "77b3f666"},
+  "engine": {"id": "modal", "params_hash": "e67b3855"},
   "title": "bell",
   "heroes": ["hard", "decay", "upper", "keytrack", "hfdamp", "damper", "tremdepth", "rub"],
   "params": {
@@ -127,7 +130,8 @@ inline constexpr char factory_json_3[] = R"awva-preset({
     "tremthr": 0.7,
     "rub": 0,
     "rubnoise": 0.05,
-    "model": 3
+    "model": 3,
+    "bow": 0
   }
 }
 )awva-preset";
@@ -135,7 +139,7 @@ inline constexpr char factory_json_3[] = R"awva-preset({
 // presets/modal/04-kalimba.preset.json
 inline constexpr char factory_json_4[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "modal", "params_hash": "77b3f666"},
+  "engine": {"id": "modal", "params_hash": "e67b3855"},
   "title": "kalimba",
   "heroes": ["hard", "decay", "upper", "keytrack", "hfdamp", "damper", "tremdepth", "rub"],
   "params": {
@@ -159,7 +163,8 @@ inline constexpr char factory_json_4[] = R"awva-preset({
     "tremthr": 0.7,
     "rub": 0,
     "rubnoise": 0.05,
-    "model": 4
+    "model": 4,
+    "bow": 0
   }
 }
 )awva-preset";
@@ -167,7 +172,7 @@ inline constexpr char factory_json_4[] = R"awva-preset({
 // presets/modal/05-wine-glass.preset.json
 inline constexpr char factory_json_5[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "modal", "params_hash": "77b3f666"},
+  "engine": {"id": "modal", "params_hash": "e67b3855"},
   "title": "wine glass",
   "heroes": ["hard", "decay", "upper", "keytrack", "hfdamp", "damper", "tremdepth", "rub"],
   "params": {
@@ -191,7 +196,8 @@ inline constexpr char factory_json_5[] = R"awva-preset({
     "tremthr": 0.7,
     "rub": 0.32,
     "rubnoise": 0.05,
-    "model": 5
+    "model": 5,
+    "bow": 0
   }
 }
 )awva-preset";

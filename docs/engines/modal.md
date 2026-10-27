@@ -65,6 +65,7 @@ Default: the value after `init()` (preset 0). The id is the component ABI's (FNV
 | `1ecd3be6` | `rub` | Rub | `rub` | rub | 0 | 1 | 0 | continuous | The level of the rubbed tone per unit of pressure, like a finger on a glass: 0 off. Range 0 to 1. |
 | `2f656620` | `rubnoise` | Rub noise | `rub+noise` | rub | 0 | 0.3 | 0.05 | continuous | How much of the rubbed tone is noise. Range 0 to 0.3. |
 | `b08b665a` | `model` | Instrument | `instrument` | model | 0 | 5 | 0 | steps | Which instrument: vibraphone, marimba, glockenspiel, church bell, kalimba or wine glass. Range steps 0 to 5. |
+| `73c682eb` | `bow` | Pressure bow | `bow+press` | expression | 0 | 1 | 0 | continuous | Press harder than a normal hold and the note's fundamental is bowed: it sustains and swells back up gently, or sounds from silence without a strike. The strike stays as it is; 0 is off. Range 0 to 1. |
 
 ## Cost and memory
 
@@ -74,7 +75,7 @@ Default: the value after `init()` (preset 0). The id is the component ABI's (FNV
 | channels | 1 (mono) |
 | CPU | 56.25 instructions a voice and frame (Cortex-M7 (FPv5-D16), gcc -O3, instructions counted under QEMU: 10 voices at 48 kHz, the engine's worst preset) |
 | tail | silent and idle within 5 s of the last release |
-| hot (the engine object) | 5.125 KB (5248 bytes) (on a 64-bit host) |
+| hot (the engine object) | 5.13281 KB (5256 bytes) (on a 64-bit host) |
 | stream (StreamMemory) | none |
 | bulk (BulkMemory) | none |
 

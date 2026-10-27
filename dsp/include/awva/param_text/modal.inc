@@ -5,6 +5,7 @@
 // modal's parameters for people: label, hover text, icon (AWVA_TEXT, awva/params.h).
 #pragma once
 
+#define AWVA_TEXT_modal_bow "Pressure bow", "Press harder than a normal hold and the note's fundamental is bowed: it sustains and swells back up gently, or sounds from silence without a strike. The strike stays as it is; 0 is off. Range 0 to 1.", "bow+press"
 #define AWVA_TEXT_modal_damper "Damper", "How firmly the damper stops the note on release: 0 no dampers. Range 0 to 2.", "damper"
 #define AWVA_TEXT_modal_decay "Decay", "How long the bar rings, as a scale on the instrument's own. Range 0.1 to 4.", "decay"
 #define AWVA_TEXT_modal_hard "Mallet hardness", "How hard the mallet is at the softest strike. Range 0.2 to 1.2.", "mallet"

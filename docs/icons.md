@@ -45,7 +45,7 @@ A new parameter picks its concept (and modifier) from these; a new concept is a 
 | ![](../assets/icons/spin.svg) | `spin` | Rotation | Motion: what a turn does (a host's motion input, its rotation). | 2 |
 | ![](../assets/icons/growl.svg) | `growl` | Growl | A throaty rasp when the note is pushed hard. | 7 |
 | ![](../assets/icons/ensemble.svg) | `ensemble` | Ensemble | More than one player on the note. | 4 |
-| ![](../assets/icons/bow.svg) | `bow` | Bow | The bow on the string: its force and speed. | 5 |
+| ![](../assets/icons/bow.svg) | `bow` | Bow | The bow on the string: its force and speed. | 6 |
 | ![](../assets/icons/bow-position.svg) | `bow-position` | Bow position | Where the bow meets the string, from the fingerboard to the bridge. | 3 |
 | ![](../assets/icons/pluck.svg) | `pluck` | Pluck | Pizzicato: the string plucked instead of bowed. | 3 |
 | ![](../assets/icons/body.svg) | `body` | Body | The instrument's resonant body: its size and how much of it you hear. | 7 |
@@ -97,7 +97,7 @@ A new parameter picks its concept (and modifier) from these; a new concept is a 
 |---|---|---|---|
 | ![](../assets/icons/mod-pedal.svg) | `pedal` | with the pedal | 5 |
 | ![](../assets/icons/mod-lift.svg) | `lift` | on a quick lift-off | 2 |
-| ![](../assets/icons/mod-press.svg) | `press` | by pressure | 17 |
+| ![](../assets/icons/mod-press.svg) | `press` | by pressure | 18 |
 | ![](../assets/icons/mod-soft.svg) | `soft` | at a light touch | 9 |
 | ![](../assets/icons/mod-loud.svg) | `loud` | at a full press | 5 |
 | ![](../assets/icons/mod-register.svg) | `register` | across the range | 7 |
