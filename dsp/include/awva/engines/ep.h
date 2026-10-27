@@ -24,7 +24,7 @@ struct ep {
 	static constexpr uint32_t inputs = in_pressure | in_pressure_rate | in_timbre | in_sustain;
 	static constexpr int max_voices = ::ep::MAX_VOICES;
 	static constexpr float tail_seconds = 3.0f;
-	static constexpr Cost cost = {39.0625f};
+	static constexpr Cost cost = {44.6875f}; // 14300 a block / 320; measured 44.6 (neosoul 14265, the worst preset, its expression on)
 	// the hero parameters (the contract suite checks the names)
 	static constexpr Heroes heroes = {{"hard", "decay", "bell", "tick", "drive", "grit", "tone", "wobble"}};
 	static constexpr PresetHeroes preset_heroes[] = {

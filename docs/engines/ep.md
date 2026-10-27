@@ -89,7 +89,7 @@ Default: the value after `init()` (preset 0). The id is the component ABI's (FNV
 |---|---|
 | voices | up to 10 |
 | channels | 1 (mono) |
-| CPU | 39.0625 instructions a voice and frame (Cortex-M7 (FPv5-D16), gcc -O3, instructions counted under QEMU: 10 voices at 48 kHz, the engine's worst preset) |
+| CPU | 44.6875 instructions a voice and frame (Cortex-M7 (FPv5-D16), gcc -O3, instructions counted under QEMU: 10 voices at 48 kHz, the engine's worst preset) |
 | tail | silent and idle within 3 s of the last release |
 | hot (the engine object) | 3.09766 KB (3172 bytes) (on a 64-bit host) |
 | stream (StreamMemory) | none |
