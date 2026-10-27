@@ -25,6 +25,6 @@
     "rub": 0,
     "rubnoise": 0.05,
     "model": 1,
-    "bow": 0
+    "bow": 0.6
   }
 }

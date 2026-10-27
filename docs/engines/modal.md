@@ -65,7 +65,7 @@ Default: the value after `init()` (preset 0). The id is the component ABI's (FNV
 | `1ecd3be6` | `rub` | Rub | `rub` | rub | 0 | 1 | 0 | continuous | The level of the rubbed tone per unit of pressure, like a finger on a glass: 0 off. Range 0 to 1. |
 | `2f656620` | `rubnoise` | Rub noise | `rub+noise` | rub | 0 | 0.3 | 0.05 | continuous | How much of the rubbed tone is noise. Range 0 to 0.3. |
 | `b08b665a` | `model` | Instrument | `instrument` | model | 0 | 5 | 0 | steps | Which instrument: vibraphone, marimba, glockenspiel, church bell, kalimba or wine glass. Range steps 0 to 5. |
-| `73c682eb` | `bow` | Pressure bow | `bow+press` | expression | 0 | 1 | 0 | continuous | Press harder than a normal hold and the note's fundamental is bowed: it sustains and swells back up gently, or sounds from silence without a strike. The strike stays as it is; 0 is off. Range 0 to 1. |
+| `73c682eb` | `bow` | Pressure bow | `bow+press` | expression | 0 | 1 | 0.6 | continuous | Press harder than a normal hold and the note's fundamental is bowed: it sustains and swells back up gently, or sounds from silence without a strike. The strike stays as it is; 0 is off. Range 0 to 1. |
 
 ## Cost and memory
 
@@ -97,5 +97,5 @@ The controls are the engine's inputs above ([MIDI 2.0 and MPE](../midi.md)).
 - **timbre** (`timbre`: MIDI 2.0's Registered Per-Note Controller 74, MPE's CC74) at the strike: a harder (above 0) or softer (below 0) mallet.
 - **holding and release** (the Note Off): the note rings with its natural decay; the Note Off engages the damper gradually.
 - **sustain** (`sustain`, CC64): the sustain pedal (it lifts the damper).
-- **pressure** (`pressure`: MIDI 2.0's Poly Pressure, MPE's channel pressure): the vibraphone's motor tremolo when pressed harder than a normal hold; the wine glass is rubbed by held pressure (a sustained singing tone); the other presets ignore pressure after the strike.
+- **pressure** (`pressure`: MIDI 2.0's Poly Pressure, MPE's channel pressure): the vibraphone's motor tremolo when pressed harder than a normal hold; the wine glass is rubbed by held pressure (a sustained singing tone). And `bow` (the expression group; 0.6 on the struck presets, 0 on the wine glass): pressing harder than a normal hold (0.55) bows the note's fundamental, so it sustains and swells back up gently towards `bow` x half a medium strike at full pressure; a hold without a strike bows it from silence. The strike is unchanged, and at `bow` 0 the engine is exactly as without it.
 - **spin** (`motion.spin`, from a host's gyroscope): the vibraphone's tremolo too.

@@ -32,7 +32,7 @@ inline constexpr char factory_json_0[] = R"awva-preset({
     "rub": 0,
     "rubnoise": 0.05,
     "model": 0,
-    "bow": 0
+    "bow": 0.6
   }
 }
 )awva-preset";
@@ -65,7 +65,7 @@ inline constexpr char factory_json_1[] = R"awva-preset({
     "rub": 0,
     "rubnoise": 0.05,
     "model": 1,
-    "bow": 0
+    "bow": 0.6
   }
 }
 )awva-preset";
@@ -98,7 +98,7 @@ inline constexpr char factory_json_2[] = R"awva-preset({
     "rub": 0,
     "rubnoise": 0.05,
     "model": 2,
-    "bow": 0
+    "bow": 0.6
   }
 }
 )awva-preset";
@@ -131,7 +131,7 @@ inline constexpr char factory_json_3[] = R"awva-preset({
     "rub": 0,
     "rubnoise": 0.05,
     "model": 3,
-    "bow": 0
+    "bow": 0.6
   }
 }
 )awva-preset";
@@ -164,7 +164,7 @@ inline constexpr char factory_json_4[] = R"awva-preset({
     "rub": 0,
     "rubnoise": 0.05,
     "model": 4,
-    "bow": 0
+    "bow": 0.6
   }
 }
 )awva-preset";
