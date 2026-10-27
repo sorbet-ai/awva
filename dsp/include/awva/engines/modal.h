@@ -24,7 +24,7 @@ struct modal {
 	static constexpr uint32_t inputs = in_pressure | in_pressure_rate | in_timbre | in_spin | in_sustain;
 	static constexpr int max_voices = ::modal::MAX_VOICES;
 	static constexpr float tail_seconds = 5.0f;
-	static constexpr Cost cost = {56.25f};
+	static constexpr Cost cost = {62.5f}; // 20000 a block / 320; measured 61.7 (bell 19736, the worst preset, its bow on)
 	// the hero parameters (the contract suite checks the names)
 	static constexpr Heroes heroes = {{"hard", "decay", "upper", "keytrack", "hfdamp", "damper", "tremdepth", "rub"}};
 	// the presets inharmonic by design (voice_modal.h models): no period to compare with the note,
