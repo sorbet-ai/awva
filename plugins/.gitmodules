@@ -6,3 +6,6 @@
 	path = third_party/clap-validator
 	url = https://github.com/sorbet-ai/clap-validator.git
 	branch = awva
+[submodule "app/core/third_party/ioquay"]
+	path = app/core/third_party/ioquay
+	url = https://github.com/sorbet-ai/ioquay.git

@@ -1,14 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //
-// MIDI in from every port the OS has, as UMP:
-//   Windows: WinMM (through Windows MIDI Services where it runs, which makes the ports
-//            multi-client): MIDI 1.0 messages as MIDI 1.0 in UMP (type 2), which the component
-//            up-converts (MPE included) exactly as the plugins' MIDI dialect does
-//   macOS:   CoreMIDI in the MIDI 2.0 protocol: UMP as CoreMIDI gives it (a MIDI 1.0 source
-//            up-converted by the OS)
-// Every port is opened unless the user turned it off. A port another app holds (WinMM without
-// Windows MIDI Services is single-client) is listed as busy, with what to do.
+// MIDI in from every port the OS has, as UMP, on ioquay (midi_ioquay.cpp): WinMM and Windows MIDI
+// Services (Windows), CoreMIDI (macOS), the ALSA sequencer (Linux). A MIDI 1.0 port's messages
+// arrive as MIDI 1.0 in UMP (type 2), which the component up-converts (MPE included) exactly as the
+// plugins' MIDI dialect does; a MIDI 2.0 port's as its own UMP. Every port is opened unless the
+// user turned it off. A port another app holds (WinMM without Windows MIDI Services is
+// single-client) is listed as busy, with what to do.
 #pragma once
 
 #include <cstdint>

@@ -45,7 +45,7 @@ int Core::start(const Json& o) {
 	cfg.frames = 256; // (exclusive: 256 frames, about 5 ms, unless chosen; 0 is the device's smallest)
 	if (!setting("exclusive_buffer").empty()) cfg.frames = std::max(0, std::atoi(setting("exclusive_buffer").c_str()));
 	if (o.has("simulate_volume_db")) cfg.simulate_db = static_cast<float>(o.num("simulate_volume_db", 0));
-	if (no_audio_) { // (the null sink as a fake endpoint, tests: buffer_policy.h)
+	if (no_audio_) { // (the null sink as a fake endpoint, tests: ioquay's)
 		cfg.simulate_bus = o.str("simulate_bus", "");
 		cfg.simulate_wake_ms = o.num("simulate_wake_ms", 0);
 		if (const Json* d = o.get("simulate_devices"))

@@ -19,6 +19,11 @@ the release archive's licenses/ directory):
   2025 Steinberg Media Technologies GmbH, MIT. VST is a trademark of Steinberg Media
   Technologies GmbH.
 - The AudioUnitSDK 1.1.0 (the AU binaries), Copyright Apple Inc., Apache-2.0.
+- ioquay (the standalone app's audio and MIDI: app/core/third_party/ioquay), Copyright 2026
+  Sorbet AI, Apache-2.0; it includes miniaudio 0.11.25 with Sorbet AI's patches
+  (github.com/sorbet-ai/miniaudio), Copyright 2025 David Reid, public domain or MIT No Attribution.
+  On Windows the app ships Microsoft's Windows MIDI Services SDK (Windows.Devices.Midi2.dll, .pri),
+  Copyright (c) Microsoft Corporation, MIT.
 - On Linux the binaries link the system's libX11 (MIT), cairo (LGPL-2.1 or MPL-1.1) and FreeType
   (FreeType License or GPL-2.0) dynamically; none of them is in the archive.
 

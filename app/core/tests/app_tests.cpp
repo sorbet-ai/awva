@@ -11,6 +11,7 @@
 //     each listed as the README says
 //   - the controller's MPE setup reaches a new engine: an MCM and a bend range sent before an engine
 //     switch give the same output as sent to that engine directly
+//   - ioquay's own self-test (the policy, glitches and sessions on null devices and fake endpoints)
 //   - MIDI 1.0 bytes to UMP
 //   - the output chosen, on a fake endpoint list: listed with its bus, kept, missing at the start
 //     (the default plays, a line says so), a switch faded in at -12 dB at most, the buffer its bus allows
@@ -35,8 +36,7 @@
 #include "player.h"
 #include "nsc/load.h"
 #include "nsc/package.h"
-#include "buffer_policy.h"
-#include "endpoint_gain.h"
+#include "ioquay.h"
 #include "safety.h"
 #include "step_spread.h"
 
@@ -363,18 +363,6 @@ double held_note_rms(const std::string& builtin, const std::string& scratch, con
 }
 
 void exclusive_volume_checks(const std::string& builtin, const std::string& scratch) {
-	{
-		EndpointGain g;
-		g.reset(1.0f);
-		g.set(endpoint_gain(-10.0f, 0.4f, false, false, false));
-		std::vector<float> l(256, 1.0f), r(256, 1.0f);
-		g.apply(l.data(), r.data(), 256);
-		const float want = std::pow(10.0f, -10.0f / 20.0f);
-		check(std::fabs(l[255] - want) < 1e-6f && l[0] > want && l[0] < 1.0f, "exclusive volume: a change is ramped over a buffer, to the mixer's gain");
-		check(endpoint_gain(-10.0f, 0.0f, false, false, false) == 0.0f && endpoint_gain(-10.0f, 0.5f, true, false, false) == 0.0f &&
-		          endpoint_gain(-10.0f, 0.5f, true, true, true) == 1.0f,
-		    "exclusive volume: the slider at 0 and mute are silence; a device that does it in hardware is left alone");
-	}
 	const double shared = held_note_rms(builtin, scratch, nullptr, "shared.wav");
 	const double excl = held_note_rms(builtin, scratch, "-10.46", "exclusive.wav");
 	const double diff = 20 * std::log10(excl / shared), want = -10.46;
@@ -451,42 +439,14 @@ void burst_checks(const std::string& builtin) {
 	nsc_unload(&l);
 }
 
-// a Bluetooth endpoint's exclusive buffer (buffer_policy.h): the bus from the endpoint's devnode and
-// topology; the buffer raised on its glitches, or shared; a wired or USB endpoint's exactly as asked
-void bluetooth_policy_checks() {
-	check(bus_of("BTHENUM", "{2}.\\\\?\\bthenum#{0000110b-0000-1000-8000-00805f9b34fb}_localmfg&0002#7&1a2b3c4d&0&001122334455_c00000000#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\\src") ==
-	              Bus::Bluetooth &&
-	          bus_of("", "{2}.\\\\?\\bthhfenum#bthhfpaudio#8&2b8a0b4&0&97#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\\singlelinewaveout") == Bus::Bluetooth &&
-	          bus_of("BTHLEDevice", "") == Bus::Bluetooth && bus_of("USB", "{2}.\\\\?\\usb#vid_1235&pid_8211&mi_00#9&1c2b3d4&0&0000#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\\speaker") == Bus::Usb &&
-	          bus_of("HDAUDIO", "{2}.\\\\?\\hdaudio#func_01&ven_10ec&dev_0257#4&2fd1ab66&0&0001#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\\elineoutwave") == Bus::Other &&
-	          bus_of("", "") == Bus::Other,
-	    "endpoints: Bluetooth (A2DP, hands-free, LE), USB and wired told apart by their bus drivers' names");
-	{
-		EndpointBuffer w;
-		w.endpoint("usb", Bus::Usb, 0);
-		bool none = w.frames(144, 144, 480) == 144 && w.frames(0, 144, 480) == 144 && w.frames(64, 144, 480) == 144 && w.frames(256, 144, 480) == 256;
-		for (uint64_t t = 0; t < 10; t++) none = none && w.glitch(t * 1000000ull, 144) == EndpointBuffer::Action::None;
-		check(none && !w.shared_only() && w.learned() == 0 && w.note(true).empty(),
-		    "endpoints: a wired or USB endpoint's exclusive buffer is the one asked for (the device's smallest at least), glitches or not");
-	}
-	{
-		EndpointBuffer bt;
-		bt.endpoint("bt", Bus::Bluetooth, 0);
-		const bool start = bt.frames(144, 144, 480) == 480 && bt.frames(0, 144, 480) == 480 && bt.frames(1024, 144, 480) == 1024;
-		bt.frames(144, 144, 480);
-		const auto a1 = bt.glitch(1000000000ull, 480), a2 = bt.glitch(1500000000ull, 480);
-		const bool raised = a1 == EndpointBuffer::Action::None && a2 == EndpointBuffer::Action::StepUp && bt.learned() == 960 && bt.frames(144, 144, 480) == 960;
-		bt.endpoint("bt", Bus::Bluetooth, 0); // (the stream opened again: the count starts over, what was learned stays)
-		const auto b1 = bt.glitch(100000000000ull, 960), b2 = bt.glitch(131000000000ull, 960); // (31 s apart: not a rate)
-		const auto b3 = bt.glitch(132000000000ull, 960);
-		const bool shared = b1 == EndpointBuffer::Action::None && b2 == EndpointBuffer::Action::None && b3 == EndpointBuffer::Action::Shared && bt.shared_only() &&
-		    bt.note(true).find("playing shared") != std::string::npos && bt.note(false).empty();
-		EndpointBuffer again;
-		again.endpoint("bt", Bus::Bluetooth, -1);
-		check(start && raised && shared && again.shared_only(),
-		    "endpoints: a Bluetooth endpoint starts at its default period, 2 glitches in 30 s double the buffer, past twice the period it plays shared; "
-		    "what it learned is taken by the next start");
-	}
+// ioquay's audio self-test, run first, before the core takes the library up: the period,
+// exclusive and Bluetooth policy, the bus names, glitches and sessions on null devices and fake
+// endpoints (no device is opened; its MIDI self-test runs in ioquay's own CI)
+void ioquay_checks() {
+	static char report[1 << 16];
+	const int a = ioq_selftest(report, static_cast<int>(sizeof report));
+	if (a) std::fputs(report, stdout);
+	check(a == 0, "ioquay: its self-test (" + std::to_string(a) + " failures)");
 }
 
 // the null sink as a fake endpoint on a bus, waking at most every wake_ms; exclusive at 144 frames
@@ -620,13 +580,13 @@ int main(int argc, char** argv) {
 		std::fprintf(stderr, "usage: app_tests BUILTIN_DIR SCRATCH_DIR\n");
 		return 2;
 	}
+	ioquay_checks();
 	safety_checks();
 	midi1_checks();
 	package_checks(argv[1], argv[2]);
 	setup_checks(argv[1]);
 	exclusive_volume_checks(argv[1], argv[2]);
 	burst_checks(argv[1]);
-	bluetooth_policy_checks();
 	bluetooth_checks(argv[1], argv[2]);
 	output_device_checks(argv[1], argv[2]);
 	std::printf("%s\n", failures ? "app_tests: FAILED" : "app_tests: ok");

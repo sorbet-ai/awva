@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //
-// Audio out: WASAPI (Windows; shared mode by default, the OS mixer and its volume in the path, or
-// exclusive mode on request, the Windows volume then applied by the app), CoreAudio (macOS), ALSA
-// (Linux), or a null sink (no device: a thread that asks for audio in real time). Each plays the
+// Audio out on ioquay (audio_ioquay.cpp): WASAPI (Windows; shared mode by default, the OS mixer and its
+// volume in the path, or exclusive mode on request, the Windows volume then applied by ioquay),
+// CoreAudio (macOS), ALSA (Linux), or a null sink (no device: the callback in real time). Each plays the
 // system's default output, or the output chosen (AudioConfig::device: an id devices() lists; one
 // that isn't there plays the default, info().missing). The callback is
 // given stereo float buffers to fill and the host time of the buffer; after the backend's own last
@@ -51,7 +51,7 @@ struct AudioConfig {
 	bool exclusive = false; // WASAPI exclusive mode (Windows), on request only
 	int frames = 256;       // the exclusive buffer asked for, frames (the device aligns it; 0: its smallest)
 	// what earlier streams learned per endpoint (its id): the exclusive buffer it sustains, frames, or
-	// -1 shared only (buffer_policy.h; Bluetooth endpoints)
+	// -1 shared only (ioquay's Bluetooth policy)
 	std::map<std::string, int> learned;
 	float simulate_db = NAN; // the null sink: apply an exclusive endpoint volume of this level (tests)
 	// the null sink as a fake exclusive endpoint (tests): its bus ("bluetooth", "usb", "other"; ""

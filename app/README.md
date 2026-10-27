@@ -19,10 +19,15 @@ same design is what the plugins show in a DAW, drawn natively (`DESIGN.md`).
 - **The heroes:** the preset's hero parameters (else the engine's) as knobs; every parameter on
   request; mono.
 - **MIDI in:** every input port the OS has (turn one off in Settings).
-  - Windows: WinMM. Where Windows MIDI Services runs (Windows 11), ports are multi-client, so another
-    app can have the controller open at the same time. Without it a USB port is single-client: a
-    port another app holds is shown as busy (footer and Settings) with what to do.
-  - macOS: CoreMIDI in the MIDI 2.0 protocol (UMP; a MIDI 1.0 controller is up-converted by the OS).
+  - Windows: WinMM, and Windows MIDI Services' MIDI 2.0 endpoints as UMP (the endpoint listed instead
+    of the WinMM port the service makes for it). Where Windows MIDI Services runs (Windows 11), ports
+    are multi-client, so another app can have the controller open at the same time. Without it a USB
+    port is single-client: a port another app holds is shown as busy (footer and Settings) with what
+    to do.
+  - macOS: CoreMIDI; a MIDI 2.0 source as UMP, a MIDI 1.0 source as MIDI 1.0 (up-converted by the
+    engine component, as in the plugins). Linux: the ALSA sequencer.
+  - Audio and MIDI are ioquay's (`core/third_party/ioquay`, Sorbet AI's native audio and MIDI
+    library).
   - MPE as the MPE spec has it: the zone from the MPE Configuration Message, each note's pitch bend
     at the bend range the controller sets (RPN 0, 48 semitones by default), channel pressure (or
     poly pressure), CC74. MIDI 2.0: per-note pitch, pressure and timbre. All of it is the engine
@@ -30,8 +35,8 @@ same design is what the plugins show in a DAW, drawn natively (`DESIGN.md`).
     controller's MPE Configuration Message and bend range again.
 - **Audio out:** Windows: WASAPI in shared mode by default (the Windows mixer and volume stay in
   the path), one device period queued; on the default output or the one chosen. Exclusive mode on request
-  (Settings > audio output): the device to awva alone, its smallest buffer (or 256, 512 frames), the
-  first format it takes; awva then applies the Windows volume itself (the endpoint's level and mute,
+  (Settings > audio output): the device to awva alone, its smallest buffer (or 256, 512 frames), its
+  own format; awva then applies the Windows volume itself (the endpoint's level and mute,
   ramped, as the mixer would; left to the device where it does it in hardware), and a device whose
   volume can't be read plays shared. A Bluetooth output (its bus driver, BTHENUM or BTHLE, from the
   endpoint's devnode and topology) offers no buffer choices: its wake-ups come in the radio's bursts,
@@ -49,7 +54,7 @@ same design is what the plugins show in a DAW, drawn natively (`DESIGN.md`).
   measured or as the driver reports it: MIDI in to output (measured, min/mean/max: a message plays
   from the next buffer rendered, under one period from its arrival), the engine's 2 ms step and
   32-frame block, the output queued, the device's own latency. `awva_app_cli devices` asks the
-  default output what periods it offers and lists every output, without opening a stream.
+  default output its bus, rates and periods and lists every output, without opening a stream.
 
 ## Safety
 

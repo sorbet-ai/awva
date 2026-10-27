@@ -45,6 +45,7 @@ MINGW* | MSYS* | CYGWIN*) os=windows ;;
 esac
 
 git -C "$HERE" -c core.autocrlf=false submodule update --init third_party/clap-wrapper third_party/clap-validator
+git -C "$HERE" -c core.autocrlf=false submodule update --init --recursive app/core/third_party/ioquay # (the app's audio and MIDI, with its miniaudio fork)
 
 wanted=()
 # have DIR MARKER: DIR is in place with its MARKER file (a path in it); one without it is removed
