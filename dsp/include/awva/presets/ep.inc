@@ -37,11 +37,11 @@ inline constexpr char factory_json_0[] = R"awva-preset({
     "body": 0.25,
     "wobble": 0,
     "life": 0,
-    "swell": 0,
-    "pvib": 0,
-    "ptrem": 0,
+    "swell": 0.6,
+    "pvib": 15,
+    "ptrem": 0.6,
     "modhz": 5.5,
-    "bright": 0
+    "bright": 0.6
   }
 }
 )awva-preset";
@@ -79,11 +79,11 @@ inline constexpr char factory_json_1[] = R"awva-preset({
     "body": 0.6,
     "wobble": 0,
     "life": 0,
-    "swell": 0,
-    "pvib": 0,
-    "ptrem": 0,
+    "swell": 0.6,
+    "pvib": 15,
+    "ptrem": 0.6,
     "modhz": 5.5,
-    "bright": 0
+    "bright": 0.6
   }
 }
 )awva-preset";
@@ -121,11 +121,11 @@ inline constexpr char factory_json_2[] = R"awva-preset({
     "body": 0.25,
     "wobble": 0,
     "life": 0,
-    "swell": 0,
-    "pvib": 0,
-    "ptrem": 0,
+    "swell": 0.6,
+    "pvib": 15,
+    "ptrem": 0.6,
     "modhz": 5.5,
-    "bright": 0
+    "bright": 0.6
   }
 }
 )awva-preset";
@@ -163,11 +163,11 @@ inline constexpr char factory_json_3[] = R"awva-preset({
     "body": 0.5,
     "wobble": 0,
     "life": 0,
-    "swell": 0,
-    "pvib": 0,
-    "ptrem": 0,
+    "swell": 0.6,
+    "pvib": 15,
+    "ptrem": 0.6,
     "modhz": 5.5,
-    "bright": 0
+    "bright": 0.6
   }
 }
 )awva-preset";
@@ -205,11 +205,11 @@ inline constexpr char factory_json_4[] = R"awva-preset({
     "body": 0.2,
     "wobble": 0,
     "life": 0,
-    "swell": 0,
-    "pvib": 0,
-    "ptrem": 0,
+    "swell": 0.6,
+    "pvib": 15,
+    "ptrem": 0.6,
     "modhz": 5.5,
-    "bright": 0
+    "bright": 0.6
   }
 }
 )awva-preset";
@@ -247,11 +247,11 @@ inline constexpr char factory_json_5[] = R"awva-preset({
     "body": 0.4,
     "wobble": 0,
     "life": 0,
-    "swell": 0,
-    "pvib": 0,
-    "ptrem": 0,
+    "swell": 0.6,
+    "pvib": 15,
+    "ptrem": 0.6,
     "modhz": 5.5,
-    "bright": 0
+    "bright": 0.6
   }
 }
 )awva-preset";
@@ -289,11 +289,11 @@ inline constexpr char factory_json_6[] = R"awva-preset({
     "body": 0.8,
     "wobble": 0,
     "life": 0,
-    "swell": 0,
-    "pvib": 0,
-    "ptrem": 0,
+    "swell": 0.6,
+    "pvib": 15,
+    "ptrem": 0.6,
     "modhz": 5.5,
-    "bright": 0
+    "bright": 0.6
   }
 }
 )awva-preset";
@@ -331,11 +331,11 @@ inline constexpr char factory_json_7[] = R"awva-preset({
     "body": 0,
     "wobble": 0,
     "life": 0,
-    "swell": 0,
-    "pvib": 0,
-    "ptrem": 0,
+    "swell": 0.6,
+    "pvib": 15,
+    "ptrem": 0.6,
     "modhz": 5.5,
-    "bright": 0
+    "bright": 0.6
   }
 }
 )awva-preset";
@@ -373,11 +373,11 @@ inline constexpr char factory_json_8[] = R"awva-preset({
     "body": 0.5,
     "wobble": 9,
     "life": 0,
-    "swell": 0,
-    "pvib": 0,
-    "ptrem": 0,
+    "swell": 0.6,
+    "pvib": 15,
+    "ptrem": 0.6,
     "modhz": 5.5,
-    "bright": 0
+    "bright": 0.6
   }
 }
 )awva-preset";
@@ -415,11 +415,11 @@ inline constexpr char factory_json_9[] = R"awva-preset({
     "body": 0.7,
     "wobble": 0,
     "life": 0,
-    "swell": 0,
-    "pvib": 0,
-    "ptrem": 0,
+    "swell": 0.6,
+    "pvib": 15,
+    "ptrem": 0.6,
     "modhz": 5.5,
-    "bright": 0
+    "bright": 0.6
   }
 }
 )awva-preset";
@@ -457,11 +457,11 @@ inline constexpr char factory_json_10[] = R"awva-preset({
     "body": 0.6,
     "wobble": 0,
     "life": 0,
-    "swell": 0,
-    "pvib": 0,
-    "ptrem": 0,
+    "swell": 0.6,
+    "pvib": 15,
+    "ptrem": 0.6,
     "modhz": 5.5,
-    "bright": 0
+    "bright": 0.6
   }
 }
 )awva-preset";
@@ -499,11 +499,11 @@ inline constexpr char factory_json_11[] = R"awva-preset({
     "body": 0.5,
     "wobble": 0,
     "life": 0,
-    "swell": 0,
-    "pvib": 0,
-    "ptrem": 0,
+    "swell": 0.6,
+    "pvib": 15,
+    "ptrem": 0.6,
     "modhz": 5.5,
-    "bright": 0
+    "bright": 0.6
   }
 }
 )awva-preset";
@@ -541,11 +541,11 @@ inline constexpr char factory_json_12[] = R"awva-preset({
     "body": 0.3,
     "wobble": 0,
     "life": 0,
-    "swell": 0,
-    "pvib": 0,
-    "ptrem": 0,
+    "swell": 0.6,
+    "pvib": 15,
+    "ptrem": 0.6,
     "modhz": 5.5,
-    "bright": 0
+    "bright": 0.6
   }
 }
 )awva-preset";
@@ -583,11 +583,11 @@ inline constexpr char factory_json_13[] = R"awva-preset({
     "body": 0.3,
     "wobble": 0,
     "life": 0,
-    "swell": 0,
-    "pvib": 0,
-    "ptrem": 0,
+    "swell": 0.6,
+    "pvib": 15,
+    "ptrem": 0.6,
     "modhz": 5.5,
-    "bright": 0
+    "bright": 0.6
   }
 }
 )awva-preset";

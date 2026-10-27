@@ -30,10 +30,10 @@
     "body": 0,
     "wobble": 0,
     "life": 0,
-    "swell": 0,
-    "pvib": 0,
-    "ptrem": 0,
+    "swell": 0.6,
+    "pvib": 15,
+    "ptrem": 0.6,
     "modhz": 5.5,
-    "bright": 0
+    "bright": 0.6
   }
 }

@@ -77,11 +77,11 @@ Default: the value after `init()` (preset 0). The id is the component ABI's (FNV
 | `dbaa7975` | `body` | Body EQ | `resonance+level` | amp | -0.9 | 2 | 0.25 | continuous | How much the body EQ band is cut (below 0) or boosted. Range -0.9 to 2. |
 | `cc8acdd0` | `wobble` | Wobble | `drift` | mod | 0 | 40 | 0 | continuous | A tape-like wow and flutter of the pitch. Range 0 to 40 cents. |
 | `e7c742df` | `life` | Life | `life` | mod | 0 | 1 | 0 | continuous | Micro-randomness: 0 every note identical, 1 each one slightly different. Range 0 to 1. |
-| `6f6d08ce` | `swell` | Pressure swell | `decay+press` | expression | 0 | 1 | 0 | continuous | Press harder while holding and the note rings longer; with firm pressure it swells back up, gently. The strike stays as it is; 0 is off. Range 0 to 1. |
-| `2eec5d3c` | `pvib` | Pressure vibrato | `vibrato+press` | expression | 0 | 50 | 0 | continuous | The note's own vibrato as you press harder while holding, in cents at full pressure; 0 is off. Range 0 to 50 cents. |
-| `73c96f4b` | `ptrem` | Pressure tremolo | `tremolo+press` | expression | 0 | 1 | 0 | continuous | The note's own tremolo as you press harder while holding: how deep it dips at full pressure; 0 is off. Range 0 to 1. |
+| `6f6d08ce` | `swell` | Pressure swell | `decay+press` | expression | 0 | 1 | 0.6 | continuous | Press harder while holding and the note rings longer; with firm pressure it swells back up, gently. The strike stays as it is; 0 is off. Range 0 to 1. |
+| `2eec5d3c` | `pvib` | Pressure vibrato | `vibrato+press` | expression | 0 | 50 | 15 | continuous | The note's own vibrato as you press harder while holding, in cents at full pressure; 0 is off. Range 0 to 50 cents. |
+| `73c96f4b` | `ptrem` | Pressure tremolo | `tremolo+press` | expression | 0 | 1 | 0.6 | continuous | The note's own tremolo as you press harder while holding: how deep it dips at full pressure; 0 is off. Range 0 to 1. |
 | `9c967fd1` | `modhz` | Vibrato speed | `vibrato+rate` | expression | 0.5 | 12 | 5.5 | continuous | How fast the pressure vibrato and tremolo waver. Range 0.5 to 12 Hz. |
-| `25094f85` | `bright` | Timbre brightness | `tone+timbre` | expression | 0 | 1 | 0 | continuous | Timbre above its centre adds the tine's upper harmonics, below it darkens the note; 0 is off. Range 0 to 1. |
+| `25094f85` | `bright` | Timbre brightness | `tone+timbre` | expression | 0 | 1 | 0.6 | continuous | Timbre above its centre adds the tine's upper harmonics, below it darkens the note; 0 is off. Range 0 to 1. |
 
 ## Cost and memory
 
