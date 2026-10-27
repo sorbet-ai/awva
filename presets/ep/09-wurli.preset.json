@@ -1,6 +1,6 @@
 {
   "format": "awva-preset/1",
-  "engine": {"id": "ep", "params_hash": "f1b9e58a"},
+  "engine": {"id": "ep", "params_hash": "9d8fad0a"},
   "title": "wurli",
   "heroes": ["wurli", "hard", "decay", "drive", "grit", "tone", "wobble", "dyn"],
   "params": {
@@ -29,6 +29,11 @@
     "bodyhz": 1100,
     "body": 0.7,
     "wobble": 0,
-    "life": 0
+    "life": 0,
+    "swell": 0,
+    "pvib": 0,
+    "ptrem": 0,
+    "modhz": 5.5,
+    "bright": 0
   }
 }

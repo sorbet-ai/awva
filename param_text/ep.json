@@ -130,6 +130,31 @@
       "label": "Life",
       "icon": "life",
       "hover": "Micro-randomness: 0 every note identical, 1 each one slightly different. Range 0 to 1."
+    },
+    "swell": {
+      "label": "Pressure swell",
+      "icon": "decay+press",
+      "hover": "Press harder while holding and the note rings longer; with firm pressure it swells back up, gently. The strike stays as it is; 0 is off. Range 0 to 1."
+    },
+    "pvib": {
+      "label": "Pressure vibrato",
+      "icon": "vibrato+press",
+      "hover": "The note's own vibrato as you press harder while holding, in cents at full pressure; 0 is off. Range 0 to 50 cents."
+    },
+    "ptrem": {
+      "label": "Pressure tremolo",
+      "icon": "tremolo+press",
+      "hover": "The note's own tremolo as you press harder while holding: how deep it dips at full pressure; 0 is off. Range 0 to 1."
+    },
+    "modhz": {
+      "label": "Vibrato speed",
+      "icon": "vibrato+rate",
+      "hover": "How fast the pressure vibrato and tremolo waver. Range 0.5 to 12 Hz."
+    },
+    "bright": {
+      "label": "Timbre brightness",
+      "icon": "tone+timbre",
+      "hover": "Timbre above its centre adds the tine's upper harmonics, below it darkens the note; 0 is off. Range 0 to 1."
     }
   }
 }

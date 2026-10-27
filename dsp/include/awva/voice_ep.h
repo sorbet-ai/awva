@@ -30,8 +30,13 @@
  *
  * Playing:
  *   strike (pressure_rate at key-down)  velocity: soft = warm and round, hard = bright, barking
- *   pressure while holding              digging in adds a little pickup drive (bark), nothing else
- *   timbre                              pickup alignment: below 0 = sweeter/rounder, above 0 = barkier
+ *   pressure while holding              digging in adds a little pickup drive (bark); and, from a light
+ *                                       hold (0.35) to full pressure, per note: swell (the tine's decay
+ *                                       slows, with firm pressure it swells back up), the note's own
+ *                                       vibrato (pvib) and tremolo (ptrem) at the rate modhz
+ *   timbre                              pickup alignment: below 0 = sweeter/rounder, above 0 = barkier;
+ *                                       and bright: above 0 the tine's 2nd and 3rd harmonics, at any
+ *                                       level of the note, below 0 a low-pass towards 2.5 times the note
  *   release / pedal                     damper; pedal 0..1 is a sustain pedal (fully lifted at 0.8)
  *   repeated strikes                    lifting a held key a little and striking again re-strikes
  *   life (a dial)                       micro-randomness, never a vibrato or tremolo: every strike a little
@@ -42,7 +47,9 @@
  * Cost: the per-sample loop is 43 instructions per voice-sample (30 FP, 1 division, all in
  * registers; 49 for the Wurlitzer curve, 67 with 2 divisions while morphing between the two),
  * coefficients once per block (~1.5k cycles per voice). Estimate ~3.5k cycles per voice per block,
- * ~37k cycles per block for 10 voices + master (~14 % CPU). Silent voices are skipped.
+ * ~37k cycles per block for 10 voices + master (~14 % CPU). Silent voices are skipped. The
+ * expression adds per voice-sample: tremolo 2, the brightening harmonics 6, the darkening low-pass
+ * 5 instructions, each only while on; at their 0 the loops are as without them.
  * Engine 2.2 KB (hot), no other buffers. No libm, no doubles. Per-voice NaN/energy guard,
  * energy cap, slewed frequency-ratio parameters, master ceiling.
  */
@@ -109,8 +116,14 @@ struct Params {
 	// mod
 	real wobble; // tape wow + flutter depth (cents)
 	real life;   // micro-randomness (0 = none)
+	// expression while holding (each 0 = off: the engine as without it)
+	real swell;  // pressure -> sustain: the fundamental's decay slows, and with firm pressure swells back up
+	real pvib;   // pressure -> the note's own vibrato depth (cents at full pressure)
+	real ptrem;  // pressure -> the note's own tremolo depth (0..1 at full pressure)
+	real modhz;  // rate of the per-note vibrato and tremolo (Hz)
+	real bright; // timbre -> the note's brightness: above 0 its 2nd and 3rd harmonics, below 0 a low-pass
 };
-static constexpr int NUM_PARAMS = 26;
+static constexpr int NUM_PARAMS = 31;
 static_assert(sizeof(Params) == NUM_PARAMS * sizeof(real), "Params must be plain floats");
 
 // the factory presets: presets/ep/NN-<name>.preset.json, compiled in (the end of this file)
@@ -143,6 +156,13 @@ static constexpr real U_REF = 0.225f;                     // f0 * contact time o
 static constexpr real ENERGY_CAP = 12.0f;                 // soft cap on the mode energy (sum |z|^2) of a voice
 static constexpr real ENERGY_BAD = 1e4f;                  // above this (or NaN) the voice is reset
 static constexpr real GATE_ENERGY = 1e-11f;               // a voice below this goes idle (about -110 dB)
+// expression while holding: the amount is the smoothed pressure from EXPR_P0 (a light hold: none) to 1
+static constexpr real EXPR_P0 = 0.35f;
+static constexpr real SWELL_HOLD = 0.9f; // swell = 1, full pressure: the fundamental decays 10x slower
+static constexpr real SWELL_SIG = 2.0f;  // its growth rate (1/s, at most 17 dB/s) when it swells back up
+static constexpr real SWELL_LVL = 0.5f;  // ... towards this share of the strike's energy (-3 dB)
+static constexpr real BRIGHT_H2 = 0.5f;  // bright = 1, timbre +1: the tine's 2nd harmonic at -6 dB of its fundamental
+static constexpr real BRIGHT_H3 = 0.3f;  // ... and its 3rd at -10 dB, at any level of the note
 
 struct VoiceState {
 	real re[NM], im[NM];           // mode states; im is the displacement
@@ -166,6 +186,12 @@ struct VoiceState {
 	real lpo, lva, lhd, lbt, ldc, lal;
 	real lnf, lns, lna;
 	uint32_t lrng;
+	// expression: the strike's energy of the fundamental pair (swell's target), the per-note
+	// vibrato / tremolo phase, the tremolo gain and the darkening blend at the end of the last block,
+	// the darkening low-pass's state and coefficient, the brightening harmonics' coefficients
+	real e01, mph, tg, bg, blp, bc;
+	real hk[3];
+	int xact; // the voice's expression isn't neutral (it ramps back after its parameters go to 0)
 };
 
 struct Engine {
@@ -183,6 +209,7 @@ struct Engine {
 	real wph1, wph2, wob;
 	// frequency-ratio parameters, slewed so live writes glide instead of jumping partials
 	real sm_beat, sm_boct, sm_bratio, sm_tratio;
+	int xon; // an expression parameter is on (this block)
 	real out[BLOCK];
 	real mix[BLOCK];
 	VoiceState vs[MAX_VOICES];
@@ -280,6 +307,13 @@ static inline void reset_voice(VoiceState& s) {
 	s.fresh = 1;
 	s.fade = 0;
 	s.active = 0;
+	s.e01 = 0.0f;
+	s.mph = 0.0f;
+	s.tg = 1.0f;
+	s.bg = 0.0f;
+	s.blp = 0.0f;
+	s.hk[0] = s.hk[1] = s.hk[2] = 0.0f;
+	s.xact = 0;
 }
 
 // derived master values (filters, grit); called after any parameter change
@@ -375,7 +409,10 @@ struct Pick {
 }
 
 // the modes and the pickup over one block; returns the sum of the output
-template <int MODE> // 0: magnetic only, 1: electrostatic only, 2: both (morph)
+// H: plus the brightening harmonics of the fundamental mode z0 = r0 + i q0 (s.hk): its 2nd,
+// |z0| sin 2th = 2 r0 q0 / |z0|, and its 3rd, |z0| sin 3th = q0 (3 - 4 q0^2 / |z0|^2), so their level
+// follows the note's at any loudness
+template <int MODE, bool H = false> // MODE 0: magnetic only, 1: electrostatic only, 2: both (morph)
 [[nodiscard]] static inline real render(VoiceState& s, const Pick& p0, const Pick& p1, real* __restrict__ out) {
 	real r0 = s.re[0], q0 = s.im[0], r1 = s.re[1], q1 = s.im[1];
 	real r2 = s.re[2], q2 = s.im[2], r3 = s.re[3], q3 = s.im[3];
@@ -385,6 +422,7 @@ template <int MODE> // 0: magnetic only, 1: electrostatic only, 2: both (morph)
 	real D = p0.D, A = p0.A, B = p0.B, P0 = p0.P0, NG = p0.NG, W = p0.W;
 	const real dD = (p1.D - D) * ib, dA = (p1.A - A) * ib, dB = (p1.B - B) * ib;
 	const real dP0 = (p1.P0 - P0) * ib, dNG = (p1.NG - NG) * ib, dW = (p1.W - W) * ib;
+	const real h2 = H ? s.hk[0] : 0.0f, h3 = H ? s.hk[1] : 0.0f, h33 = H ? s.hk[2] : 0.0f;
 	real sum = 0.0f;
 	for (int n = 0; n < BLOCK; n++) {
 		const real t0 = c0 * r0 - s0 * q0, t1 = c1 * r1 - s1 * q1;
@@ -418,7 +456,8 @@ template <int MODE> // 0: magnetic only, 1: electrostatic only, 2: both (morph)
 			const real rh = 1.0f / (1.0f + u * u);
 			phi = rh + W * (wcurve(xd + B) - rh);
 		}
-		const real y = (phi - P0) * NG;
+		real y = (phi - P0) * NG;
+		if (H) y += r0 * q0 * h2 + q0 * (h3 - h33 * (q0 * q0));
 		out[n] = y;
 		sum += y;
 	}
@@ -433,7 +472,12 @@ template <int MODE> // 0: magnetic only, 1: electrostatic only, 2: both (morph)
 	return sum;
 }
 
-static inline real render_any(VoiceState& s, const Pick& p0, const Pick& p1, real* out) {
+static inline real render_any(VoiceState& s, const Pick& p0, const Pick& p1, real* out, bool h = false) {
+	if (h) {
+		if (p0.W <= 0.0f && p1.W <= 0.0f) return render<0, true>(s, p0, p1, out);
+		if (p0.W >= 1.0f && p1.W >= 1.0f) return render<1, true>(s, p0, p1, out);
+		return render<2, true>(s, p0, p1, out);
+	}
 	if (p0.W <= 0.0f && p1.W <= 0.0f) return render<0>(s, p0, p1, out);
 	if (p0.W >= 1.0f && p1.W >= 1.0f) return render<1>(s, p0, p1, out);
 	return render<2>(s, p0, p1, out);
@@ -442,6 +486,29 @@ static inline real render_any(VoiceState& s, const Pick& p0, const Pick& p1, rea
 [[nodiscard]] static inline Pick last_pick(const VoiceState& s) {
 	Pick k = {s.pD, s.pA, s.pB, s.pP0, s.pNG, s.pW};
 	return k;
+}
+
+// a voice's block into the mix with its expression gains: tremolo t (and darkening: a blend m
+// towards lp, a one-pole low-pass with coefficient c), each ramped from the last block's value to
+// this one's (s.tg, s.bg)
+template <bool DARK>
+static inline void mix_expr(VoiceState& s, const real* __restrict__ out, real* __restrict__ mix, real t1, real m1, real c) {
+	const real ib = 1.0f / BLOCK;
+	real t = s.tg, m = s.bg, lp = s.blp;
+	const real dt = (t1 - t) * ib, dm = (m1 - m) * ib;
+	for (int n = 0; n < BLOCK; n++) {
+		t += dt;
+		real y = out[n];
+		if (DARK) {
+			m += dm;
+			lp += c * (y - lp);
+			y += m * (lp - y);
+		}
+		mix[n] += t * y;
+	}
+	s.tg = t1;
+	s.bg = m1;
+	if (DARK) s.blp = fabsf(lp) > 1e-20f ? lp : 0.0f;
 }
 
 static inline void process_voice(Engine& e, int v) {
@@ -498,12 +565,21 @@ static inline void process_voice(Engine& e, int v) {
 	if (jump && s.active && s.fade == 0) s.fade = FADE_BLOCKS;
 	if (s.fade > 0) {
 		const Pick pk = last_pick(s);
-		render_any(s, pk, pk, out);
+		render_any(s, pk, pk, out, s.xact && s.hk[0] != 0.0f);
 		const int j = FADE_BLOCKS - s.fade;
 		const real r = 1.0f / (FADE_BLOCKS * BLOCK);
-		for (int n = 0; n < BLOCK; n++) {
-			const real g = 1.0f - (real)(j * BLOCK + n + 1) * r;
-			mix[n] += out[n] * (g * g * (3.0f - 2.0f * g));
+		if (s.xact && (s.tg != 1.0f || s.bg != 0.0f)) { // the old note keeps its expression as it was
+			for (int n = 0; n < BLOCK; n++) {
+				const real g = 1.0f - (real)(j * BLOCK + n + 1) * r;
+				out[n] *= g * g * (3.0f - 2.0f * g);
+			}
+			if (s.bg != 0.0f) mix_expr<true>(s, out, mix, s.tg, s.bg, s.bc);
+			else mix_expr<false>(s, out, mix, s.tg, 0.0f, 0.0f);
+		} else {
+			for (int n = 0; n < BLOCK; n++) {
+				const real g = 1.0f - (real)(j * BLOCK + n + 1) * r;
+				mix[n] += out[n] * (g * g * (3.0f - 2.0f * g));
+			}
 		}
 		if (--s.fade == 0) reset_voice(s);
 		if (fire) s.arm = 1; // fire after the fade
@@ -516,10 +592,28 @@ static inline void process_voice(Engine& e, int v) {
 	if (fire && !s.active) {
 		s.ty = by;
 		s.ps = pres;
+		s.mph = 0.0f;
 	}
 	s.ty += 0.08f * (by - s.ty);
 	s.ps += 0.05f * (pres - s.ps);
 	const real dn = note - 60.0f;
+	// expression while holding: its amount, 0 at a light hold (EXPR_P0) .. 1 at full pressure; the
+	// note's own vibrato (sine) and tremolo (a dip from full level, 1 - cos) both go with its square
+	const bool xon = e.xon || s.xact;
+	real xp = 0.0f, xp2 = 0.0f, pvib = 0.0f, ptrem = 0.0f;
+	real lfo_s = 0.0f, lfo_c = 1.0f;
+	if (xon) {
+		xp = clampr((s.ps - EXPR_P0) * (1.0f / (1.0f - EXPR_P0)), 0.0f, 1.0f);
+		xp2 = xp * xp;
+		pvib = clampr(P.pvib, 0.0f, 50.0f);
+		ptrem = clampr(P.ptrem, 0.0f, 1.0f);
+	}
+	if (pvib > 0.0f || ptrem > 0.0f) {
+		s.mph += clampr(P.modhz, 0.5f, 12.0f) * e.block_dt;
+		if (s.mph >= 1.0f) s.mph -= 1.0f;
+		lfo_s = sin_turn(s.mph);
+		lfo_c = sin_turn(s.mph < 0.75f ? s.mph + 0.25f : s.mph - 0.75f);
+	}
 	// life (micro-randomness): every strike draws its own small offsets (start pitch +-3 cents x
 	// life, settling in ~0.1 s; velocity +-5%, hardness +-10%, bell and tick +-15%, decay +-8%,
 	// alignment +-0.03); one-pole noise flicker of unit spread: pitch (~10 ms and ~300 ms, ~1 cent rms
@@ -558,7 +652,9 @@ static inline void process_voice(Engine& e, int v) {
 		l_bt = 1.0f + life * (s.lbt - 1.0f);
 		l_dc = 1.0f + life * (s.ldc - 1.0f);
 	}
-	const real f0 = 440.0f * exp2_poly(((life_on ? note + e.wob + 0.01f * l_cents : note + e.wob) - 69.0f) * (1.0f / 12.0f));
+	real nt = life_on ? note + e.wob + 0.01f * l_cents : note + e.wob;
+	if (pvib > 0.0f) nt += 0.01f * pvib * xp2 * lfo_s;
+	const real f0 = 440.0f * exp2_poly((nt - 69.0f) * (1.0f / 12.0f));
 	// tonebar pair: the fundamental and its partner are split around the note, weighted by their
 	// levels, so the perceived pitch (the level-weighted mean) is the note itself
 	const real beat = e.sm_beat, boct = e.sm_boct;
@@ -587,6 +683,7 @@ static inline void process_voice(Engine& e, int v) {
 			s.re[k] = s.re[k] * keep + amp[k] * fade[k];
 			s.im[k] *= keep;
 		}
+		s.e01 = s.re[0] * s.re[0] + s.im[0] * s.im[0] + s.re[1] * s.re[1] + s.im[1] * s.im[1];
 		s.pk = 1.0f;
 		s.active = 1;
 	}
@@ -611,6 +708,23 @@ static inline void process_voice(Engine& e, int v) {
 	sig[1] = sig[0]; // same decay: the pair's level ratio (and so the perceived pitch) stays put
 	sig[2] = 6.9077553f / tb + 1.5f * sd;
 	sig[3] = 6.9077553f / (0.15f * tb) + 2.0f * sd;
+	// swell: pressure slows the tine's own decay (the fundamental pair's, not the prompt stage
+	// after the strike, nor the bell or tick); past 30 % of it the pair swells back up, gently,
+	// towards SWELL_LVL of the strike's energy
+	const real swell = xon ? clampr(P.swell, 0.0f, 1.0f) : 0.0f;
+	real a_lo = 0.0f;
+	if (swell > 0.0f) {
+		const real hold = swell * xp;
+		real s0 = sig[0] - SWELL_HOLD * hold * (6.9077553f / t0);
+		const real gx = clampr((hold - 0.3f) * (1.0f / 0.7f), 0.0f, 1.0f);
+		if (gx > 0.0f && s.e01 > 1e-12f) {
+			const real m01 = s.re[0] * s.re[0] + s.im[0] * s.im[0] + s.re[1] * s.re[1] + s.im[1] * s.im[1];
+			const real room = 1.0f - m01 / (SWELL_LVL * s.e01);
+			if (room > 0.0f) s0 -= SWELL_SIG * gx * room;
+		}
+		sig[0] = sig[1] = s0;
+		a_lo = -SWELL_SIG * e.inv_sr;
+	}
 	for (int k = 0; k < NM; k++) {
 		if (!(fade[k] > 0.0f)) { // above the band: mode off
 			s.re[k] = s.im[k] = 0.0f;
@@ -631,7 +745,7 @@ static inline void process_voice(Engine& e, int v) {
 		const real gn = 1.5f - 0.5f * (cw * cw + sw * sw);
 		cw *= gn;
 		sw *= gn;
-		const real at = clampr(sig[k] * e.inv_sr, 0.0f, 0.05f);
+		const real at = clampr(sig[k] * e.inv_sr, a_lo, 0.05f);
 		const real a = fire || s.fresh ? at : s.a[k] + 0.3f * (at - s.a[k]);
 		s.a[k] = a;
 		const real r = 1.0f + a * (-1.0f + a * (0.5f - a * (1.0f / 6.0f))); // exp(-a)
@@ -647,7 +761,22 @@ static inline void process_voice(Engine& e, int v) {
 	const Pick p1 = pickup_vals(P, a, dg, reg, rs_reg);
 	const Pick p0 = s.fresh ? p1 : last_pick(s);
 	s.fresh = 0;
-	const real sum = render_any(s, p0, p1, out);
+	// brightness, timbre above 0: the fundamental mode's 2nd and 3rd harmonics, scaled to the
+	// pickup's small-signal gain (gain reg^(1/4) dig), so at any level of the note
+	const real bright = xon ? clampr(P.bright, 0.0f, 1.0f) : 0.0f;
+	const real bup = bright * rmax(s.ty, 0.0f);
+	if (xon) s.hk[0] = s.hk[1] = s.hk[2] = 0.0f; // (else they are 0: s.xact)
+	if (bup > 0.0f) {
+		const real m00 = s.re[0] * s.re[0] + s.im[0] * s.im[0];
+		if (m00 > 1e-20f) {
+			const real iz = rsqrt_fast(m00);
+			const real gh = bup * clampr(P.gain, 0.0f, 10.0f) * rs_reg * dg;
+			s.hk[0] = 2.0f * BRIGHT_H2 * gh * iz;
+			s.hk[1] = 3.0f * BRIGHT_H3 * gh;
+			s.hk[2] = 4.0f * BRIGHT_H3 * gh * iz * iz;
+		}
+	}
+	const real sum = render_any(s, p0, p1, out, xon && s.hk[0] != 0.0f);
 	s.pD = p1.D;
 	s.pA = p1.A;
 	s.pB = p1.B;
@@ -676,7 +805,24 @@ static inline void process_voice(Engine& e, int v) {
 			s.im[k] *= gsc;
 		}
 	}
-	for (int n = 0; n < BLOCK; n++) mix[n] += out[n];
+	// tremolo, and darkening (timbre below 0: a blend towards a low-pass at 2.5 times the note,
+	// 200 Hz .. 5 kHz), ramped over the block; at their 0 the plain sum
+	const real m1 = bright * rmax(-s.ty, 0.0f);
+	const bool dark_on = xon && (m1 > 0.0f || s.bg != 0.0f);
+	const bool trem_on = xon && (ptrem > 0.0f || s.tg != 1.0f);
+	if (dark_on || trem_on) {
+		const real t1 = 1.0f - ptrem * xp2 * (0.5f - 0.5f * lfo_c);
+		if (dark_on) {
+			const real w = 6.2831853f * clampr(2.5f * f0, 200.0f, 5000.0f) * e.inv_sr;
+			s.bc = w / (1.0f + w);
+			mix_expr<true>(s, out, mix, t1, m1, s.bc);
+		} else {
+			mix_expr<false>(s, out, mix, t1, 0.0f, 0.0f);
+		}
+	} else {
+		for (int n = 0; n < BLOCK; n++) mix[n] += out[n];
+	}
+	if (xon) s.xact = s.tg != 1.0f || s.bg != 0.0f || s.hk[0] != 0.0f;
 	if (energy < GATE_ENERGY && s.arm == 0) reset_voice(s);
 }
 
@@ -714,6 +860,7 @@ static inline void process(Engine& e, real* __restrict__ output) {
 		e.sm_tratio = awva::glide_value(e.sm_tratio, ttr, 0.02f, 40.0f - 2.0f);
 	}
 
+	e.xon = e.p.swell > 0.0f || e.p.pvib > 0.0f || e.p.ptrem > 0.0f || e.p.bright > 0.0f;
 	for (int n = 0; n < BLOCK; n++) e.mix[n] = 0.0f;
 	for (int v = 0; v < e.nvoices; v++) process_voice(e, v);
 
@@ -774,6 +921,11 @@ static constexpr awva::ParamDesc param_desc[NUM_PARAMS] = {
     {"body", "amp", -0.9f, 2.0f, awva::ParamKind::continuous, AWVA_TEXT(ep, body)},
     {"wobble", "mod", 0.0f, 40.0f, awva::ParamKind::continuous, AWVA_TEXT(ep, wobble)},
     {"life", "mod", 0.0f, 1.0f, awva::ParamKind::continuous, AWVA_TEXT(ep, life)},
+    {"swell", "expression", 0.0f, 1.0f, awva::ParamKind::continuous, AWVA_TEXT(ep, swell)},
+    {"pvib", "expression", 0.0f, 50.0f, awva::ParamKind::continuous, AWVA_TEXT(ep, pvib)},
+    {"ptrem", "expression", 0.0f, 1.0f, awva::ParamKind::continuous, AWVA_TEXT(ep, ptrem)},
+    {"modhz", "expression", 0.5f, 12.0f, awva::ParamKind::continuous, AWVA_TEXT(ep, modhz)},
+    {"bright", "expression", 0.0f, 1.0f, awva::ParamKind::continuous, AWVA_TEXT(ep, bright)},
 };
 static constexpr real Params::*const param_members[NUM_PARAMS] = {
     &Params::hard,
@@ -802,6 +954,11 @@ static constexpr real Params::*const param_members[NUM_PARAMS] = {
     &Params::body,
     &Params::wobble,
     &Params::life,
+    &Params::swell,
+    &Params::pvib,
+    &Params::ptrem,
+    &Params::modhz,
+    &Params::bright,
 };
 } // namespace ep
 

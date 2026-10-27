@@ -1,6 +1,6 @@
 {
   "format": "awva-preset/1",
-  "engine": {"id": "ep", "params_hash": "f1b9e58a"},
+  "engine": {"id": "ep", "params_hash": "9d8fad0a"},
   "title": "mk2",
   "heroes": ["hard", "decay", "bell", "tick", "drive", "grit", "tone", "wobble"],
   "params": {
@@ -29,6 +29,11 @@
     "bodyhz": 2500,
     "body": 0.25,
     "wobble": 0,
-    "life": 0
+    "life": 0,
+    "swell": 0,
+    "pvib": 0,
+    "ptrem": 0,
+    "modhz": 5.5,
+    "bright": 0
   }
 }

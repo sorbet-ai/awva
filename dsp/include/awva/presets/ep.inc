@@ -7,7 +7,7 @@
 // presets/ep/00-stage.preset.json
 inline constexpr char factory_json_0[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "ep", "params_hash": "f1b9e58a"},
+  "engine": {"id": "ep", "params_hash": "9d8fad0a"},
   "title": "stage",
   "heroes": ["hard", "decay", "bell", "tick", "drive", "grit", "tone", "wobble"],
   "params": {
@@ -36,7 +36,12 @@ inline constexpr char factory_json_0[] = R"awva-preset({
     "bodyhz": 250,
     "body": 0.25,
     "wobble": 0,
-    "life": 0
+    "life": 0,
+    "swell": 0,
+    "pvib": 0,
+    "ptrem": 0,
+    "modhz": 5.5,
+    "bright": 0
   }
 }
 )awva-preset";
@@ -44,7 +49,7 @@ inline constexpr char factory_json_0[] = R"awva-preset({
 // presets/ep/01-suitcase.preset.json
 inline constexpr char factory_json_1[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "ep", "params_hash": "f1b9e58a"},
+  "engine": {"id": "ep", "params_hash": "9d8fad0a"},
   "title": "suitcase",
   "heroes": ["hard", "decay", "bell", "tick", "drive", "grit", "tone", "wobble"],
   "params": {
@@ -73,7 +78,12 @@ inline constexpr char factory_json_1[] = R"awva-preset({
     "bodyhz": 180,
     "body": 0.6,
     "wobble": 0,
-    "life": 0
+    "life": 0,
+    "swell": 0,
+    "pvib": 0,
+    "ptrem": 0,
+    "modhz": 5.5,
+    "bright": 0
   }
 }
 )awva-preset";
@@ -81,7 +91,7 @@ inline constexpr char factory_json_1[] = R"awva-preset({
 // presets/ep/02-mk2.preset.json
 inline constexpr char factory_json_2[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "ep", "params_hash": "f1b9e58a"},
+  "engine": {"id": "ep", "params_hash": "9d8fad0a"},
   "title": "mk2",
   "heroes": ["hard", "decay", "bell", "tick", "drive", "grit", "tone", "wobble"],
   "params": {
@@ -110,7 +120,12 @@ inline constexpr char factory_json_2[] = R"awva-preset({
     "bodyhz": 2500,
     "body": 0.25,
     "wobble": 0,
-    "life": 0
+    "life": 0,
+    "swell": 0,
+    "pvib": 0,
+    "ptrem": 0,
+    "modhz": 5.5,
+    "bright": 0
   }
 }
 )awva-preset";
@@ -118,7 +133,7 @@ inline constexpr char factory_json_2[] = R"awva-preset({
 // presets/ep/03-dyno.preset.json
 inline constexpr char factory_json_3[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "ep", "params_hash": "f1b9e58a"},
+  "engine": {"id": "ep", "params_hash": "9d8fad0a"},
   "title": "dyno",
   "heroes": ["hard", "decay", "bell", "tick", "drive", "grit", "tone", "wobble"],
   "params": {
@@ -147,7 +162,12 @@ inline constexpr char factory_json_3[] = R"awva-preset({
     "bodyhz": 3200,
     "body": 0.5,
     "wobble": 0,
-    "life": 0
+    "life": 0,
+    "swell": 0,
+    "pvib": 0,
+    "ptrem": 0,
+    "modhz": 5.5,
+    "bright": 0
   }
 }
 )awva-preset";
@@ -155,7 +175,7 @@ inline constexpr char factory_json_3[] = R"awva-preset({
 // presets/ep/04-ballad.preset.json
 inline constexpr char factory_json_4[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "ep", "params_hash": "f1b9e58a"},
+  "engine": {"id": "ep", "params_hash": "9d8fad0a"},
   "title": "ballad",
   "heroes": ["hard", "decay", "bell", "tick", "drive", "grit", "tone", "wobble"],
   "params": {
@@ -184,7 +204,12 @@ inline constexpr char factory_json_4[] = R"awva-preset({
     "bodyhz": 300,
     "body": 0.2,
     "wobble": 0,
-    "life": 0
+    "life": 0,
+    "swell": 0,
+    "pvib": 0,
+    "ptrem": 0,
+    "modhz": 5.5,
+    "bright": 0
   }
 }
 )awva-preset";
@@ -192,7 +217,7 @@ inline constexpr char factory_json_4[] = R"awva-preset({
 // presets/ep/05-bark.preset.json
 inline constexpr char factory_json_5[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "ep", "params_hash": "f1b9e58a"},
+  "engine": {"id": "ep", "params_hash": "9d8fad0a"},
   "title": "bark",
   "heroes": ["hard", "decay", "bell", "tick", "drive", "grit", "tone", "wobble"],
   "params": {
@@ -221,7 +246,12 @@ inline constexpr char factory_json_5[] = R"awva-preset({
     "bodyhz": 700,
     "body": 0.4,
     "wobble": 0,
-    "life": 0
+    "life": 0,
+    "swell": 0,
+    "pvib": 0,
+    "ptrem": 0,
+    "modhz": 5.5,
+    "bright": 0
   }
 }
 )awva-preset";
@@ -229,7 +259,7 @@ inline constexpr char factory_json_5[] = R"awva-preset({
 // presets/ep/06-neosoul.preset.json
 inline constexpr char factory_json_6[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "ep", "params_hash": "f1b9e58a"},
+  "engine": {"id": "ep", "params_hash": "9d8fad0a"},
   "title": "neosoul",
   "heroes": ["hard", "decay", "bell", "tick", "drive", "grit", "tone", "wobble"],
   "params": {
@@ -258,7 +288,12 @@ inline constexpr char factory_json_6[] = R"awva-preset({
     "bodyhz": 140,
     "body": 0.8,
     "wobble": 0,
-    "life": 0
+    "life": 0,
+    "swell": 0,
+    "pvib": 0,
+    "ptrem": 0,
+    "modhz": 5.5,
+    "bright": 0
   }
 }
 )awva-preset";
@@ -266,7 +301,7 @@ inline constexpr char factory_json_6[] = R"awva-preset({
 // presets/ep/07-fm80s.preset.json
 inline constexpr char factory_json_7[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "ep", "params_hash": "f1b9e58a"},
+  "engine": {"id": "ep", "params_hash": "9d8fad0a"},
   "title": "fm80s",
   "heroes": ["hard", "decay", "bell", "tick", "drive", "grit", "tone", "wobble"],
   "params": {
@@ -295,7 +330,12 @@ inline constexpr char factory_json_7[] = R"awva-preset({
     "bodyhz": 250,
     "body": 0,
     "wobble": 0,
-    "life": 0
+    "life": 0,
+    "swell": 0,
+    "pvib": 0,
+    "ptrem": 0,
+    "modhz": 5.5,
+    "bright": 0
   }
 }
 )awva-preset";
@@ -303,7 +343,7 @@ inline constexpr char factory_json_7[] = R"awva-preset({
 // presets/ep/08-lofi.preset.json
 inline constexpr char factory_json_8[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "ep", "params_hash": "f1b9e58a"},
+  "engine": {"id": "ep", "params_hash": "9d8fad0a"},
   "title": "lofi",
   "heroes": ["hard", "decay", "bell", "tick", "drive", "grit", "tone", "wobble"],
   "params": {
@@ -332,7 +372,12 @@ inline constexpr char factory_json_8[] = R"awva-preset({
     "bodyhz": 400,
     "body": 0.5,
     "wobble": 9,
-    "life": 0
+    "life": 0,
+    "swell": 0,
+    "pvib": 0,
+    "ptrem": 0,
+    "modhz": 5.5,
+    "bright": 0
   }
 }
 )awva-preset";
@@ -340,7 +385,7 @@ inline constexpr char factory_json_8[] = R"awva-preset({
 // presets/ep/09-wurli.preset.json
 inline constexpr char factory_json_9[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "ep", "params_hash": "f1b9e58a"},
+  "engine": {"id": "ep", "params_hash": "9d8fad0a"},
   "title": "wurli",
   "heroes": ["wurli", "hard", "decay", "drive", "grit", "tone", "wobble", "dyn"],
   "params": {
@@ -369,7 +414,12 @@ inline constexpr char factory_json_9[] = R"awva-preset({
     "bodyhz": 1100,
     "body": 0.7,
     "wobble": 0,
-    "life": 0
+    "life": 0,
+    "swell": 0,
+    "pvib": 0,
+    "ptrem": 0,
+    "modhz": 5.5,
+    "bright": 0
   }
 }
 )awva-preset";
@@ -377,7 +427,7 @@ inline constexpr char factory_json_9[] = R"awva-preset({
 // presets/ep/10-wurlibark.preset.json
 inline constexpr char factory_json_10[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "ep", "params_hash": "f1b9e58a"},
+  "engine": {"id": "ep", "params_hash": "9d8fad0a"},
   "title": "wurlibark",
   "heroes": ["hard", "decay", "bell", "tick", "drive", "grit", "tone", "wobble"],
   "params": {
@@ -406,7 +456,12 @@ inline constexpr char factory_json_10[] = R"awva-preset({
     "bodyhz": 1000,
     "body": 0.6,
     "wobble": 0,
-    "life": 0
+    "life": 0,
+    "swell": 0,
+    "pvib": 0,
+    "ptrem": 0,
+    "modhz": 5.5,
+    "bright": 0
   }
 }
 )awva-preset";
@@ -414,7 +469,7 @@ inline constexpr char factory_json_10[] = R"awva-preset({
 // presets/ep/11-pianet.preset.json
 inline constexpr char factory_json_11[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "ep", "params_hash": "f1b9e58a"},
+  "engine": {"id": "ep", "params_hash": "9d8fad0a"},
   "title": "pianet",
   "heroes": ["hard", "decay", "bell", "tick", "drive", "grit", "tone", "wobble"],
   "params": {
@@ -443,7 +498,12 @@ inline constexpr char factory_json_11[] = R"awva-preset({
     "bodyhz": 1500,
     "body": 0.5,
     "wobble": 0,
-    "life": 0
+    "life": 0,
+    "swell": 0,
+    "pvib": 0,
+    "ptrem": 0,
+    "modhz": 5.5,
+    "bright": 0
   }
 }
 )awva-preset";
@@ -451,7 +511,7 @@ inline constexpr char factory_json_11[] = R"awva-preset({
 // presets/ep/12-felt.preset.json
 inline constexpr char factory_json_12[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "ep", "params_hash": "f1b9e58a"},
+  "engine": {"id": "ep", "params_hash": "9d8fad0a"},
   "title": "felt",
   "heroes": ["hard", "decay", "bell", "tick", "drive", "grit", "tone", "wobble"],
   "params": {
@@ -480,7 +540,12 @@ inline constexpr char factory_json_12[] = R"awva-preset({
     "bodyhz": 220,
     "body": 0.3,
     "wobble": 0,
-    "life": 0
+    "life": 0,
+    "swell": 0,
+    "pvib": 0,
+    "ptrem": 0,
+    "modhz": 5.5,
+    "bright": 0
   }
 }
 )awva-preset";
@@ -488,7 +553,7 @@ inline constexpr char factory_json_12[] = R"awva-preset({
 // presets/ep/13-celesta.preset.json
 inline constexpr char factory_json_13[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "ep", "params_hash": "f1b9e58a"},
+  "engine": {"id": "ep", "params_hash": "9d8fad0a"},
   "title": "celesta",
   "heroes": ["hard", "decay", "bell", "tick", "drive", "grit", "tone", "wobble"],
   "params": {
@@ -517,7 +582,12 @@ inline constexpr char factory_json_13[] = R"awva-preset({
     "bodyhz": 2000,
     "body": 0.3,
     "wobble": 0,
-    "life": 0
+    "life": 0,
+    "swell": 0,
+    "pvib": 0,
+    "ptrem": 0,
+    "modhz": 5.5,
+    "bright": 0
   }
 }
 )awva-preset";

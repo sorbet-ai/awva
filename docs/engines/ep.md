@@ -77,6 +77,11 @@ Default: the value after `init()` (preset 0). The id is the component ABI's (FNV
 | `dbaa7975` | `body` | Body EQ | `resonance+level` | amp | -0.9 | 2 | 0.25 | continuous | How much the body EQ band is cut (below 0) or boosted. Range -0.9 to 2. |
 | `cc8acdd0` | `wobble` | Wobble | `drift` | mod | 0 | 40 | 0 | continuous | A tape-like wow and flutter of the pitch. Range 0 to 40 cents. |
 | `e7c742df` | `life` | Life | `life` | mod | 0 | 1 | 0 | continuous | Micro-randomness: 0 every note identical, 1 each one slightly different. Range 0 to 1. |
+| `6f6d08ce` | `swell` | Pressure swell | `decay+press` | expression | 0 | 1 | 0 | continuous | Press harder while holding and the note rings longer; with firm pressure it swells back up, gently. The strike stays as it is; 0 is off. Range 0 to 1. |
+| `2eec5d3c` | `pvib` | Pressure vibrato | `vibrato+press` | expression | 0 | 50 | 0 | continuous | The note's own vibrato as you press harder while holding, in cents at full pressure; 0 is off. Range 0 to 50 cents. |
+| `73c96f4b` | `ptrem` | Pressure tremolo | `tremolo+press` | expression | 0 | 1 | 0 | continuous | The note's own tremolo as you press harder while holding: how deep it dips at full pressure; 0 is off. Range 0 to 1. |
+| `9c967fd1` | `modhz` | Vibrato speed | `vibrato+rate` | expression | 0.5 | 12 | 5.5 | continuous | How fast the pressure vibrato and tremolo waver. Range 0.5 to 12 Hz. |
+| `25094f85` | `bright` | Timbre brightness | `tone+timbre` | expression | 0 | 1 | 0 | continuous | Timbre above its centre adds the tine's upper harmonics, below it darkens the note; 0 is off. Range 0 to 1. |
 
 ## Cost and memory
 
@@ -86,7 +91,7 @@ Default: the value after `init()` (preset 0). The id is the component ABI's (FNV
 | channels | 1 (mono) |
 | CPU | 39.0625 instructions a voice and frame (Cortex-M7 (FPv5-D16), gcc -O3, instructions counted under QEMU: 10 voices at 48 kHz, the engine's worst preset) |
 | tail | silent and idle within 3 s of the last release |
-| hot (the engine object) | 2.68359 KB (2748 bytes) (on a 64-bit host) |
+| hot (the engine object) | 3.09766 KB (3172 bytes) (on a 64-bit host) |
 | stream (StreamMemory) | none |
 | bulk (BulkMemory) | none |
 
@@ -107,6 +112,9 @@ A physically inspired electric piano: the Rhodes first, the Wurlitzer and others
 The controls are the engine's inputs above ([MIDI 2.0 and MPE](../midi.md)).
 
 - **strike** (`pressure_rate` above 0: the Note On's velocity, or a fast rise of the pressure): the velocity: soft is warm and round, hard is bright and barking.
-- **pressure** (`pressure`: MIDI 2.0's Poly Pressure, MPE's channel pressure) while holding: digging in adds a little pickup drive (bark).
-- **timbre** (`timbre`: MIDI 2.0's Registered Per-Note Controller 74, MPE's CC74): the pickup alignment: below 0 sweeter, above 0 barkier.
+- **pressure** (`pressure`: MIDI 2.0's Poly Pressure, MPE's channel pressure) while holding: digging in adds a little pickup drive (bark). From a light hold (0.35) to full pressure, each note on its own also:
+  - `swell`: the tine's decay slows; with firm pressure the note swells back up, gently, towards half the strike's energy. The strike itself (its prompt decay, bell and tick) is left as it is.
+  - `pvib` and `ptrem`: the note's own vibrato (cents) and tremolo (a dip from full level), their depth growing with the square of the pressure, at the rate `modhz`.
+- **timbre** (`timbre`: MIDI 2.0's Registered Per-Note Controller 74, MPE's CC74): the pickup alignment: below 0 sweeter, above 0 barkier. And `bright`: above 0 the tine's 2nd and 3rd harmonics (at `bright` 1 and timbre +1: -6 and -10 dB of the fundamental, at any level of the note, so a held note brightens too), below 0 a low-pass blended in towards 2.5 times the note.
+- Each of `swell`, `pvib`, `ptrem` and `bright` at 0 leaves the engine exactly as without it.
 - **release** (the Note Off) and **sustain** (`sustain`, CC64): the damper; `sustain` is a sustain pedal (fully lifted at 0.8). Easing a held note's pressure a little and striking again re-strikes.

@@ -20,7 +20,7 @@ A new parameter picks its concept (and modifier) from these; a new concept is a 
 | ![](../assets/icons/response.svg) | `response` | Response | How quickly the sound follows the hand: smoothing and onset time. | 4 |
 | ![](../assets/icons/threshold.svg) | `threshold` | Threshold | The pressure where a note starts. | 0 |
 | ![](../assets/icons/release.svg) | `release` | Release | How long the sound rings after the key is released. | 8 |
-| ![](../assets/icons/decay.svg) | `decay` | Decay | How fast a struck or plucked sound dies away while held. | 8 |
+| ![](../assets/icons/decay.svg) | `decay` | Decay | How fast a struck or plucked sound dies away while held. | 9 |
 | ![](../assets/icons/damper.svg) | `damper` | Damper | The felt that stops the ringing. | 5 |
 | ![](../assets/icons/strike.svg) | `strike` | Strike | How hard the key is hit: the strike (velocity) and what it does to the start. | 5 |
 | ![](../assets/icons/pressure.svg) | `pressure` | Pressure | How hard the key is pressed. | 0 |
@@ -35,8 +35,8 @@ A new parameter picks its concept (and modifier) from these; a new concept is a 
 | ![](../assets/icons/timbre.svg) | `timbre` | Timbre | The timbre control (MPE's CC 74, MIDI 2.0's per-note timbre), up or down from its centre: where the tone sits and how far it moves. | 2 |
 | ![](../assets/icons/detune.svg) | `detune` | Detune | Two voices slightly apart in pitch. | 4 |
 | ![](../assets/icons/beat.svg) | `beat` | Beat | Two reeds or modes a few cents apart, beating against each other. | 5 |
-| ![](../assets/icons/vibrato.svg) | `vibrato` | Vibrato | A regular wavering of the pitch. | 10 |
-| ![](../assets/icons/tremolo.svg) | `tremolo` | Tremolo | A regular wavering of the loudness. | 4 |
+| ![](../assets/icons/vibrato.svg) | `vibrato` | Vibrato | A regular wavering of the pitch. | 12 |
+| ![](../assets/icons/tremolo.svg) | `tremolo` | Tremolo | A regular wavering of the loudness. | 5 |
 | ![](../assets/icons/flutter.svg) | `flutter` | Flutter | Flutter tongue: a fast rolled "r" in the air stream. | 2 |
 | ![](../assets/icons/drift.svg) | `drift` | Drift | A slow, irregular wander of pitch or tone, like a tape or an unsteady hand. | 5 |
 | ![](../assets/icons/jitter.svg) | `jitter` | Jitter | A fast, fine roughness of the pitch. | 3 |
@@ -52,7 +52,7 @@ A new parameter picks its concept (and modifier) from these; a new concept is a 
 | ![](../assets/icons/pickup.svg) | `pickup` | Pickup | The electric pickup under the tine: its alignment and drive. | 5 |
 | ![](../assets/icons/mallet.svg) | `mallet` | Mallet | The hammer or mallet: how hard its head is. | 4 |
 | ![](../assets/icons/rub.svg) | `rub` | Rub | A rubbed tone, like a finger on a wine glass. | 2 |
-| ![](../assets/icons/tone.svg) | `tone` | Brightness | How bright or dark the tone is. | 12 |
+| ![](../assets/icons/tone.svg) | `tone` | Brightness | How bright or dark the tone is. | 13 |
 | ![](../assets/icons/resonance.svg) | `resonance` | Resonance | A resonant peak in the tone: where it sits, how strong and how narrow. | 13 |
 | ![](../assets/icons/filter.svg) | `filter` | Filter | The low-pass filter: its cutoff and how it opens. | 6 |
 | ![](../assets/icons/drive.svg) | `drive` | Drive | Saturation: the sound driven into a soft clip. | 3 |
@@ -97,14 +97,14 @@ A new parameter picks its concept (and modifier) from these; a new concept is a 
 |---|---|---|---|
 | ![](../assets/icons/mod-pedal.svg) | `pedal` | with the pedal | 5 |
 | ![](../assets/icons/mod-lift.svg) | `lift` | on a quick lift-off | 2 |
-| ![](../assets/icons/mod-press.svg) | `press` | by pressure | 14 |
+| ![](../assets/icons/mod-press.svg) | `press` | by pressure | 17 |
 | ![](../assets/icons/mod-soft.svg) | `soft` | at a light touch | 9 |
 | ![](../assets/icons/mod-loud.svg) | `loud` | at a full press | 5 |
 | ![](../assets/icons/mod-register.svg) | `register` | across the range | 7 |
 | ![](../assets/icons/mod-fwd.svg) | `fwd` | with timbre up | 7 |
 | ![](../assets/icons/mod-back.svg) | `back` | with timbre down | 7 |
-| ![](../assets/icons/mod-timbre.svg) | `timbre` | with timbre | 8 |
-| ![](../assets/icons/mod-rate.svg) | `rate` | its speed | 20 |
+| ![](../assets/icons/mod-timbre.svg) | `timbre` | with timbre | 9 |
+| ![](../assets/icons/mod-rate.svg) | `rate` | its speed | 21 |
 | ![](../assets/icons/mod-time.svg) | `time` | its time | 9 |
 | ![](../assets/icons/mod-bright.svg) | `bright` | its brightness | 9 |
 | ![](../assets/icons/mod-noise.svg) | `noise` | its noise | 4 |
