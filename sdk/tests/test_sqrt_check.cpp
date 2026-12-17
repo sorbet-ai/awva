@@ -7,7 +7,7 @@
 // so a built-in engine and the same engine as a module would differ. Its own program: the engine here
 // is built with the check, and must not meet the same engine built without it (awva_sqrt_check,
 // sdk/CMakeLists.txt; with the SDK tests' doctest main, tests/main.cpp).
-#include <math.h>
+#include <cmath>
 
 static long g_bad_roots = 0; // arguments that were not >= 0 (negative, or a NaN)
 static float g_first_bad = 0.0f;
@@ -62,7 +62,7 @@ long sweep(int rate, int preset, float growl, float rough) {
 			}
 			e.g.motion.accel_g = (float)(k % 3) * 1.2f; // (shake: the flutter tongue)
 			brass::process(e, out);
-			for (float y : out) nonfinite += isfinite(y) ? 0 : 1;
+			for (float y : out) nonfinite += std::isfinite(y) ? 0 : 1;
 		}
 	}
 	return nonfinite;
