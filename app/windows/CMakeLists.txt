@@ -114,6 +114,12 @@ if(NOT EXISTS "${AWVA_CORE_DIR}/awva_app_core.dll")
   message(FATAL_ERROR "no awva core in ${AWVA_CORE_DIR}: build it first (./build.sh build at the repository's root)")
 endif()
 install(FILES "${AWVA_CORE_DIR}/awva_app_core.dll" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
+# awva_app_cli beside awva.exe (list, check, render, devices without the UI; it finds the engines
+# beside it, as the app does): built with the core
+if(NOT EXISTS "${AWVA_CORE_DIR}/awva_app_cli.exe")
+  message(FATAL_ERROR "no awva_app_cli.exe in ${AWVA_CORE_DIR}: build it first (./build.sh build at the repository's root)")
+endif()
+install(FILES "${AWVA_CORE_DIR}/awva_app_cli.exe" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
 # MIDI 2.0: the Windows MIDI Services SDK's implementation, beside the exe (ioquay's IOQ_MIDI2_FILES)
 foreach(_f Windows.Devices.Midi2.dll Windows.Devices.Midi2.pri)
   if(EXISTS "${AWVA_CORE_DIR}/${_f}")

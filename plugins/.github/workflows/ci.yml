@@ -113,6 +113,13 @@ jobs:
           test -s "$RUNNER_TEMP/probe.wav"
           # the line it prints at --exit-after: it ran the whole time, and no engine faulted
           grep -q ', 0 faults,' "$RUNNER_TEMP/smoke.txt" || { echo "no '0 faults' status line: it quit early, or an engine faulted"; exit 1; }
+      - name: app CLI in the bundle (Windows; it finds the built-in engines beside it)
+        if: runner.os == 'Windows'
+        working-directory: app
+        run: |
+          cli=build/windows/x64/runner/Release/awva_app_cli.exe
+          "$cli" list --engines "$RUNNER_TEMP/none" | tee "$RUNNER_TEMP/cli_list.txt"
+          grep -q '"key":"builtin:va"' "$RUNNER_TEMP/cli_list.txt" || { echo "awva_app_cli in the bundle lists no built-in engines"; exit 1; }
       - name: app archive
         id: app_package
         working-directory: app

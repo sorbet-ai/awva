@@ -340,7 +340,13 @@ void setup_checks(const std::string& builtin) {
 }
 
 // exclusive mode's Windows volume (the null sink simulating it) against shared at that volume: a held
-// sine note through the live path, the tapped level (shared: the mixer's volume comes after the tap)
+// sine note through the live path, the tapped level (shared: the mixer's volume comes after the tap).
+// The level is the rms over whole cycles of the note: from the first rising zero crossing of the last
+// half second to the last one. (Over the plain half second, 130.8 cycles of key 60, the part cycle at
+// its ends moved the rms by up to 0.006 dB, and where the window falls depends on the live path's
+// timing: two runs differed by up to 0.011 dB.) Whole cycles cut at whole frames leave less than a
+// frame of a 183.5-frame cycle over 130 cycles: under 0.0004 dB a run (a sine's peak power is twice
+// its mean), under 0.0008 dB between two.
 double held_note_rms(const std::string& builtin, const std::string& scratch, const char* sim_db, const std::string& name) {
 	const std::string wav = join(scratch, name);
 	std::string o = "{\"no_audio\": true, \"midi\": false, \"settings\": \"\", \"builtin_dir\": " + jstr(builtin) + ", \"engines_dir\": " +
@@ -357,9 +363,16 @@ double held_note_rms(const std::string& builtin, const std::string& scratch, con
 	if (!read_file(wav, &d, 1u << 26) || d.size() < 44 + 8 * 24000) return -1;
 	const float* s = reinterpret_cast<const float*>(d.data() + 44);
 	const size_t frames = (d.size() - 44) / 8;
+	size_t first = 0, last = 0; // (the first and last rising zero crossing of the last half second)
+	for (size_t i = frames - 24000 + 1; i < frames; i++)
+		if (s[2 * (i - 1)] < 0.0f && s[2 * i] >= 0.0f) {
+			if (first == 0) first = i;
+			last = i;
+		}
+	if (last <= first) return -1;
 	double sq = 0;
-	for (size_t i = frames - 24000; i < frames; i++) sq += static_cast<double>(s[2 * i]) * s[2 * i];
-	return std::sqrt(sq / 24000);
+	for (size_t i = first; i < last; i++) sq += static_cast<double>(s[2 * i]) * s[2 * i];
+	return std::sqrt(sq / static_cast<double>(last - first));
 }
 
 void exclusive_volume_checks(const std::string& builtin, const std::string& scratch) {
@@ -367,9 +380,9 @@ void exclusive_volume_checks(const std::string& builtin, const std::string& scra
 	const double excl = held_note_rms(builtin, scratch, "-10.46", "exclusive.wav");
 	const double diff = 20 * std::log10(excl / shared), want = -10.46;
 	char b[200];
-	std::snprintf(b, sizeof b, "exclusive at -10.46 dB (Windows slider 0.3) measures as shared at that volume: shared %.2f dBFS - 10.46 dB vs exclusive %.2f dBFS (%.3f dB apart)",
+	std::snprintf(b, sizeof b, "exclusive at -10.46 dB (Windows slider 0.3) measures as shared at that volume: shared %.2f dBFS - 10.46 dB vs exclusive %.2f dBFS (%.4f dB apart)",
 	    20 * std::log10(shared), 20 * std::log10(excl), diff - want);
-	check(shared > 1e-3 && std::fabs(diff - want) < 0.01, b);
+	check(shared > 1e-3 && std::fabs(diff - want) < 0.002, b); // (the measure's own error: under 0.0008 dB)
 }
 
 // a burst of MIDI (a late wake-up after a dense controller: 10 notes, 880 pressures, their Note
