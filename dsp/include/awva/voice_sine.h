@@ -10,7 +10,8 @@
  *   polynomial approximations (dspmath.h has fastpow2 and tan0; cos/sin below).
  * - per-voice state in locals during the sample loop, plain-data Engine (it lives in the hot region)
  *
- * Held expression (live parameters, group "expression"; each at 0 the plain sine above):
+ * Held expression (live parameters, group "expression"; defaults harm 0.7, pbright 0.4, pvib 20,
+ * vibhz 5.5; harm, pbright and pvib at 0: the plain sine above):
  * - harm     timbre adds harmonics: from the note's phasor (cos, sin of the phase) its 2nd to 5th
  *            harmonics by the angle-addition recursion, levels r^(n-1)/n (r = 1: a soft sawtooth),
  *            r from timbre: none at -1, harm/2 at the centre, harm at +1
@@ -90,10 +91,10 @@ static inline void init(Engine& e, int sample_rate, int nvoices) {
 	e.amp_coef = 1.0f / (1.0f + 0.005f * e.sr); // one-pole, about 5 ms
 	e.nvoices = nvoices < MAX_VOICES ? nvoices : MAX_VOICES;
 	e.g = awva::instrument_at_rest;
-	// the expression's defaults (0 each: the plain sine)
-	e.harm = 0.0f;
-	e.pbright = 0.0f;
-	e.pvib = 0.0f;
+	// the expression's defaults (each at 0: the plain sine)
+	e.harm = 0.7f;
+	e.pbright = 0.4f;
+	e.pvib = 20.0f;
 	e.vibhz = 5.5f;
 	for (int v = 0; v < e.nvoices; v++) {
 		e.vc[v] = awva::note_at_rest;

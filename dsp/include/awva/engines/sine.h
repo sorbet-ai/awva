@@ -19,11 +19,11 @@ struct sine {
 	static constexpr const char* short_name = "sine";
 	static constexpr MonoFamily mono = MonoFamily::glide; // (mono.h: it slides)
 	static constexpr uint32_t led = 0x202030;
-	static constexpr const char* summary = "the minimal example engine: one sine per voice, level from pressure";
-	static constexpr uint32_t inputs = in_pressure;
+	static constexpr const char* summary = "the minimal example engine: one sine per voice, level from pressure; timbre and pressure add harmonics, pressure a vibrato";
+	static constexpr uint32_t inputs = in_pressure | in_timbre;
 	static constexpr int max_voices = ::sine::MAX_VOICES;
 	static constexpr float tail_seconds = 1.0f;
-	static constexpr Cost cost = {5.0f};
+	static constexpr Cost cost = {16.25f}; // 5200 a block / 320; measured 15.6 (4978, the expression on; 1988 without it)
 	// the hero parameters (the contract suite checks the names)
 	static constexpr Heroes heroes = {{"harm", "pbright", "pvib", "vibhz"}};
 };
