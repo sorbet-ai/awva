@@ -88,6 +88,15 @@ clone() { # dir marker url tag commit [submodule...]: the submodules at the comm
   if [ $# -gt 0 ]; then git -C "$D/$dir.tmp" -c core.longpaths=true -c core.autocrlf=false submodule update -q --init --depth 1 "$@"; fi
   place "$dir" "$marker"
 }
+# a zip archive into the current directory: unzip, or Python's zipfile where there is no unzip (the
+# Windows runners' Git Bash had none from late 2026)
+unpack() {
+  if command -v unzip > /dev/null; then
+    unzip -q "$1"
+  else
+    "$(command -v python3 || command -v python)" -m zipfile -e "$1" .
+  fi
+}
 sha256() { if command -v sha256sum > /dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 download() { # dir marker url sha256: the archive, checked, unpacked in its own directory
   have "$1" "$2" && return
@@ -102,7 +111,7 @@ download() { # dir marker url sha256: the archive, checked, unpacked in its own 
     echo "fetch_deps.sh: $2 has SHA-256 $got, not the pinned $3" >&2
     exit 1
   fi
-  (cd "$D/$1.tmp" && unzip -q download.zip && for t in *.tar.gz; do [ -e "$t" ] && tar -xzf "$t"; done; true)
+  (cd "$D/$1.tmp" && unpack download.zip && for t in *.tar.gz; do [ -e "$t" ] && tar -xzf "$t"; done; true)
   place "$1" "$marker"
 }
 
