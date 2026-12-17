@@ -24,6 +24,8 @@ struct sine {
 	static constexpr int max_voices = ::sine::MAX_VOICES;
 	static constexpr float tail_seconds = 1.0f;
 	static constexpr Cost cost = {5.0f};
+	// the hero parameters (the contract suite checks the names)
+	static constexpr Heroes heroes = {{"harm", "pbright", "pvib", "vibhz"}};
 };
 } // namespace traits
 

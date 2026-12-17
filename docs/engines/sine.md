@@ -23,7 +23,7 @@ None: the parameters are the sound.
 
 ## Hero parameters
 
-(none)
+`harm`, `pbright`, `pvib`, `vibhz`
 
 ## Parameters
 
@@ -31,7 +31,10 @@ Default: the value after `init()`. The id is the component ABI's (FNV-1a 32 of t
 
 | id | name | label | icon | group | min | max | default | kind | what it does |
 |---|---|---|---|---|---|---|---|---|---|
-| | (none) | | | | | | | | |
+| `edc36a07` | `harm` | Timbre harmonics | `overtone+timbre` | expression | 0 | 1 | 0 | continuous | How rich timbre makes the note: none at the bottom of timbre, this much at the top, towards a soft sawtooth; 0 is a pure sine. Range 0 to 1. |
+| `088d5ed3` | `pbright` | Pressure brightness | `tone+press` | expression | 0 | 1 | 0 | continuous | How much richer the note gets as you press harder while holding; 0 is off. Range 0 to 1. |
+| `2eec5d3c` | `pvib` | Pressure vibrato | `vibrato+press` | expression | 0 | 50 | 0 | continuous | The note's own vibrato as you press harder while holding, in cents at full pressure; 0 is off. Range 0 to 50 cents. |
+| `00e4cc90` | `vibhz` | Vibrato speed | `vibrato+rate` | expression | 1 | 12 | 5.5 | continuous | How fast the pressure vibrato wavers. Range 1 to 12 Hz. |
 
 ## Cost and memory
 
@@ -41,7 +44,7 @@ Default: the value after `init()`. The id is the component ABI's (FNV-1a 32 of t
 | channels | 1 (mono) |
 | CPU | 5 instructions a voice and frame (Cortex-M7 (FPv5-D16), gcc -O3, instructions counted under QEMU: 10 voices at 48 kHz, the engine's worst preset) |
 | tail | silent and idle within 1 s of the last release |
-| hot (the engine object) | 676 bytes (on a 64-bit host) |
+| hot (the engine object) | 1.17578 KB (1204 bytes) (on a 64-bit host) |
 | stream (StreamMemory) | none |
 | bulk (BulkMemory) | none |
 

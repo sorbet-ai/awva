@@ -1,0 +1,25 @@
+{
+  "engine": "sine",
+  "params": {
+    "harm": {
+      "label": "Timbre harmonics",
+      "icon": "overtone+timbre",
+      "hover": "How rich timbre makes the note: none at the bottom of timbre, this much at the top, towards a soft sawtooth; 0 is a pure sine. Range 0 to 1."
+    },
+    "pbright": {
+      "label": "Pressure brightness",
+      "icon": "tone+press",
+      "hover": "How much richer the note gets as you press harder while holding; 0 is off. Range 0 to 1."
+    },
+    "pvib": {
+      "label": "Pressure vibrato",
+      "icon": "vibrato+press",
+      "hover": "The note's own vibrato as you press harder while holding, in cents at full pressure; 0 is off. Range 0 to 50 cents."
+    },
+    "vibhz": {
+      "label": "Vibrato speed",
+      "icon": "vibrato+rate",
+      "hover": "How fast the pressure vibrato wavers. Range 1 to 12 Hz."
+    }
+  }
+}
