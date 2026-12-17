@@ -37,10 +37,10 @@ macOS images are thin, one per tag.
 ```json
 {
   "format": "awva-package/2",
-  "label": "clarinet v3 (fit)",
+  "label": "brass v3",
   "awva": "543e6ed",
-  "id": "clarinet",
-  "uid": "com.sorbet-ai.awva.clarinet",
+  "id": "brass",
+  "uid": "com.sorbet-ai.awva.brass",
   "abi": 4,
   "version": "543e6ed",
   "schema_hash": "1a2b3c4d",

@@ -9,9 +9,9 @@
 #include "awva/dspmath.h"
 #include "awva/engine_set.h"
 #include "awva/engines/bowed.h"
+#include "awva/engines/brass.h"
 #include "awva/engines/sine.h"
 #include "awva/engines/va.h"
-#include "awva/engines/trumpet.h"
 #include "awva/params.h"
 #include "awva/svf.h"
 
@@ -103,16 +103,16 @@ TEST_CASE("engine_set: visit reaches each engine with its own type and memory") 
 }
 
 namespace {
-// bowed without its init_writes_memory: the arena's zeroing path (every engine with regions
+// brass without its init_writes_memory: the arena's zeroing path (every engine with regions
 // says its init writes them, and the engine_set test proves it)
-struct bowed_zeroed : dsp::engines::bowed {
+struct brass_zeroed : dsp::engines::brass {
 	static constexpr bool init_writes_memory = false;
 };
 } // namespace
 
 TEST_CASE("engine_set: one arena per class (the objects, each region), the largest engine's, and start gives the new engine its power-on state") {
-	using B = bowed_zeroed;
-	using T = dsp::engines::trumpet;
+	using B = brass_zeroed;
+	using T = dsp::engines::bowed;
 	using Set = dsp::EngineSet<B, T, dsp::engines::sine>;
 	static_assert(Set::Stream::size == std::max(sizeof(B::StreamMemory), sizeof(T::StreamMemory)));
 	static_assert(Set::Bulk::size == std::max(sizeof(B::BulkMemory), sizeof(T::BulkMemory)));
@@ -120,8 +120,8 @@ TEST_CASE("engine_set: one arena per class (the objects, each region), the large
 	static_assert(Set::Hot::size == std::max({sizeof(B), sizeof(T), sizeof(dsp::engines::sine)}), "one engine object, the largest");
 	static_assert(!dsp::init_writes_memory<B> && dsp::init_writes_memory<T>);
 	// the fit check: an arena smaller than a region doesn't hold it
-	static_assert(!dsp::Arena<8, 4>::holds<B::StreamMemory>());
-	static_assert(dsp::Arena<sizeof(B::StreamMemory), alignof(B::StreamMemory)>::holds<B::StreamMemory>());
+	static_assert(!dsp::Arena<8, 4>::holds<B::BulkMemory>());
+	static_assert(dsp::Arena<sizeof(B::BulkMemory), alignof(B::BulkMemory)>::holds<B::BulkMemory>());
 
 	static Set::Hot s, s0;
 	static Set::Stream fast, fast0;
@@ -136,7 +136,7 @@ TEST_CASE("engine_set: one arena per class (the objects, each region), the large
 			if (b[i] != 0) return false;
 		return true;
 	};
-	for (int k : {1, 0}) { // trumpet (the smaller regions, init writes them), then bowed over it (zeroed)
+	for (int k : {1, 0}) { // bowed (both regions, init writes them), then brass over it (zeroed)
 		CAPTURE(k);
 		bool before_init = false, object_zeroed = false;
 		size_t fast_n = 0, large_n = 0;

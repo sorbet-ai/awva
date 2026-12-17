@@ -4,7 +4,7 @@
 // The components from their libraries (component/CMakeLists.txt) against the engines linked in:
 // they load, their descriptor and manifest are the engine's, process_voices() renders bit for bit
 // what the engine renders (the scripted performances and the golden MIDI phrases, through every
-// preset of accordion, trumpet, flute and clarinet), and process() with UMP renders bit for bit the SDK's MIDI
+// preset of accordion, bowed and wind), and process() with UMP renders bit for bit the SDK's MIDI
 // side (NoteMapper) driving the engine on the same integer-frame step grid (every block, and at
 // a control rate of 500 Hz).
 #include <bit>
@@ -165,8 +165,8 @@ TEST_CASE("every engine's library loads, and its descriptor and manifest are the
 	}
 }
 
-TEST_CASE("accordion, trumpet and clarinet from their libraries render bit for bit as linked in (every preset, the performances, the phrases)") {
-	for (const char* id : {"accordion", "trumpet", "clarinet"}) {
+TEST_CASE("accordion, bowed and wind from their libraries render bit for bit as linked in (every preset, the performances, the phrases)") {
+	for (const char* id : {"accordion", "bowed", "wind"}) {
 		const sdk::EngineEntry* e = sdk::find_engine(id);
 		REQUIRE(e != nullptr);
 		const int presets = e->info->num_presets > 0 ? e->info->num_presets : 1;
@@ -260,36 +260,8 @@ std::vector<float> render_ump(const char* id, bool mono, bool from_library, int 
 
 } // namespace
 
-TEST_CASE("flute from its library renders bit for bit as linked in (every preset, the performances, the phrases, UMP in poly and mono)") {
-	const char* id = "flute";
-	const sdk::EngineEntry* e = sdk::find_engine(id);
-	REQUIRE(e != nullptr);
-	for (int p = 0; p < e->info->num_presets; p++) {
-		for (const char* perf : {"default"}) {
-			std::string err;
-			auto pa = sdk::scripted_player(perf, NV, SR, &err);
-			REQUIRE(pa != nullptr);
-			render_both(id, p, *pa, 6.0);
-		}
-	}
-	for (const std::string& t : phrases()) {
-		std::string err;
-		auto pa = sdk::ump_player(t.c_str(), sdk::HostConfig{SR, 0, NV}, nullptr, &err);
-		REQUIRE(pa != nullptr);
-		render_both(id, -1, *pa, 8.0);
-	}
-	for (bool mono : {false, true}) {
-		INFO(id << (mono ? " mono" : " poly"));
-		const std::vector<float> a = render_ump(id, mono, false), b = render_ump(id, mono, true);
-		CHECK(same(a, b));
-		double e2 = 0;
-		for (float x : b) e2 += static_cast<double>(x) * x;
-		CHECK(e2 > 0.0);
-	}
-}
-
 TEST_CASE("UMP in through the component's own MIDI side, bit for bit the SDK's (polyphonic and mono, every block and 500 Hz)") {
-	for (const char* id : {"accordion", "trumpet", "va", "clarinet"}) {
+	for (const char* id : {"accordion", "bowed", "va", "wind"}) {
 		for (const int hz : {0, 500})
 			for (bool mono : {false, true}) {
 				INFO(id << (mono ? " mono" : " poly") << " at " << hz << " Hz");
@@ -910,7 +882,7 @@ TEST_CASE("call sizes: a plugin host at any call size takes every event at awva_
 		const int frames = sr * 4;
 		const sdk::MidiFile parsed = sdk::read_midi_file(path.c_str()); // (the file's times: on its tick grid)
 		REQUIRE(parsed.error.empty());
-		for (const char* id : {"accordion", "trumpet", "va"}) {
+		for (const char* id : {"accordion", "bowed", "va"}) {
 			for (const int hz : {0, 500}) {
 				const std::vector<float> ref = render_midi_file(id, path, sr, frames, hz);
 				double e2 = 0;
@@ -1018,7 +990,7 @@ std::vector<float> settle_then_play(Loaded& dll, double seconds) {
 
 TEST_CASE("glides arrive: an edit after a preset, given its glide's time, sounds as the same values loaded at once") {
 	// (bowed's preset glide is its own change)
-	for (const char* id : {"accordion", "brass", "ep", "modal", "reed", "sine", "trumpet", "va", "wind"}) {
+	for (const char* id : {"accordion", "brass", "ep", "modal", "reed", "sine", "va", "wind"}) {
 		const sdk::EngineEntry* e = sdk::find_engine(id);
 		REQUIRE(e != nullptr);
 		const int presets = e->info->num_presets > 0 ? e->info->num_presets : 1;
