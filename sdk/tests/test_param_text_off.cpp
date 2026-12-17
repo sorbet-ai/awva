@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // A build without the parameters' text (AWVA_PARAM_TEXT 0, an embedded host's): the engines'
 // tables compile with label, hover and icon NULL, in the same layout. Its own program: the engines
-// here must not meet the same engines built with their text (awva_param_text_off, sdk/CMakeLists.txt).
+// here must not meet the same engines built with their text (awva_param_text_off, sdk/CMakeLists.txt:
+// with the SDK tests' doctest main, tests/main.cpp).
 #define AWVA_PARAM_TEXT 0
 #include "awva/voice_accordion.h"
 #include "awva/voice_modal.h"
 #include "awva/voice_reed.h"
 
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest/doctest.h"
 
 static_assert(sizeof(awva::ParamDesc) == 2 * sizeof(const char*) + 3 * 4 + (sizeof(const char*) == 8 ? 4 : 0) + 3 * sizeof(const char*),

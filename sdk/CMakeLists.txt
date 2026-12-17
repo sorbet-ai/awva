@@ -336,7 +336,7 @@ set_tests_properties(sdk.names_without_semicolons PROPERTIES LABELS unit FAIL_RE
 # the text (AWVA_PARAM_TEXT 0) has the same tables, their text NULL
 add_test(NAME param_text COMMAND "${CMAKE_COMMAND}" -DCHECK=ON -P "${CMAKE_CURRENT_SOURCE_DIR}/../tools/param_text.cmake")
 set_tests_properties(param_text PROPERTIES LABELS unit)
-add_executable(awva_param_text_off tests/test_param_text_off.cpp)
+add_executable(awva_param_text_off tests/main.cpp tests/test_param_text_off.cpp)
 target_include_directories(awva_param_text_off PRIVATE "${AWVA_DOCTEST_DIR}")
 target_link_libraries(awva_param_text_off PRIVATE awva_dsp)
 doctest_discover_tests(awva_param_text_off TEST_PREFIX "param_text_off." PROPERTIES LABELS unit)
