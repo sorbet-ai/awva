@@ -14,6 +14,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fake_backend.dart';
+import 'fake_chrome.dart';
 
 Future<void> _fonts() async {
   final loader = FontLoader('DM Sans')..addFont(rootBundle.load('assets/fonts/DMSans.ttf'));
@@ -21,13 +22,13 @@ Future<void> _fonts() async {
 }
 
 Future<FakeBackend> _pump(WidgetTester t,
-    {Brightness b = Brightness.light, String engine = 'bowed', Size size = const Size(1040, 640), void Function(FakeBackend)? setup}) async {
+    {Brightness b = Brightness.light, String engine = 'bowed', Size size = const Size(1040, 640), void Function(FakeBackend)? setup, bool window = false}) async {
   t.view.physicalSize = size;
   t.view.devicePixelRatio = 1;
   final core = FakeBackend(engine: engine);
   setup?.call(core);
   final k = Controller(core, poll: false);
-  await t.pumpWidget(AwvaApp(controller: k, brightness: b));
+  await t.pumpWidget(AwvaApp(controller: k, brightness: b, chrome: window ? FakeChrome() : null));
   await t.runAsync(() async {
     final ctx = t.element(find.byType(MainScreen));
     await precacheImage(const AssetImage('assets/logo/awva.png'), ctx);
@@ -174,27 +175,29 @@ void main() {
     expect(core.settings['theme'], 'light');
   });
 
-  // (the goldens are Windows renders: another OS rasterises the type differently)
+  // (the goldens are Windows renders: another OS rasterises the type differently; the app's are in
+  // its window, the header its title bar with the window's buttons, the plugin's size is the screen
+  // alone)
   group('screenshots', skip: !Platform.isWindows, () {
     for (final (name, b) in [('light', Brightness.light), ('dark', Brightness.dark)]) {
       testWidgets('main, $name', (t) async {
-        await _pump(t, b: b);
+        await _pump(t, b: b, window: true);
         await expectLater(find.byType(AwvaApp), matchesGoldenFile('goldens/main_$name.png'));
       });
       testWidgets('every parameter, $name', (t) async {
-        await _pump(t, b: b, engine: 'va', size: const Size(1040, 900));
+        await _pump(t, b: b, engine: 'va', size: const Size(1040, 900), window: true);
         await t.tap(find.text('Every parameter'));
         await t.pumpAndSettle();
         await expectLater(find.byType(AwvaApp), matchesGoldenFile('goldens/params_$name.png'));
       });
       testWidgets('settings, $name', (t) async {
-        await _pump(t, b: b, size: const Size(1040, 900));
+        await _pump(t, b: b, size: const Size(1040, 900), window: true);
         await t.tap(find.bySemanticsLabel('settings'));
         await t.pumpAndSettle();
         await expectLater(find.byType(AwvaApp), matchesGoldenFile('goldens/settings_$name.png'));
       });
       testWidgets('engines, $name', (t) async {
-        await _pump(t, b: b);
+        await _pump(t, b: b, window: true);
         await t.tap(find.text('Bowed Strings'));
         await t.pumpAndSettle();
         await expectLater(find.byType(AwvaApp), matchesGoldenFile('goldens/engines_$name.png'));

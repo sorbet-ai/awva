@@ -6,80 +6,112 @@
 part of 'screen.dart';
 
 class _Header extends StatelessWidget {
-  const _Header({required this.k, required this.onSettings});
+  const _Header({required this.k, required this.onSettings, this.chrome});
   final Controller k;
   final VoidCallback onSettings;
 
+  /// the window, where the header is its title bar (the standalone app); null: a header only
+  final WindowChrome? chrome;
+
   @override
   Widget build(BuildContext context) {
+    final w = chrome;
+    // (the window's state is in the bar: the room of the OS's buttons, maximize or restore)
+    return w == null ? _bar(context) : ListenableBuilder(listenable: w, builder: (context, _) => _bar(context));
+  }
+
+  Widget _bar(BuildContext context) {
     final c = AwvaTheme.of(context);
     final s = k.sound;
-    return Container(
-      height: AwvaSize.header,
-      padding: const EdgeInsets.symmetric(horizontal: AwvaSize.s4),
+    final w = chrome;
+    final controls = w != null && w.drawsControls;
+    // the window's own buttons end the row and reach the window's edge themselves; the OS's own
+    // (macOS) take their room at the left
+    final bar = Padding(
+      padding: EdgeInsets.only(left: math.max(AwvaSize.s4, w?.leadingInset ?? 0), right: controls ? 0 : AwvaSize.s4),
       child: LayoutBuilder(builder: (context, box) {
         // a narrow window (the 720 minimum): the pickers give way first, never the level and the
-        // buttons; the MIDI word goes, its dot stays
+        // buttons; the MIDI word goes, its dot stays; where the window's own buttons (or the OS's)
+        // leave under 640 px, the level's figure goes too, its ribbon stays
         final narrow = box.maxWidth < 900;
-        // what the rest of the row takes (the logo, 22 px high and 98 wide; the arrows, MIDI, the
-        // level, two buttons and the gaps); the pickers share what is left, the engine's (a title
-        // and maybe a chip) three fifths of it, each 240 px at most
-        final rest = 98 + 2 * (narrow ? AwvaSize.s3 : AwvaSize.s5) + AwvaSize.s2 + 64 + (narrow ? 8 : 50) + 172 + AwvaSize.s3 + 64 + 16;
-        final left = (box.maxWidth - rest).clamp(144.0, double.infinity);
-        final pickEngine = (left * 0.6).clamp(72.0, 240.0), pickPreset = (left * 0.4).clamp(72.0, 240.0);
+        final gap = narrow ? AwvaSize.s3 : AwvaSize.s5, gapLevel = narrow ? AwvaSize.s2 : AwvaSize.s5, gapButtons = narrow ? AwvaSize.s2 : AwvaSize.s3;
+        final gapWindow = narrow ? AwvaSize.s2 : AwvaSize.s4;
+        final tight = box.maxWidth - (controls ? gapWindow + _WindowControls.width : 0) < 640;
         return Row(children: [
-        Image.asset('assets/logo/awva.png', height: 22, filterQuality: FilterQuality.medium),
-        SizedBox(width: narrow ? AwvaSize.s3 : AwvaSize.s5),
-        Builder(
-          builder: (anchor) => _Picker(
-            title: s?.engineTitle ?? 'No engine',
-            detail: s == null || s.engineBuiltin ? null : s.engineLabel,
-            maxWidth: pickEngine,
-            onTap: () => _engineMenu(anchor),
+          // (the logo is a piece of the bar: a drag on it moves the window)
+          IgnorePointer(child: Image.asset('assets/logo/awva.png', height: 22, filterQuality: FilterQuality.medium)),
+          SizedBox(width: gap),
+          // the pickers share what the rest of the row leaves, the engine's (a title and maybe a
+          // chip) three fifths of it, each 240 px at most; the bar after them is bare
+          Expanded(
+            child: LayoutBuilder(builder: (context, box) {
+              final left = math.max(0.0, box.maxWidth - AwvaSize.s2 - 2 * 32);
+              final pickEngine = (left * 0.6).clamp(72.0, 240.0), pickPreset = (left * 0.4).clamp(72.0, 240.0);
+              return Row(children: [
+                Builder(
+                  builder: (anchor) => _Picker(
+                    title: s?.engineTitle ?? 'No engine',
+                    detail: s == null || s.engineBuiltin ? null : s.engineLabel,
+                    maxWidth: pickEngine,
+                    onTap: () => _engineMenu(anchor),
+                  ),
+                ),
+                const SizedBox(width: AwvaSize.s2),
+                AwvaButton(onTap: s == null || s.presets.isEmpty ? null : () => k.step(-1), icon: Icons.chevronLeft, tooltip: 'previous preset'),
+                Builder(
+                  builder: (anchor) => _Picker(
+                    title: s == null ? '' : (s.presets.isEmpty ? 'Default' : s.presetName),
+                    maxWidth: pickPreset,
+                    onTap: s == null || s.presets.isEmpty ? null : () => _presetMenu(anchor),
+                  ),
+                ),
+                AwvaButton(onTap: s == null || s.presets.isEmpty ? null : () => k.step(1), icon: Icons.chevronRight, tooltip: 'next preset'),
+              ]);
+            }),
           ),
-        ),
-        const SizedBox(width: AwvaSize.s2),
-        AwvaButton(onTap: s == null || s.presets.isEmpty ? null : () => k.step(-1), icon: Icons.chevronLeft, tooltip: 'previous preset'),
-        Builder(
-          builder: (anchor) => _Picker(
-            title: s == null ? '' : (s.presets.isEmpty ? 'Default' : s.presetName),
-            maxWidth: pickPreset,
-            onTap: s == null || s.presets.isEmpty ? null : () => _presetMenu(anchor),
+          // (a bare stretch of bar always: with long names the pickers take all they are given)
+          SizedBox(width: gap),
+          IgnorePointer(
+            child: ValueListenableBuilder<bool>(
+              valueListenable: k.midiActive,
+              builder: (_, on, _) => Row(children: [
+                Dot(on ? c.blue : (k.ports.any((p) => p.state == 'open') ? c.text3 : c.bg3)),
+                if (!narrow) ...[const SizedBox(width: 6), Text('MIDI', style: AwvaType.small(c.text2))],
+              ]),
+            ),
           ),
-        ),
-        AwvaButton(onTap: s == null || s.presets.isEmpty ? null : () => k.step(1), icon: Icons.chevronRight, tooltip: 'next preset'),
-        const Spacer(),
-        ValueListenableBuilder<bool>(
-          valueListenable: k.midiActive,
-          builder: (_, on, _) => Row(children: [
-            Dot(on ? c.blue : (k.ports.any((p) => p.state == 'open') ? c.text3 : c.bg3)),
-            if (!narrow) ...[const SizedBox(width: 6), Text('MIDI', style: AwvaType.small(c.text2))],
-          ]),
-        ),
-        SizedBox(width: narrow ? AwvaSize.s3 : AwvaSize.s5),
-        ValueListenableBuilder<Status>(
-          valueListenable: k.status,
-          builder: (_, st, _) => LevelControl(
-            db: st.masterDb,
-            peakL: st.peakL,
-            peakR: st.peakR,
-            limiting: st.reductionDb > 0.5,
-            onChanged: k.setMaster,
+          SizedBox(width: gapLevel),
+          ValueListenableBuilder<Status>(
+            valueListenable: k.status,
+            builder: (_, st, _) => LevelControl(
+              db: st.masterDb,
+              peakL: st.peakL,
+              peakR: st.peakR,
+              limiting: st.reductionDb > 0.5,
+              showValue: !tight,
+              onChanged: k.setMaster,
+            ),
           ),
-        ),
-        const SizedBox(width: AwvaSize.s3),
-        AwvaButton(
-          onTap: () => k.setTheme(switch (k.theme) {
-            ThemeChoice.system => c.dark ? ThemeChoice.light : ThemeChoice.dark,
-            ThemeChoice.light => ThemeChoice.dark,
-            ThemeChoice.dark => ThemeChoice.light,
-          }),
-          icon: Icons.theme,
-          tooltip: 'light or dark',
-        ),
-        AwvaButton(onTap: onSettings, icon: Icons.settings, tooltip: 'settings'),
-      ]);
+          SizedBox(width: gapButtons),
+          AwvaButton(
+            onTap: () => k.setTheme(switch (k.theme) {
+              ThemeChoice.system => c.dark ? ThemeChoice.light : ThemeChoice.dark,
+              ThemeChoice.light => ThemeChoice.dark,
+              ThemeChoice.dark => ThemeChoice.light,
+            }),
+            icon: Icons.theme,
+            tooltip: 'light or dark',
+          ),
+          AwvaButton(onTap: onSettings, icon: Icons.settings, tooltip: 'settings'),
+          if (controls) ...[SizedBox(width: gapWindow), _WindowControls(chrome: w)],
+        ]);
       }),
+    );
+    return SizedBox(
+      height: AwvaSize.header,
+      // the bar under its controls: wherever no control is (the logo, the gaps), it is the
+      // window's title bar
+      child: w == null ? bar : Stack(fit: StackFit.expand, children: [w.dragArea(child: const SizedBox.expand()), bar]),
     );
   }
 
@@ -160,10 +192,12 @@ class _PickerState extends State<_Picker> {
       onExit: (_) => setState(() => _hover = false),
       child: GestureDetector(
         onTap: widget.onTap,
-        child: AnimatedContainer(
+        // (the width is the window's, at once: only the fill eases)
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: widget.maxWidth),
+          child: AnimatedContainer(
           duration: AwvaSize.quick,
           height: 34,
-          constraints: BoxConstraints(maxWidth: widget.maxWidth),
           padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(color: _hover && widget.onTap != null ? c.bg2 : null, borderRadius: BorderRadius.circular(AwvaSize.radiusSmall)),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -182,8 +216,89 @@ class _PickerState extends State<_Picker> {
             ],
             if (widget.onTap != null) ...[const SizedBox(width: 4), AwvaIcon(Icons.chevronDown, color: c.text3)],
           ]),
+          ),
         ),
       ),
+      ),
+    );
+  }
+}
+
+/// The window's own buttons where the app draws them (Windows, Linux): minimize, maximize (or
+/// restore), close, as the header's other buttons (a quiet fill on hover; close in `error`). Each
+/// takes the pointer over the header's whole height, and close out to the window's corner. They
+/// are not Tab stops, as the OS's are not: Alt+Space and Alt+F4 are theirs.
+class _WindowControls extends StatelessWidget {
+  const _WindowControls({required this.chrome});
+  final WindowChrome chrome;
+
+  /// three buttons of 32, and the gutter under close
+  static const double width = 3 * 32 + AwvaSize.s2;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      _WindowButton(icon: Icons.windowMinimize, label: 'minimize', onTap: chrome.minimize),
+      chrome.maximizeArea(
+        child: _WindowButton(
+          icon: chrome.maximized ? Icons.windowRestore : Icons.windowMaximize,
+          label: chrome.maximized ? 'restore' : 'maximize',
+          onTap: chrome.toggleMaximize,
+        ),
+      ),
+      _WindowButton(icon: Icons.close, label: 'close', onTap: chrome.close, closes: true, trailing: AwvaSize.s2),
+    ]);
+  }
+}
+
+class _WindowButton extends StatefulWidget {
+  const _WindowButton({required this.icon, required this.label, required this.onTap, this.closes = false, this.trailing = 0});
+  final IconPainter icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool closes;
+
+  /// room at its right that is the button's too (the window's edge)
+  final double trailing;
+  @override
+  State<_WindowButton> createState() => _WindowButtonState();
+}
+
+class _WindowButtonState extends State<_WindowButton> {
+  bool _hover = false, _down = false;
+  @override
+  Widget build(BuildContext context) {
+    final c = AwvaTheme.of(context);
+    final fg = widget.closes && _hover ? c.error : (_hover ? c.text1 : c.text2);
+    final bg = !_hover ? const Color(0x00000000) : (widget.closes ? c.error.withValues(alpha: _down ? 0.24 : 0.14) : (_down ? c.bg3 : c.bg2));
+    return Semantics(
+      button: true,
+      label: widget.label,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = _down = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (_) => setState(() => _down = true),
+          onTapCancel: () => setState(() => _down = false),
+          onTapUp: (_) => setState(() => _down = false),
+          onTap: widget.onTap,
+          child: SizedBox(
+            width: 32 + widget.trailing,
+            height: AwvaSize.header,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: AnimatedContainer(
+                duration: AwvaSize.quick,
+                width: 32,
+                height: 32,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(AwvaSize.radiusSmall)),
+                child: AwvaIcon(widget.icon, color: fg),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

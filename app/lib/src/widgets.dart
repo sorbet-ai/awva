@@ -294,9 +294,12 @@ class ParamName extends StatelessWidget {
 /// The master level, dB: a short horizontal ribbon, drag or scroll; double click: -18 dB. The meter
 /// (the output's peaks, L and R) runs under it; it turns butter while the limiter works.
 class LevelControl extends StatelessWidget {
-  const LevelControl({super.key, required this.db, required this.onChanged, required this.peakL, required this.peakR, required this.limiting});
+  const LevelControl({super.key, required this.db, required this.onChanged, required this.peakL, required this.peakR, required this.limiting, this.showValue = true});
   final double db, peakL, peakR;
   final bool limiting;
+
+  /// the figure beside the ribbon (a tight header leaves it out)
+  final bool showValue;
   final ValueChanged<double> onChanged;
 
   static const double minDb = -60, maxDb = 6, width = 112;
@@ -341,11 +344,13 @@ class LevelControl extends StatelessWidget {
         ),
         ),
       ),
-      const SizedBox(width: AwvaSize.s2),
-      SizedBox(
-        width: 52,
-        child: Text(db <= minDb ? 'off' : '${db.toStringAsFixed(0)} dB', textAlign: TextAlign.right, style: AwvaType.value(c.text2)),
-      ),
+      if (showValue) ...[
+        const SizedBox(width: AwvaSize.s2),
+        SizedBox(
+          width: 52,
+          child: Text(db <= minDb ? 'off' : '${db.toStringAsFixed(0)} dB', textAlign: TextAlign.right, style: AwvaType.value(c.text2)),
+        ),
+      ],
     ]);
   }
 }
@@ -652,6 +657,21 @@ class Icons {
   static void close(Canvas c, Size s, Paint p) {
     c.drawLine(Offset(s.width * .3, s.height * .3), Offset(s.width * .7, s.height * .7), p);
     c.drawLine(Offset(s.width * .7, s.height * .3), Offset(s.width * .3, s.height * .7), p);
+  }
+
+  /// the window's own buttons: minimize (a line), maximize (a frame), restore (a frame before another)
+  static void windowMinimize(Canvas c, Size s, Paint p) => c.drawLine(Offset(s.width * .28, s.height * .5), Offset(s.width * .72, s.height * .5), p);
+  static void windowMaximize(Canvas c, Size s, Paint p) =>
+      c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(s.width * .28, s.height * .28, s.width * .72, s.height * .72), const Radius.circular(1.5)), p);
+  static void windowRestore(Canvas c, Size s, Paint p) {
+    c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(s.width * .27, s.height * .39, s.width * .61, s.height * .73), const Radius.circular(1.5)), p);
+    c.drawPath(
+        Path()
+          ..moveTo(s.width * .41, s.height * .27)
+          ..lineTo(s.width * .65, s.height * .27)
+          ..arcToPoint(Offset(s.width * .73, s.height * .35), radius: const Radius.circular(1.5))
+          ..lineTo(s.width * .73, s.height * .59),
+        p);
   }
 
   static void refresh(Canvas c, Size s, Paint p) {

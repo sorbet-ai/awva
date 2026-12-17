@@ -78,7 +78,7 @@ jobs:
         run: ctest --test-dir build -L app --output-on-failure -j 4
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: 3.41.2
+          flutter-version: 3.50.3
           channel: stable
           cache: true
       - name: app tests
@@ -226,7 +226,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ninja-build clang pkg-config libx11-dev libcairo2-dev libfreetype-dev xvfb \
-            libasound2-dev libgtk-3-dev liblzma-dev
+            libasound2-dev libgtk-3-dev liblzma-dev libxi-dev
           rustup toolchain install stable --profile minimal && rustup default stable
       - name: dependencies
         run: ./fetch_deps.sh --validators
@@ -242,7 +242,7 @@ jobs:
         run: ctest --test-dir build -L app --output-on-failure -j 4
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: 3.41.2
+          flutter-version: 3.50.3
           channel: stable
           cache: true
       - name: app tests

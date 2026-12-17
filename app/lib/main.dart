@@ -19,6 +19,7 @@ import 'package:flutter/widgets.dart';
 import 'src/controller.dart';
 import 'src/core.dart';
 import 'src/screen.dart';
+import 'src/window_chrome.dart';
 
 String? _arg(List<String> args, String name) {
   final i = args.indexOf(name);
@@ -56,5 +57,8 @@ void main(List<String> args) {
       exit(0);
     });
   }
-  runApp(AwvaApp(controller: controller));
+  // the window's title bar is the screen's header (before the first frame: the runner shows the
+  // window with it)
+  final chrome = NativeWindowChrome.attach(size: const Size(1040, 640), minimumSize: const Size(720, 440));
+  runApp(AwvaApp(controller: controller, chrome: chrome));
 }

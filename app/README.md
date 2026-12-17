@@ -166,7 +166,7 @@ The core first, with the plugins (the repository's root):
 ctest --test-dir build -L app          # the core's checks, a smoke run, the app against each plugin
 ```
 
-Then the app (Flutter 3.41), which takes the core from `build/app`:
+Then the app (Flutter 3.50), which takes the core from `build/app`:
 
 ```
 cd app

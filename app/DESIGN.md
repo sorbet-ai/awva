@@ -1,7 +1,8 @@
 # awva: design
 
 The design of the awva standalone app, and of the editor the awva plugins show in a DAW (the same
-screen). Everything here is in `lib/src/theme.dart`; the screen is `lib/src/screen.dart` and its parts (`screen_*.dart`).
+screen). Everything here is in `lib/src/theme.dart`; the screen is `lib/src/screen.dart` and its parts (`screen_*.dart`);
+the window around it is `lib/src/window_chrome.dart`.
 
 ## 1. Direction
 
@@ -15,7 +16,8 @@ warm cream. The UI takes three things from it and nothing else:
 - **The softness.** Lower case labels, rounded geometric type (DM Sans), round dots, round ends.
 
 Quiet chrome, one sound in front: the sound's name and its hero knobs fill the window; everything
-else is a line at the top, a line at the bottom, and a panel on request.
+else is a line at the top, a line at the bottom, and a panel on request. The line at the top is
+the window's title bar too: the app's window has none of the OS's.
 
 ## 2. Tokens
 
@@ -95,7 +97,8 @@ DM Sans (bundled, OFL, variable), tabular figures everywhere.
 - **Switch**: a 32 × 18 ribbon, sage when on.
 - **Dot**: 8 px: MIDI (blue while messages arrive), a port (sage open, butter busy, error failed).
 - **Icons**: drawn, 16 px, 1.6 px lines with round ends: chevrons, settings (three ribbons with
-  stops), theme (a half-filled circle), close, refresh, stop.
+  stops), theme (a half-filled circle), close, refresh, stop; the window's minimize (a line),
+  maximize (a frame) and restore (a frame before another).
 - **Keyboard**: every control is in the Tab order (the header left to right, then the sound): Enter
   or Space presses a button, a picker, a switch or a segment; the arrow keys turn a knob, a row's
   ribbon or the level (Shift: fine), Home and End go to the ends, Delete to the default. The
@@ -105,8 +108,8 @@ DM Sans (bundled, OFL, variable), tabular figures everywhere.
 ## 4. Layout
 
 ```
-┌ header 56 ──────────────────────────────────────────────────────────────────────────────┐
-│ ≈awva≈   Bowed Strings ⌄   ‹ cello ⌄ ›                     ● MIDI   ━━━●━━ -18 dB   ◐  ☰ │
+┌ header 56: the window's bar ─────────────────────────────────────────────────────────────┐
+│ ≈awva≈   Bowed Strings ⌄   ‹ cello ⌄ ›           ● MIDI   ━━━●━━ -18 dB   ◐  ☰    ─  □  ✕ │
 ├──────────────────────────────────────────────────────────────────────────────────────────┤
 │            cello                                                                         │
 │            bowed strings: friction-driven waveguide strings, modal body, section         │
@@ -125,7 +128,24 @@ DM Sans (bundled, OFL, variable), tabular figures everywhere.
 - **Header**: the logo (22 px high); the engine picker (a package shows its label in a butter
   chip); the preset picker between previous and next; then, right: MIDI, the level, the theme,
   settings. The pickers take what the rest leaves (the engine's three fifths, 240 px each at
-  most) and ellipsize, title first, chip after; under 900 px the MIDI word goes, its dot stays.
+  most) and ellipsize, title first, chip after; under 900 px the MIDI word goes, its dot stays,
+  and where the window's buttons leave the row under 640 px the level's figure goes, its ribbon
+  stays.
+- **The window's bar**: the standalone app's window has no title bar of the OS's; the header is
+  the bar (one bar, not two). Wherever the header has no control (the logo, the MIDI dot, the
+  bare stretch after the pickers, the gaps) it is the title bar: a drag moves the window, a double
+  click maximizes it (macOS: the user's setting), a right click opens the window's menu. The
+  frame stays the OS's, so snapping, the resize edges, the shadow and the system menu
+  (Alt+Space) are its own.
+  - **Windows, Linux**: the window's buttons end the row, after the app's: minimize, maximize
+    (restore while maximized), close. They are the header's icon buttons (16 px icons, a 32 px
+    bg2 fill on hover, bg3 pressed; close: `error`, on a 14 % `error` fill); each takes the
+    pointer over the bar's whole height and close out to the window's corner. Windows 11 opens
+    its snap layouts on the maximize button. They are not Tab stops, as the OS's are not.
+  - **macOS**: the traffic lights are the OS's, centred in the bar's height, the first 20 px in;
+    the logo starts 90 px in (16 px in full screen, where the lights are gone).
+  - The settings panel and its dismiss area start under the bar: the window can be moved,
+    minimized and closed while the panel is open.
 - **The sound**: its name, the engine's summary, then the heroes (the preset's own, else the
   engine's; eight at most), four to a row. "Every parameter" opens the grouped list below.
 - **Footer**: audio (device, rate, buffer; an error in `error`), CPU, the limiter while it works;
@@ -133,7 +153,7 @@ DM Sans (bundled, OFL, variable), tabular figures everywhere.
   can act on it (the output chosen missing, a Bluetooth output playing shared).
 
 Text: the figures and the controls, no explanations; a notice only where it asks for an action.
-- **Settings panel** (380 px, over the right edge): Appearance; Audio output (the output picker:
+- **Settings panel** (380 px, over the right edge, under the header): Appearance; Audio output (the output picker:
   System default, then every device with its bus, Bluetooth, USB or wired; the device playing, its
   bus, backend, mode, rate; shared or exclusive and the buffer; Restart audio); the delay, key to
   sound (the figures only); MIDI inputs (each with its dot and a
@@ -146,7 +166,7 @@ Text: the figures and the controls, no explanations; a notice only where it asks
 
 | window | size | notes |
 |---|---|---|
-| standalone, default | 1040 × 640 | |
+| standalone, default | 1040 × 640 | the screen fills the window: no title bar above it |
 | standalone, minimum | 720 × 440 | |
 | plugin editor, default | 760 × 480 | the compact screenshot |
 | plugin editor, large | 1040 × 640 | |
