@@ -1018,3 +1018,146 @@ TEST_CASE("glides arrive: an edit after a preset, given its glide's time, sounds
 		}
 	}
 }
+
+// --- an embedded host's component and load_values (ABI 8) ------------------------------------------
+
+namespace {
+
+std::string embedded_path(const char* id) {
+	std::string p = lib_path(id);
+	return std::string(NSC_EMBEDDED_DIR) + p.substr(p.find_last_of('/'));
+}
+
+// a component library loaded from a path, one instance of it
+struct LoadedAt {
+	nsc_library lib{};
+	nsc_instance in{};
+	explicit LoadedAt(const std::string& path) {
+		REQUIRE(nsc_load(path.c_str(), &lib) == 0);
+		REQUIRE(nsc_instance_new(lib.c, &in) == 0);
+	}
+	~LoadedAt() {
+		nsc_instance_free(&in);
+		nsc_unload(&lib);
+	}
+	[[nodiscard]] const nsc_component& c() const { return *lib.c; }
+};
+
+// seconds of the scripted default performance through process_voices()
+std::vector<float> play_voices(const nsc_component& c, void* state, double seconds) {
+	std::string err;
+	auto player = sdk::scripted_player("default", NV, SR, &err);
+	REQUIRE(player);
+	std::vector<dsp::NoteControls> vc(NV, dsp::note_at_rest);
+	dsp::InstrumentControls g = dsp::instrument_at_rest;
+	const int blocks = static_cast<int>(seconds * SR / NSC_BLOCK);
+	std::vector<float> out(static_cast<size_t>(blocks) * NSC_BLOCK);
+	for (int k = 0; k < blocks; k++) {
+		player->block(k, vc.data(), g);
+		float* o[1] = {&out[static_cast<size_t>(k) * NSC_BLOCK]};
+		c.process_voices(state, reinterpret_cast<const nsc_voice*>(vc.data()), reinterpret_cast<const nsc_globals*>(&g), o);
+	}
+	return out;
+}
+
+// a preset file's values for component c as its load_preset() resolves them (awva/preset.h
+// resolve against each parameter's def): what a host that reads preset files itself passes to
+// load_values()
+std::vector<float> resolved_values(const nsc_component& c, const std::string& json) {
+	awva::preset::Preset p;
+	REQUIRE(awva::preset::read(json.data(), json.size(), p) == awva::preset::Error::none);
+	const int n = c.desc->num_params - 1; // (without "output")
+	std::vector<dsp::ParamDesc> pd;
+	std::vector<float> defaults, values(static_cast<size_t>(n > 0 ? n : 1));
+	for (int i = 0; i < n; i++) {
+		const nsc_param& q = c.desc->params[i];
+		pd.push_back({q.name, q.group, q.min, q.max, static_cast<dsp::ParamKind>(q.kind)});
+		defaults.push_back(q.def);
+	}
+	(void)awva::preset::resolve(
+	    p, c.desc->id, 0, n, [&pd](int i) { return &pd[static_cast<size_t>(i)]; }, defaults.data(), values.data());
+	values.resize(static_cast<size_t>(n));
+	return values;
+}
+
+} // namespace
+
+TEST_CASE("load_values: every factory preset file resolved by the host and loaded at once is bit for bit load_preset (values and sound)") {
+	for (const sdk::EngineEntry* e : sdk::engines()) {
+		if (e->info->num_params <= 0) continue;
+		INFO(e->info->name);
+		for (int i = 0; i < e->info->num_presets; i++) {
+			CAPTURE(i);
+			const std::string json = factory_file(e->info->name, i);
+			REQUIRE(!json.empty());
+			Loaded a(e->info->name), b(e->info->name);
+			a.c().init(a.in.state, a.in.stream, a.in.bulk, nsc_test::cfg(SR, NV));
+			b.c().init(b.in.state, b.in.stream, b.in.bulk, nsc_test::cfg(SR, NV));
+			REQUIRE(a.c().load_preset(a.in.state, json.data(), static_cast<uint32_t>(json.size()), nullptr) == 1);
+			const std::vector<float> v = resolved_values(b.c(), json);
+			REQUIRE(b.c().load_values(b.in.state, v.data(), static_cast<int32_t>(v.size())) == 1);
+			for (int k = 0; k < e->info->num_params; k++)
+				CHECK(std::bit_cast<uint32_t>(a.c().param(a.in.state, k)) == std::bit_cast<uint32_t>(b.c().param(b.in.state, k)));
+			CHECK(same(play_voices(a.c(), a.in.state, 2.0), play_voices(b.c(), b.in.state, 2.0)));
+		}
+		Loaded c(e->info->name);
+		c.c().init(c.in.state, c.in.stream, c.in.bulk, nsc_test::cfg(SR, NV));
+		const std::vector<float> none(static_cast<size_t>(e->info->num_params + 1), 0.0f);
+		CHECK(c.c().load_values(c.in.state, none.data(), e->info->num_params + 1) == 0); // (a wrong count: nothing taken)
+		CHECK(c.c().load_values(c.in.state, nullptr, e->info->num_params) == 0);
+	}
+}
+
+TEST_CASE("an embedded host's component (AWVA_COMPONENT_EMBEDDED): no MIDI side, no preset files, the rest bit for bit the full one's") {
+	for (const sdk::EngineEntry* e : sdk::engines()) {
+		const char* id = e->info->name;
+		INFO(id);
+		LoadedAt emb(embedded_path(id));
+		Loaded full(id);
+		const nsc_desc& d = *emb.c().desc;
+		CHECK(d.abi == NSC_ABI);
+		CHECK(d.max_events == 0); // (how a host tells)
+		CHECK(d.max_note_ids == 0);
+		CHECK(d.max_notes == 0);
+		CHECK(d.schema_hash == full.c().desc->schema_hash);
+		CHECK(d.num_params == full.c().desc->num_params);
+		CHECK(d.mono == full.c().desc->mono);
+		CHECK(d.hot_bytes < full.c().desc->hot_bytes); // (the MIDI side's tables are gone)
+		REQUIRE(emb.c().init(emb.in.state, emb.in.stream, emb.in.bulk, nsc_test::cfg(SR, NV)) == 0);
+		full.c().init(full.in.state, full.in.stream, full.in.bulk, nsc_test::cfg(SR, NV));
+		CHECK(emb.c().mode(emb.in.state, NSC_MODE_MONO, 1) == 0);
+		CHECK(emb.c().mode(emb.in.state, NSC_MODE_KEEP_DENORMALS, 1) == 1);
+		full.c().mode(full.in.state, NSC_MODE_KEEP_DENORMALS, 1);
+		nsc_preset_report r{};
+		CHECK(emb.c().load_preset(emb.in.state, "{}", 2, &r) == 0);
+		CHECK(r.error != nullptr);
+		char out[64] = "x";
+		CHECK(emb.c().save_preset(emb.in.state, "t", out, sizeof out) == 0);
+		int32_t ids[4];
+		CHECK(emb.c().ended(emb.in.state, ids, 4) == 0);
+		// process(): silence
+		float buf[NSC_BLOCK];
+		std::fill(std::begin(buf), std::end(buf), 1.0f);
+		float* o[1] = {buf};
+		emb.c().process(emb.in.state, NSC_BLOCK, nullptr, 0, o);
+		CHECK(std::all_of(std::begin(buf), std::end(buf), [](float x) { return x == 0.0f; }));
+		// every factory preset by load_values, and the engine's own sound through process_voices
+		const int np = e->info->num_presets;
+		for (int i = 0; i < (np > 0 ? np : 1); i++) {
+			CAPTURE(i);
+			LoadedAt a(embedded_path(id));
+			Loaded b(id);
+			a.c().init(a.in.state, a.in.stream, a.in.bulk, nsc_test::cfg(SR, NV));
+			b.c().init(b.in.state, b.in.stream, b.in.bulk, nsc_test::cfg(SR, NV));
+			if (np > 0) {
+				const std::string json = factory_file(id, i);
+				REQUIRE(b.c().load_preset(b.in.state, json.data(), static_cast<uint32_t>(json.size()), nullptr) == 1);
+				const std::vector<float> v = resolved_values(a.c(), json);
+				REQUIRE(a.c().load_values(a.in.state, v.data(), static_cast<int32_t>(v.size())) == 1);
+			}
+			for (int k = 0; k < e->info->num_params; k++)
+				CHECK(std::bit_cast<uint32_t>(a.c().param(a.in.state, k)) == std::bit_cast<uint32_t>(b.c().param(b.in.state, k)));
+			CHECK(same(play_voices(a.c(), a.in.state, 2.0), play_voices(b.c(), b.in.state, 2.0)));
+		}
+	}
+}

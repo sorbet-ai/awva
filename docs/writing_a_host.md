@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Writing a host
 
-A host loads an engine component (`component/include/nsc/nsc.h`, ABI 7), gives it memory, sends it MIDI 2.0 and reads its audio. There are two kinds:
+A host loads an engine component (`component/include/nsc/nsc.h`, ABI 8), gives it memory, sends it MIDI 2.0 and reads its audio. There are two kinds:
 - **a plugin**, which plays from a DAW's notes;
 - **an embedded instrument**, which reads its own sensors and allocates voices itself.
 
@@ -35,6 +35,8 @@ They share everything below except the way in: a plugin uses `process()` and an 
 - Mono: `mode(state, NSC_MODE_MONO, 1)`: one voice, played by every held key (`mono.h`: the player slurs or re-articulates by the keys' pressures, the engine's mono family, `nsc_desc.mono` (`EngineInfo::mono`), says how its pitch moves). A host that plays mono itself, through `process_voices()`, takes the same family for its own player.
 
 **An instrument: `process_voices(state, voices, globals, out)`.** The host allocates voices itself and gives each its controls (`nsc_voice`: pitch, pressure, pressure rate, timbre, the velocities and the gate, as `awva::NoteControls`). The component only renders, bit for bit as the same engine compiled in.
+
+**An embedded host's component.** Built with `AWVA_COMPONENT_EMBEDDED 1` (a board module is), a component has no MIDI side and no preset files: about half the code and a small hot region. `process()` renders silence, `ended()` hands out nothing, `mode(NSC_MODE_MONO)` answers 0, `load_preset()` and `save_preset()` answer 0, and the descriptor's `max_events`, `max_note_ids` and `max_notes` are 0, which is how a host tells. The host plays it through `process_voices()`. For a preset it reads the file itself, resolves it against each parameter's `def` (`awva/preset.h` `resolve`, as `load_preset()` does inside) and passes the values to `load_values(state, values, num_params - 1)`, bit for bit `load_preset()`.
 
 **The floating-point mode.** On a PC, `process()` and `process_voices()` flush subnormals to zero (`no_denormals.h`), so a decaying tail costs nothing. A host whose samples must be bit for bit an embedded host's (a virtual device of an instrument; 32-bit Arm keeps its mode) sets `mode(state, NSC_MODE_KEEP_DENORMALS, 1)` after `init()`: the component then runs in the host's mode as it is.
 

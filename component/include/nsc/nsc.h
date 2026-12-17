@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Sorbet AI
  * SPDX-License-Identifier: Apache-2.0
  *
- * The engine component (ABI 7): one sound engine as a C ABI, for a plugin or any host that loads
+ * The engine component (ABI 8): one sound engine as a C ABI, for a plugin or any host that loads
  * it from a DLL / dylib / .so (and later an embedded host, from a module). UMP in, audio
  * out, parameters by stable id and name, factory presets, and what the host needs to know first:
  * a title, a colour, the heroes, the sample rates, its cost and its memory.
@@ -74,7 +74,7 @@
 extern "C" {
 #endif
 
-#define NSC_ABI 7
+#define NSC_ABI 8
 #define NSC_MAGIC 0x3143534eu /* "NSC1" */
 #define NSC_BLOCK 32          /* the engines' block: frames per process_voices() */
 #define NSC_MAX_HEROES 8
@@ -104,10 +104,10 @@ typedef struct nsc_globals {
 } nsc_globals;
 
 /* The layout of what a host and a component pass each other is the ABI: these sizes and offsets
- * are NSC_ABI 7's (nsc_voice and nsc_globals since #36 and #41; nsc_config; nsc_desc's colour,
+ * are NSC_ABI 8's (nsc_voice and nsc_globals since #36 and #41; nsc_config; nsc_desc's colour,
  * cost and region sizes in the slots of ABI 4's led, instr_per_block and state, fast and large
  * bytes, stack_bytes gone, max_notes at its end; nsc_param's label, hover and icon at its end, ABI 6;
- * nsc_desc's mono family at its end, ABI 7).
+ * nsc_desc's mono family at its end, ABI 7; nsc_component's load_values at its end, ABI 8).
  * A layout change fails to compile here until NSC_ABI goes up with it and these are written again. */
 #ifdef __cplusplus
 #define NSC_LAYOUT_ASSERT(c, m) static_assert(c, m)
@@ -115,7 +115,7 @@ typedef struct nsc_globals {
 #define NSC_LAYOUT_ASSERT(c, m) _Static_assert(c, m)
 #endif
 #define NSC_LAYOUT_MSG "nsc.h: a layout change of the ABI needs a new NSC_ABI (and these checks written for it)"
-NSC_LAYOUT_ASSERT(NSC_ABI == 7 && sizeof(nsc_voice) == 28 && offsetof(nsc_voice, pressure) == 4 && offsetof(nsc_voice, pressure_rate) == 8 &&
+NSC_LAYOUT_ASSERT(NSC_ABI == 8 && sizeof(nsc_voice) == 28 && offsetof(nsc_voice, pressure) == 4 && offsetof(nsc_voice, pressure_rate) == 8 &&
         offsetof(nsc_voice, timbre) == 12 && offsetof(nsc_voice, velocity) == 16 && offsetof(nsc_voice, release) == 20 &&
         offsetof(nsc_voice, gate) == 24,
     NSC_LAYOUT_MSG);
@@ -264,6 +264,12 @@ typedef struct nsc_component {
 	/* the current values as a preset titled title, into out (NUL-terminated); its length, 0 if it
 	 * didn't fit (8 KB always does). Any thread, as param(); about 5 KB of stack. */
 	uint32_t (*save_preset)(const void* state, const char* title, char* out, uint32_t capacity);
+	/* every engine parameter's value at once (values[count], count: num_params - 1, without
+	 * "output"), as a preset gives them: what load_preset() does with a file's values once it has
+	 * resolved them (awva/preset.h resolve against each parameter's def), without the file. A host
+	 * that reads preset files itself (an embedded one) loads them with it, bit for bit as
+	 * load_preset(). Audio thread, as set_preset. 1 taken, 0 a wrong count. */
+	int32_t (*load_values)(void* state, const float* values, int32_t count);
 } nsc_component;
 
 /* the one exported symbol */
