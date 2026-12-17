@@ -58,9 +58,11 @@
  *   life       (a dial) micro-randomness, never a vibrato: every note a little different (a start
  *              pitch offset of a few cents that settles, brightness, accent and tongue noise), and
  *              a tiny broadband pitch, level, brightness and breath-noise flicker, each voice its own
- *   growl      pressing past growl_from (trumpet: 0.7) growls: throat flutter into the horn (an
- *              irregular level flutter around growl_hz, every cycle and every lip pulse a little
- *              different, with occasional bursts; alternate lip pulses louder / softer: a subharmonic)
+ *   growl      pushed past growl_from the player sings into the instrument (awva/growl_voice.h: a
+ *              rough voice in the air supply, a valve upstream of the lips, as deep as the
+ *              reeds': these lips follow the breath linearly): sample by sample the lip pulses follow the mouth pressure in strength,
+ *              opening (the closure) and a little in rate, and their nonlinear shape roughens the
+ *              note. Separate from the flutter tongue (shake). growl 0: no voice
  *
  * Cost (ARM disassembly, per voice-sample): lips 38 instructions (59 with the section's second
  * player), bore + steepening 93 (43 FP), body filters 47 (58 with a mute); no divisions. Control
@@ -76,6 +78,7 @@
 #include <math.h>
 #include "controls.h"
 #include "dspmath.h"
+#include "growl_voice.h"
 #include "params.h"
 #include "param_text/brass.inc" // the parameters' text (AWVA_TEXT)
 #include "preset.h"
@@ -182,9 +185,13 @@ struct Params {
 	real flutter, flut_hz; // shake -> flutter tongue
 	real life;             // micro-randomness (0 = none)
 	// growl
-	real growl;      // growl depth (0 = off)
-	real growl_from; // pressure where the growl sets in (full ~0.3 above)
-	real growl_hz;   // throat flutter rate
+	real growl;          // growl (growl_voice.h): the voice's depth (0 = none)
+	real growl_from;     // the pressure where it sets in
+	real growl_interval; // the hum's interval to the note: unison, a fifth or a fourth below
+	real growl_detune;   // its mean detune, Hz
+	real growl_rough;    // how fast its chaos rises with the pressure
+	real growl_wander;   // its slow intensity process, dB rms
+	real growl_attack;   // its onset burst at a full strike
 	// section
 	real pair;   // second player (detuned copy of the lips), 0 = solo
 	real detune; // its detune (cents)
@@ -225,9 +232,7 @@ struct VoiceState {
 	real lpo, lbo, lac, lat, ltn;
 	real lnf, lns, llv, lbr, lnz;
 	uint32_t lrng;
-	real gw, gph, gn, gd;   // growl: smoothed amount, throat phase, rate and depth wander (slow noise)
-	real gcd, gcr, gb, gpz; // this throat cycle's depth and rate, burst envelope, this lip pulse's depth
-	uint32_t grng, gpar;    // growl noise, pulse parity (bit 0: first player, bit 1: second)
+	awva::growl::Voice gv; // the growl's voice
 	real note_prev;
 	real vneg;      // release speed latch
 	uint32_t w;     // delay line write index
@@ -252,6 +257,7 @@ struct Engine {
 	real dc, dc_c;        // master DC blocker
 	VoiceState vs[MAX_VOICES];
 	real src[BLOCK];
+	real hum[BLOCK]; // the voice being processed: the growl's multiplier on its breath, when growl_on
 	real vout[BLOCK];
 	real mix[BLOCK];
 	real ctrl[NCTRL][NCV];
@@ -346,9 +352,6 @@ static inline void reset_voice(Engine& e, VoiceState& s, int v) {
 	s.jn = s.jn2 = s.bn = s.dr = 0.0f;
 	s.vneg = 0.0f;
 	s.vib_env = 0.0f;
-	s.gw = s.gn = s.gd = s.gb = 0.0f;
-	s.gcd = s.gcr = s.gpz = 1.0f;
-	s.gpar = 0;
 	s.lpo = s.lbo = s.lnf = s.lns = s.llv = s.lbr = s.lnz = 0.0f;
 	s.lac = s.lat = s.ltn = 1.0f;
 	s.inc = s.inc2 = 0;
@@ -407,9 +410,7 @@ static inline void init(Engine& e, int sample_rate, int nvoices) {
 		s.flut_ph = 0.31f * (real)v;
 		s.flut_ph -= (real)(int)s.flut_ph;
 		s.lrng = 0x165667B1u * (uint32_t)(v + 7) + 4242u;
-		s.gph = 0.43f * (real)v;
-		s.gph -= (real)(int)s.gph;
-		s.grng = 0x27D4EB2Fu * (uint32_t)(v + 5) + 777u;
+		awva::growl::init(s.gv, (uint32_t)(v + 5));
 		s.note_prev = 69.0f;
 		s.active = 0;
 	}
@@ -655,28 +656,11 @@ static inline void process_voice(Engine& e, int v) {
 	if (s.vib_ph >= 1.0f) s.vib_ph -= (real)(int)s.vib_ph;
 	if (held) s.vib_env = rmin(s.vib_env + e.block_dt * 1.6f, 1.0f);
 	const real vib = rmin(rmax(P.vib, 0.0f), 2.0f) * rmax(s.vib_env - 0.3f, 0.0f) * 1.43f * psin(s.vib_ph);
-	// growl, played by pressure above growl_from (full ~0.3 above it), depth growl: throat flutter
-	// into the horn. An irregular sub-audio flutter (around growl_hz; rate and depth wander over
-	// ~0.1-0.5 s, every cycle draws its own depth and length, now and then a burst) dips the level and
-	// bends the lip pitch a little, and alternate lip pulses get stronger / weaker, each pulse by its
-	// own random amount (period doubling: a rough subharmonic an octave down). Off (growl 0 or below
-	// growl_from): the voice as without it.
-	const real gr_t = held ? rmin(rmax(P.growl, 0.0f), 1.0f) * rmin(rmax((pres - P.growl_from) * 3.3f, 0.0f), 1.0f) : 0.0f;
-	s.gw += 0.04f * (gr_t - s.gw);
-	if (s.gw < 1e-6f) s.gw = 0.0f;
-	const bool growl_on = s.gw > 0.0f;
-	real gpm = 0.0f, ginc = 0.0f;
-	if (growl_on) {
-		// slow wander: one-pole noise, ~250 ms (rate) and ~150 ms (depth); the burst decays in ~150 ms
-		s.gn += 0.0027f * (14.0f * block_noise(s.grng) - s.gn);
-		s.gn = rmin(rmax(s.gn, -1.0f), 1.0f);
-		s.gd += 0.0045f * (11.0f * block_noise(s.grng) - s.gd);
-		s.gd = rmin(rmax(s.gd, -1.0f), 1.0f);
-		s.gb *= 1.0f - e.block_dt * 6.5f;
-		ginc = rmin(rmax(P.growl_hz, 5.0f), 120.0f) * (1.0f + 0.3f * s.gn) / e.sr;
-		real gq = s.gph + 0.25f;
-		if (gq >= 1.0f) gq -= 1.0f;
-		gpm = 0.12f * s.gw * s.gcd * psin(gq);
+	// growl: the voice in the air supply, a multiplier on the breath per sample (growl_voice.h)
+	bool growl_on;
+	{
+		const awva::growl::Params gp = {P.growl, P.growl_from, P.growl_interval, P.growl_detune, P.growl_rough, P.growl_wander, P.growl_attack};
+		growl_on = awva::growl::block(s.gv, gp, pres, held, jump, vplev, 0.0f, note_freq(note), e.sr, 1.0f, e.hum, BLOCK);
 	}
 
 	// pitches: the bore follows the note; the lips add scoop, jitter and buzz on top
@@ -687,7 +671,6 @@ static inline void process_voice(Engine& e, int v) {
 	// section: the two players sit symmetrically around the note, each with its own jitter
 	const real half_det = pair_on ? 0.005f * rmin(rmax(P.detune, 0.0f), 50.0f) * rmin(P.pair, 1.0f) : 0.0f;
 	real nlip = nloop - P.scoop * s.sc + 0.01f * P.jitter * s.jn + P.blat * acc0 * acc0 * s.bn - half_det;
-	if (growl_on) nlip += gpm;
 	const real fmax = 0.45f * e.sr;
 	const real f0 = rmin(note_freq(nlip), fmax);
 	const uint32_t inc1 = (uint32_t)(f0 * e.ph_scale) | 1u;
@@ -696,7 +679,6 @@ static inline void process_voice(Engine& e, int v) {
 		s.jn2 = rmin(rmax(s.jn2, -4.0f), 4.0f);
 	}
 	real n2 = nloop - 0.8f * P.scoop * s.sc + 0.01f * P.jitter * s.jn2 + P.blat * acc0 * acc0 * s.bn + half_det;
-	if (growl_on) n2 += gpm;
 	const real f2r = rmin(note_freq(n2), fmax);
 	const uint32_t inc2 = (uint32_t)(f2r * e.ph_scale) | 1u;
 	if (jump || s.inc == 0) {
@@ -841,11 +823,10 @@ static inline void process_voice(Engine& e, int v) {
 
 	// ---- audio rate: lips ------------------------------------------------------------------------
 	{
-		uint32_t pa = s.ph, pb = s.ph2, ia = s.inc, ib = s.inc2, nr = s.nrng, gpar = s.gpar;
-		real gph = s.gph, gcd = s.gcd, gcr = s.gcr, gb = s.gb, gpz = s.gpz;
-		uint32_t grng = s.grng;
-		const real gdw = rmin(rmax(1.0f + 0.4f * s.gd, 0.3f), 1.4f); // the slow depth wander
-		const real gdip = 0.85f * s.gw, gsub = 1.2f * s.gw;
+		uint32_t pa = s.ph, pb = s.ph2, ia = s.inc, ib = s.inc2, nr = s.nrng;
+		const real* __restrict__ hum = e.hum;
+		const real lsoft = P.lip_soft;
+		const real gch = growl_on ? s.gv.chan : 1.0f; // the lips' breath noise grows with the growl
 		real sg = s.ctrl_prev[0], c = s.ctrl_prev[1], inv = s.ctrl_prev[2], mn = s.ctrl_prev[3], tnl = s.ctrl_prev[4];
 		real inv2 = s.ctrl_prev[5], cb = s.ctrl_prev[6];
 		const real br = life_on ? P.breath * l_nz : P.breath;
@@ -858,7 +839,8 @@ static inline void process_voice(Engine& e, int v) {
 			const real dmn = (cur[3] - mn) * r, dtn = (cur[4] - tnl) * r;
 			const real dinv2 = (cur[5] - inv2) * r, dcb = (cur[6] - cb) * r;
 			if (growl_on) {
-				// as below (both players; the second is silent when solo), with the growl
+				// as below (both players; the second is silent when solo), with the voice on the
+				// breath: the pulses' strength and opening follow it, their rate a little
 				for (int j = 0; j < CTRL; j++) {
 					sg += dsg;
 					c += dc;
@@ -869,37 +851,23 @@ static inline void process_voice(Engine& e, int v) {
 					cb += dcb;
 					ia += (uint32_t)dA;
 					ib += (uint32_t)dB;
-					const uint32_t pa0 = pa, pb0 = pb;
-					pa += ia;
-					pb += ib;
-					// the parity flips at half a period, where the lips are closed (no step in the pulse)
-					const uint32_t flip = (~pa0 & pa) >> 31;
-					gpar ^= flip;
-					gpar ^= ((~pb0 & pb) >> 31) << 1;
-					if (flip) gpz = 0.75f + 0.25f * block_noise(grng); // this pulse pair's subharmonic depth
-					gph += ginc * gcr;
-					if (gph >= 1.0f) {
-						// a new throat cycle: its own depth (0.5..1) and length (+-30%), now and then a burst
-						gph -= 1.0f;
-						gcd = 0.75f + 0.25f * block_noise(grng);
-						gcr = 1.0f + 0.3f * block_noise(grng);
-						if (block_noise(grng) > 0.88f) gb = 1.0f;
-					}
-					const real gdc = rmin(gdw * gcd * (1.0f + 0.5f * gb), 1.4f);
-					const real gwv = 0.5f + 0.5f * psin(gph);
-					const real gsg = sg * (1.0f - rmin(gdip * gdc, 0.95f) * gwv * gwv);
-					const real gs = rmin(gsub * gdc * gpz, 0.95f);
+					const real mh = hum[k * CTRL + j], lo = 1.0f - mh;
+					pa += ia - (uint32_t)(int32_t)(0.03f * lo * (real)ia);
+					pb += ib - (uint32_t)(int32_t)(0.03f * lo * (real)ib);
+					const real ch = c - 0.5f * lo * rmax(c - lsoft, 0.0f), cbh = cb - 0.5f * lo * rmax(cb - lsoft, 0.0f);
 					real q = (real)(int32_t)(pa + 0x40000000u) * M32;
 					real ps = 8.0f * q * (1.0f - 2.0f * fabsf(q));
 					const real cs = ps * (0.775f + 0.225f * fabsf(ps));
 					q = (real)(int32_t)(pb + 0x40000000u) * M32;
 					ps = 8.0f * q * (1.0f - 2.0f * fabsf(q));
 					const real cs2 = ps * (0.775f + 0.225f * fabsf(ps));
-					const real h = rmax(cs - c, 0.0f), h2 = rmax(cs2 - cb, 0.0f);
-					const real u = h * h * inv * (1.0f + ((gpar & 1u) ? gs : -gs)) + h2 * h2 * inv2 * (1.0f + ((gpar & 2u) ? gs : -gs));
+					// (a wider pulse at the same peak: (1 - c) / (1 - ch), so the voice only takes level away)
+					const real w1 = (1.0f - c) / rmax(1.0f - ch, 0.05f), w2 = (1.0f - cb) / rmax(1.0f - cbh, 0.05f);
+					const real h = rmax(cs - ch, 0.0f) * w1, h2 = rmax(cs2 - cbh, 0.0f) * w2;
+					const real u = h * h * inv + h2 * h2 * inv2;
 					nr = nr * 1664525u + 1013904223u;
 					const real nz = (real)(int32_t)nr * 4.656613e-10f;
-					src[k * CTRL + j] = gsg * (u + br * u * nz - mn) + tnl * nz;
+					src[k * CTRL + j] = sg * mh * (u + gch * br * u * nz - mn) + tnl * nz;
 				}
 			} else if (pair_on) {
 #pragma GCC unroll 2
@@ -966,13 +934,6 @@ static inline void process_voice(Engine& e, int v) {
 		s.inc = inc1;
 		s.inc2 = inc2;
 		s.nrng = nr;
-		s.gpar = gpar;
-		s.gph = gph;
-		s.gcd = gcd;
-		s.gcr = gcr;
-		s.gb = gb;
-		s.gpz = gpz;
-		s.grng = grng;
 		s.ctrl_prev[0] = sg;
 		s.ctrl_prev[1] = c;
 		s.ctrl_prev[2] = inv;
@@ -1122,7 +1083,11 @@ static constexpr ParamEntry param_table[] = {
     // growl
     {{"growl", "growl", 0.0f, 1.0f, awva::ParamKind::continuous, AWVA_TEXT(brass, growl)}, &Params::growl},                // depth (0 = off)
     {{"growl_from", "growl", 0.0f, 1.5f, awva::ParamKind::continuous, AWVA_TEXT(brass, growl_from)}, &Params::growl_from}, // pressure where it sets in
-    {{"growl_hz", "growl", 10.0f, 80.0f, awva::ParamKind::continuous, AWVA_TEXT(brass, growl_hz)}, &Params::growl_hz},     // throat flutter rate
+    {{"growl_interval", "growl", 0.0f, 2.0f, awva::ParamKind::steps, AWVA_TEXT(brass, growl_interval)}, &Params::growl_interval},
+    {{"growl_detune", "growl", 6.0f, 50.0f, awva::ParamKind::continuous, AWVA_TEXT(brass, growl_detune)}, &Params::growl_detune},
+    {{"growl_rough", "growl", 0.0f, 1.0f, awva::ParamKind::continuous, AWVA_TEXT(brass, growl_rough)}, &Params::growl_rough},
+    {{"growl_wander", "growl", 0.0f, 6.0f, awva::ParamKind::continuous, AWVA_TEXT(brass, growl_wander)}, &Params::growl_wander},
+    {{"growl_attack", "growl", 0.0f, 3.0f, awva::ParamKind::continuous, AWVA_TEXT(brass, growl_attack)}, &Params::growl_attack},
     // section
     {{"pair", "section", 0.0f, 1.0f, awva::ParamKind::continuous, AWVA_TEXT(brass, pair)}, &Params::pair},        // second player level
     {{"detune", "section", 0.0f, 30.0f, awva::ParamKind::continuous, AWVA_TEXT(brass, detune)}, &Params::detune}, // cents

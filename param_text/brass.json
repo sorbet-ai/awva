@@ -214,17 +214,37 @@
     "growl": {
       "label": "Growl",
       "icon": "growl",
-      "hover": "The depth of the throaty growl when the note is pushed hard: 0 off. Range 0 to 1."
+      "hover": "How strongly the player sings into the instrument when the note is pushed hard: a rough voice in the air supply that roughens the note. 0 off. Range 0 to 1."
     },
     "growl_from": {
       "label": "Growl from",
       "icon": "growl+press",
       "hover": "The pressure where the growl sets in. Range 0 to 1.5."
     },
-    "growl_hz": {
-      "label": "Growl rate",
-      "icon": "growl+rate",
-      "hover": "How fast the throat flutters in the growl. Range 10 to 80 Hz."
+    "growl_interval": {
+      "label": "Growl interval",
+      "icon": "growl+pitch",
+      "hover": "The note the player hums against the played one: 0 the same note, 1 a fifth below, 2 a fourth below, always in the voice's range. Range 0 to 2."
+    },
+    "growl_detune": {
+      "label": "Growl detune",
+      "icon": "detune",
+      "hover": "How far the hum sits off its note, drawn afresh for every note and drifting: the beating and rasp of the growl. Range 6 to 50 Hz."
+    },
+    "growl_rough": {
+      "label": "Growl roughness",
+      "icon": "jitter",
+      "hover": "How fast the voice turns rough as you press harder: irregular cycles, louder and softer pulses, breaks into a lower voice and breath noise. Range 0 to 1."
+    },
+    "growl_wander": {
+      "label": "Growl wander",
+      "icon": "drift",
+      "hover": "How much the growl's strength moves by itself while you hold a note, with now and then a short dip. Range 0 to 6 dB."
+    },
+    "growl_attack": {
+      "label": "Growl attack",
+      "icon": "growl+strike",
+      "hover": "The burst of rasp at the start of a struck note, more for a harder strike. Range 0 to 3."
     },
     "pair": {
       "label": "Second player",

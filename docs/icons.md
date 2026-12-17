@@ -33,17 +33,17 @@ A new parameter picks its concept (and modifier) from these; a new concept is a 
 | ![](../assets/icons/pitch.svg) | `pitch` | Pitch | A pitch offset or movement, up or down. | 0 |
 | ![](../assets/icons/bend.svg) | `bend` | Bend | Pitch bend: how far the pitch bends (the channel's or the note's pitch bend). | 0 |
 | ![](../assets/icons/timbre.svg) | `timbre` | Timbre | The timbre control (MPE's CC 74, MIDI 2.0's per-note timbre), up or down from its centre: where the tone sits and how far it moves. | 2 |
-| ![](../assets/icons/detune.svg) | `detune` | Detune | Two voices slightly apart in pitch. | 3 |
+| ![](../assets/icons/detune.svg) | `detune` | Detune | Two voices slightly apart in pitch. | 4 |
 | ![](../assets/icons/beat.svg) | `beat` | Beat | Two reeds or modes a few cents apart, beating against each other. | 5 |
 | ![](../assets/icons/vibrato.svg) | `vibrato` | Vibrato | A regular wavering of the pitch. | 10 |
 | ![](../assets/icons/tremolo.svg) | `tremolo` | Tremolo | A regular wavering of the loudness. | 4 |
 | ![](../assets/icons/flutter.svg) | `flutter` | Flutter | Flutter tongue: a fast rolled "r" in the air stream. | 2 |
-| ![](../assets/icons/drift.svg) | `drift` | Drift | A slow, irregular wander of pitch or tone, like a tape or an unsteady hand. | 4 |
-| ![](../assets/icons/jitter.svg) | `jitter` | Jitter | A fast, fine roughness of the pitch. | 2 |
+| ![](../assets/icons/drift.svg) | `drift` | Drift | A slow, irregular wander of pitch or tone, like a tape or an unsteady hand. | 5 |
+| ![](../assets/icons/jitter.svg) | `jitter` | Jitter | A fast, fine roughness of the pitch. | 3 |
 | ![](../assets/icons/life.svg) | `life` | Life | Micro-randomness: no two notes exactly alike. | 7 |
 | ![](../assets/icons/shake.svg) | `shake` | Shake | Motion: what a shake does (a host's motion input, its acceleration). | 0 |
 | ![](../assets/icons/spin.svg) | `spin` | Rotation | Motion: what a turn does (a host's motion input, its rotation). | 2 |
-| ![](../assets/icons/growl.svg) | `growl` | Growl | A throaty rasp when the note is pushed hard. | 6 |
+| ![](../assets/icons/growl.svg) | `growl` | Growl | A throaty rasp when the note is pushed hard. | 7 |
 | ![](../assets/icons/ensemble.svg) | `ensemble` | Ensemble | More than one player on the note. | 4 |
 | ![](../assets/icons/bow.svg) | `bow` | Bow | The bow on the string: its force and speed. | 5 |
 | ![](../assets/icons/bow-position.svg) | `bow-position` | Bow position | Where the bow meets the string, from the fingerboard to the bridge. | 3 |
@@ -104,16 +104,16 @@ A new parameter picks its concept (and modifier) from these; a new concept is a 
 | ![](../assets/icons/mod-fwd.svg) | `fwd` | with timbre up | 7 |
 | ![](../assets/icons/mod-back.svg) | `back` | with timbre down | 7 |
 | ![](../assets/icons/mod-timbre.svg) | `timbre` | with timbre | 8 |
-| ![](../assets/icons/mod-rate.svg) | `rate` | its speed | 21 |
+| ![](../assets/icons/mod-rate.svg) | `rate` | its speed | 20 |
 | ![](../assets/icons/mod-time.svg) | `time` | its time | 9 |
 | ![](../assets/icons/mod-bright.svg) | `bright` | its brightness | 9 |
 | ![](../assets/icons/mod-noise.svg) | `noise` | its noise | 4 |
 | ![](../assets/icons/mod-q.svg) | `q` | its sharpness | 9 |
-| ![](../assets/icons/mod-pitch.svg) | `pitch` | its pitch | 12 |
+| ![](../assets/icons/mod-pitch.svg) | `pitch` | its pitch | 13 |
 | ![](../assets/icons/mod-key.svg) | `key` | per key | 0 |
 | ![](../assets/icons/mod-off.svg) | `off` | off / stop | 1 |
 | ![](../assets/icons/mod-shake.svg) | `shake` | from a shake | 3 |
-| ![](../assets/icons/mod-strike.svg) | `strike` | at a strike | 4 |
+| ![](../assets/icons/mod-strike.svg) | `strike` | at a strike | 5 |
 | ![](../assets/icons/mod-hold.svg) | `hold` | while held | 1 |
 | ![](../assets/icons/mod-size.svg) | `size` | its size | 3 |
 | ![](../assets/icons/mod-octave.svg) | `octave` | by octaves | 0 |
