@@ -13,33 +13,33 @@ A new parameter picks its concept (and modifier) from these; a new concept is a 
 
 | icon | name | label | meaning | parameters |
 |---|---|---|---|---|
-| ![](../assets/icons/level.svg) | `level` | Level | How loud the sound comes out. | 12 |
-| ![](../assets/icons/dynamics.svg) | `dynamics` | Dynamics | How pressure turns into loudness: the curve from a light touch to a full press. | 21 |
-| ![](../assets/icons/breath.svg) | `breath` | Breath | The blowing pressure: how hard the player blows at a light and at a full touch. | 14 |
-| ![](../assets/icons/air.svg) | `air` | Air noise | The audible air in the tone: breath hiss and turbulence. | 16 |
-| ![](../assets/icons/response.svg) | `response` | Response | How quickly the sound follows the hand: smoothing and onset time. | 8 |
+| ![](../assets/icons/level.svg) | `level` | Level | How loud the sound comes out. | 8 |
+| ![](../assets/icons/dynamics.svg) | `dynamics` | Dynamics | How pressure turns into loudness: the curve from a light touch to a full press. | 9 |
+| ![](../assets/icons/breath.svg) | `breath` | Breath | The blowing pressure: how hard the player blows at a light and at a full touch. | 2 |
+| ![](../assets/icons/air.svg) | `air` | Air noise | The audible air in the tone: breath hiss and turbulence. | 5 |
+| ![](../assets/icons/response.svg) | `response` | Response | How quickly the sound follows the hand: smoothing and onset time. | 4 |
 | ![](../assets/icons/threshold.svg) | `threshold` | Threshold | The pressure where a note starts. | 0 |
-| ![](../assets/icons/release.svg) | `release` | Release | How long the sound rings after the key is released. | 16 |
+| ![](../assets/icons/release.svg) | `release` | Release | How long the sound rings after the key is released. | 8 |
 | ![](../assets/icons/decay.svg) | `decay` | Decay | How fast a struck or plucked sound dies away while held. | 8 |
 | ![](../assets/icons/damper.svg) | `damper` | Damper | The felt that stops the ringing. | 5 |
-| ![](../assets/icons/strike.svg) | `strike` | Strike | How hard the key is hit: the strike (velocity) and what it does to the start. | 21 |
+| ![](../assets/icons/strike.svg) | `strike` | Strike | How hard the key is hit: the strike (velocity) and what it does to the start. | 5 |
 | ![](../assets/icons/pressure.svg) | `pressure` | Pressure | How hard the key is pressed. | 0 |
-| ![](../assets/icons/accent.svg) | `accent` | Accent | The extra push at the start of a struck note, and how it settles. | 23 |
-| ![](../assets/icons/tongue.svg) | `tongue` | Tongue | The "t" of a tongued start: the short noise burst before the tone. | 11 |
-| ![](../assets/icons/slur.svg) | `slur` | Slur | What happens when one note changes into the next without a new strike. | 5 |
+| ![](../assets/icons/accent.svg) | `accent` | Accent | The extra push at the start of a struck note, and how it settles. | 14 |
+| ![](../assets/icons/tongue.svg) | `tongue` | Tongue | The "t" of a tongued start: the short noise burst before the tone. | 2 |
+| ![](../assets/icons/slur.svg) | `slur` | Slur | What happens when one note changes into the next without a new strike. | 1 |
 | ![](../assets/icons/scoop.svg) | `scoop` | Scoop | The pitch sliding up into a note from below. | 1 |
-| ![](../assets/icons/settle.svg) | `settle` | Pitch settling | How fast the pitch finds its centre after a start or a change (the player's ear). | 4 |
-| ![](../assets/icons/tuning.svg) | `tuning` | Tuning | The tuning: offsets in cents and the tuning system. | 1 |
+| ![](../assets/icons/settle.svg) | `settle` | Pitch settling | How fast the pitch finds its centre after a start or a change (the player's ear). | 0 |
+| ![](../assets/icons/tuning.svg) | `tuning` | Tuning | The tuning: offsets in cents and the tuning system. | 0 |
 | ![](../assets/icons/pitch.svg) | `pitch` | Pitch | A pitch offset or movement, up or down. | 0 |
 | ![](../assets/icons/bend.svg) | `bend` | Bend | Pitch bend: how far the pitch bends (the channel's or the note's pitch bend). | 0 |
 | ![](../assets/icons/timbre.svg) | `timbre` | Timbre | The timbre control (MPE's CC 74, MIDI 2.0's per-note timbre), up or down from its centre: where the tone sits and how far it moves. | 2 |
 | ![](../assets/icons/detune.svg) | `detune` | Detune | Two voices slightly apart in pitch. | 3 |
 | ![](../assets/icons/beat.svg) | `beat` | Beat | Two reeds or modes a few cents apart, beating against each other. | 5 |
-| ![](../assets/icons/vibrato.svg) | `vibrato` | Vibrato | A regular wavering of the pitch. | 12 |
+| ![](../assets/icons/vibrato.svg) | `vibrato` | Vibrato | A regular wavering of the pitch. | 10 |
 | ![](../assets/icons/tremolo.svg) | `tremolo` | Tremolo | A regular wavering of the loudness. | 4 |
-| ![](../assets/icons/flutter.svg) | `flutter` | Flutter | Flutter tongue: a fast rolled "r" in the air stream. | 6 |
-| ![](../assets/icons/drift.svg) | `drift` | Drift | A slow, irregular wander of pitch or tone, like a tape or an unsteady hand. | 8 |
-| ![](../assets/icons/jitter.svg) | `jitter` | Jitter | A fast, fine roughness of the pitch. | 4 |
+| ![](../assets/icons/flutter.svg) | `flutter` | Flutter | Flutter tongue: a fast rolled "r" in the air stream. | 2 |
+| ![](../assets/icons/drift.svg) | `drift` | Drift | A slow, irregular wander of pitch or tone, like a tape or an unsteady hand. | 4 |
+| ![](../assets/icons/jitter.svg) | `jitter` | Jitter | A fast, fine roughness of the pitch. | 2 |
 | ![](../assets/icons/life.svg) | `life` | Life | Micro-randomness: no two notes exactly alike. | 7 |
 | ![](../assets/icons/shake.svg) | `shake` | Shake | Motion: what a shake does (a host's motion input, its acceleration). | 0 |
 | ![](../assets/icons/spin.svg) | `spin` | Rotation | Motion: what a turn does (a host's motion input, its rotation). | 2 |
@@ -52,28 +52,28 @@ A new parameter picks its concept (and modifier) from these; a new concept is a 
 | ![](../assets/icons/pickup.svg) | `pickup` | Pickup | The electric pickup under the tine: its alignment and drive. | 5 |
 | ![](../assets/icons/mallet.svg) | `mallet` | Mallet | The hammer or mallet: how hard its head is. | 4 |
 | ![](../assets/icons/rub.svg) | `rub` | Rub | A rubbed tone, like a finger on a wine glass. | 2 |
-| ![](../assets/icons/tone.svg) | `tone` | Brightness | How bright or dark the tone is. | 20 |
+| ![](../assets/icons/tone.svg) | `tone` | Brightness | How bright or dark the tone is. | 12 |
 | ![](../assets/icons/resonance.svg) | `resonance` | Resonance | A resonant peak in the tone: where it sits, how strong and how narrow. | 13 |
 | ![](../assets/icons/filter.svg) | `filter` | Filter | The low-pass filter: its cutoff and how it opens. | 6 |
 | ![](../assets/icons/drive.svg) | `drive` | Drive | Saturation: the sound driven into a soft clip. | 3 |
-| ![](../assets/icons/overtone.svg) | `overtone` | Overtone | The upper partials: the tone's harmonics and bell-like modes. | 7 |
+| ![](../assets/icons/overtone.svg) | `overtone` | Overtone | The upper partials: the tone's harmonics and bell-like modes. | 6 |
 | ![](../assets/icons/keytrack.svg) | `keytrack` | Across the range | How something changes from the low notes to the high ones. | 1 |
-| ![](../assets/icons/range.svg) | `range` | Range | The instrument's compass: its lowest note and where its registers lie. | 6 |
-| ![](../assets/icons/instrument.svg) | `instrument` | Instrument | Which instrument the engine models. | 3 |
+| ![](../assets/icons/range.svg) | `range` | Range | The instrument's compass: its lowest note and where its registers lie. | 0 |
+| ![](../assets/icons/instrument.svg) | `instrument` | Instrument | Which instrument the engine models. | 2 |
 | ![](../assets/icons/saw.svg) | `saw` | Saw | The sawtooth oscillator. | 6 |
 | ![](../assets/icons/pulse.svg) | `pulse` | Pulse | The pulse oscillator and its width. | 4 |
 | ![](../assets/icons/sub.svg) | `sub` | Sub | The sub-oscillator an octave below. | 4 |
 | ![](../assets/icons/sync.svg) | `sync` | Sync | Oscillator sync: a second oscillator reset by the first. | 7 |
-| ![](../assets/icons/reed.svg) | `reed` | Reed | The reed: its opening, stiffness and resonance. | 28 |
-| ![](../assets/icons/embouchure.svg) | `embouchure` | Embouchure | The player's lips: how firm, how open, and how timbre moves them. | 22 |
-| ![](../assets/icons/jet.svg) | `jet` | Air jet | The flute's air jet meeting the edge of the embouchure hole. | 16 |
-| ![](../assets/icons/bore.svg) | `bore` | Bore | The instrument's tube: its size, losses and resonance. | 18 |
-| ![](../assets/icons/tone-holes.svg) | `tone-holes` | Tone holes | The open tone holes: the cutoff that shapes the wind tone. | 12 |
-| ![](../assets/icons/flare.svg) | `flare` | Bell | The brass bell: its flare and reflection. | 2 |
-| ![](../assets/icons/brassiness.svg) | `brassiness` | Brassiness | The brassy blare: the wave steepening as the note gets loud. | 2 |
+| ![](../assets/icons/reed.svg) | `reed` | Reed | The reed: its opening, stiffness and resonance. | 14 |
+| ![](../assets/icons/embouchure.svg) | `embouchure` | Embouchure | The player's lips: how firm, how open, and how timbre moves them. | 3 |
+| ![](../assets/icons/jet.svg) | `jet` | Air jet | The flute's air jet meeting the edge of the embouchure hole. | 2 |
+| ![](../assets/icons/bore.svg) | `bore` | Bore | The instrument's tube: its size, losses and resonance. | 4 |
+| ![](../assets/icons/tone-holes.svg) | `tone-holes` | Tone holes | The open tone holes: the cutoff that shapes the wind tone. | 2 |
+| ![](../assets/icons/flare.svg) | `flare` | Bell | The brass bell: its flare and reflection. | 1 |
+| ![](../assets/icons/brassiness.svg) | `brassiness` | Brassiness | The brassy blare: the wave steepening as the note gets loud. | 1 |
 | ![](../assets/icons/mute.svg) | `mute` | Mute | A mute in the bell: how deep, and its character. | 7 |
-| ![](../assets/icons/mouthpiece.svg) | `mouthpiece` | Mouthpiece | The mouthpiece cup and its resonance. | 6 |
-| ![](../assets/icons/radiate.svg) | `radiate` | Radiation | How the sound leaves the instrument into the room. | 8 |
+| ![](../assets/icons/mouthpiece.svg) | `mouthpiece` | Mouthpiece | The mouthpiece cup and its resonance. | 3 |
+| ![](../assets/icons/radiate.svg) | `radiate` | Radiation | How the sound leaves the instrument into the room. | 2 |
 | ![](../assets/icons/bellows.svg) | `bellows` | Bellows | The accordion's bellows: shared air, its curve and reversals. | 4 |
 | ![](../assets/icons/pallet.svg) | `pallet` | Pallet | The key's valve: how it opens, throttles and closes the air to the reed. | 5 |
 | ![](../assets/icons/reed-bank.svg) | `reed-bank` | Reed banks | The registers: which reed banks sound (16', 8', 4'). | 5 |
@@ -95,37 +95,37 @@ A new parameter picks its concept (and modifier) from these; a new concept is a 
 
 | mark | name | label | parameters |
 |---|---|---|---|
-| ![](../assets/icons/mod-pedal.svg) | `pedal` | with the pedal | 9 |
+| ![](../assets/icons/mod-pedal.svg) | `pedal` | with the pedal | 5 |
 | ![](../assets/icons/mod-lift.svg) | `lift` | on a quick lift-off | 2 |
-| ![](../assets/icons/mod-press.svg) | `press` | by pressure | 18 |
-| ![](../assets/icons/mod-soft.svg) | `soft` | at a light touch | 21 |
-| ![](../assets/icons/mod-loud.svg) | `loud` | at a full press | 15 |
-| ![](../assets/icons/mod-register.svg) | `register` | across the range | 28 |
+| ![](../assets/icons/mod-press.svg) | `press` | by pressure | 14 |
+| ![](../assets/icons/mod-soft.svg) | `soft` | at a light touch | 9 |
+| ![](../assets/icons/mod-loud.svg) | `loud` | at a full press | 5 |
+| ![](../assets/icons/mod-register.svg) | `register` | across the range | 7 |
 | ![](../assets/icons/mod-fwd.svg) | `fwd` | with timbre up | 7 |
 | ![](../assets/icons/mod-back.svg) | `back` | with timbre down | 7 |
-| ![](../assets/icons/mod-timbre.svg) | `timbre` | with timbre | 12 |
-| ![](../assets/icons/mod-rate.svg) | `rate` | its speed | 32 |
-| ![](../assets/icons/mod-time.svg) | `time` | its time | 15 |
-| ![](../assets/icons/mod-bright.svg) | `bright` | its brightness | 12 |
-| ![](../assets/icons/mod-noise.svg) | `noise` | its noise | 6 |
-| ![](../assets/icons/mod-q.svg) | `q` | its sharpness | 22 |
-| ![](../assets/icons/mod-pitch.svg) | `pitch` | its pitch | 17 |
+| ![](../assets/icons/mod-timbre.svg) | `timbre` | with timbre | 8 |
+| ![](../assets/icons/mod-rate.svg) | `rate` | its speed | 21 |
+| ![](../assets/icons/mod-time.svg) | `time` | its time | 9 |
+| ![](../assets/icons/mod-bright.svg) | `bright` | its brightness | 9 |
+| ![](../assets/icons/mod-noise.svg) | `noise` | its noise | 4 |
+| ![](../assets/icons/mod-q.svg) | `q` | its sharpness | 9 |
+| ![](../assets/icons/mod-pitch.svg) | `pitch` | its pitch | 12 |
 | ![](../assets/icons/mod-key.svg) | `key` | per key | 0 |
 | ![](../assets/icons/mod-off.svg) | `off` | off / stop | 1 |
-| ![](../assets/icons/mod-shake.svg) | `shake` | from a shake | 4 |
+| ![](../assets/icons/mod-shake.svg) | `shake` | from a shake | 3 |
 | ![](../assets/icons/mod-strike.svg) | `strike` | at a strike | 4 |
-| ![](../assets/icons/mod-hold.svg) | `hold` | while held | 2 |
-| ![](../assets/icons/mod-size.svg) | `size` | its size | 13 |
+| ![](../assets/icons/mod-hold.svg) | `hold` | while held | 1 |
+| ![](../assets/icons/mod-size.svg) | `size` | its size | 3 |
 | ![](../assets/icons/mod-octave.svg) | `octave` | by octaves | 0 |
-| ![](../assets/icons/mod-decay.svg) | `decay` | its decay | 7 |
+| ![](../assets/icons/mod-decay.svg) | `decay` | its decay | 4 |
 | ![](../assets/icons/mod-send.svg) | `send` | sent out | 0 |
 | ![](../assets/icons/mod-range.svg) | `range` | its range | 1 |
-| ![](../assets/icons/mod-level.svg) | `level` | its level | 11 |
-| ![](../assets/icons/mod-gate.svg) | `gate` | gated | 1 |
-| ![](../assets/icons/mod-speed.svg) | `speed` | how fast | 6 |
-| ![](../assets/icons/mod-open.svg) | `open` | how open | 12 |
+| ![](../assets/icons/mod-level.svg) | `level` | its level | 9 |
+| ![](../assets/icons/mod-gate.svg) | `gate` | gated | 0 |
+| ![](../assets/icons/mod-speed.svg) | `speed` | how fast | 0 |
+| ![](../assets/icons/mod-open.svg) | `open` | how open | 3 |
 | ![](../assets/icons/mod-depth.svg) | `depth` | how deep | 2 |
-| ![](../assets/icons/mod-amount.svg) | `amount` | how much | 13 |
-| ![](../assets/icons/mod-early.svg) | `early` | at the start | 2 |
-| ![](../assets/icons/mod-low.svg) | `low` | the low end | 12 |
-| ![](../assets/icons/mod-high.svg) | `high` | the high end | 4 |
+| ![](../assets/icons/mod-amount.svg) | `amount` | how much | 7 |
+| ![](../assets/icons/mod-early.svg) | `early` | at the start | 1 |
+| ![](../assets/icons/mod-low.svg) | `low` | the low end | 8 |
+| ![](../assets/icons/mod-high.svg) | `high` | the high end | 2 |

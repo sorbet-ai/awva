@@ -169,7 +169,7 @@ typedef struct nsc_desc {
 	const char* id;         /* "accordion": the engine's short name */
 	const char* uid;        /* "com.sorbet-ai.awva.accordion": the plugin / package id */
 	const char* name;       /* a title for people ("Electric Piano"; the id when the engine has none) */
-	const char* short_name; /* 1 to 6 characters for narrow displays ("tpt", "ep") */
+	const char* short_name; /* 1 to 6 characters for narrow displays ("accord", "ep") */
 	const char* summary;    /* one line */
 	const char* version;    /* the engines repository commit it was built from */
 	uint32_t schema_hash;   /* FNV-1a over the parameters' ids, ranges and kinds: a change breaks stored values */

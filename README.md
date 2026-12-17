@@ -19,7 +19,6 @@ Three ways to host them:
 | `examples/` | using an engine in your own program: from plain C (`c_host`), and a MIDI file through the SDK (`mpe_file`) |
 | `tools/harness/` | the scripted performances, `harness_util.h` |
 | `tools/goldens/` | the golden renders' MIDI phrases (`make_phrases.py`) and their update (`update.sh`) |
-| `tools/trumpet/` | the trumpet's bore design, calibration and warm-start table generators |
 | `third_party/doctest` | the test framework |
 
 **The component (ABI 7).** `component/include/nsc/nsc.h` is a C ABI that loads one engine from its own shared library. It takes UMP in, at integer frames, in calls of any frame count. Parameters have stable ids, declared defaults and, for people, a label, a hover text and an icon (`docs/icons.md`); an `output` level follows the engine's own. Notes carry host ids, handed back by `ended()`. The descriptor gives a title, a short name, a colour, the heroes, the presets and the sample rates (11025 .. 192000). `awva_add_component()` builds an engine as a component library inside another project. See `component/README.md`, and `docs/writing_a_host.md` for a host: a plugin or an embedded instrument.

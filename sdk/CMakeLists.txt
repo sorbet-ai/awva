@@ -355,7 +355,7 @@ set_tests_properties(awva_render.log_names_ftz PROPERTIES LABELS unit PASS_REGUL
 foreach(t IN ITEMS "unknown_engine;--engine nosuch" "unknown_preset;--engine va --preset nosuch"
                    "unknown_performance;--engine va --perf nosuch"
                    "missing_midi;--engine va --midi /nonexistent.mid" "two_inputs;--engine va --perf default --ump x.ump"
-                   "too_many_voices;--engine trumpet --nv 64" "unknown_parameter;--engine va --set nosuch=1"
+                   "too_many_voices;--engine va --nv 64" "unknown_parameter;--engine va --set nosuch=1"
                    "bad_set;--engine va --set cut_base" "missing_controls;--engine va --ctl /nonexistent.ctl"
                    "ctl_and_ump;--engine va --ctl x.ctl --ump x.ump" "bad_notes;--engine va --notes 60,x"
                    "missing_ump;--engine va --ump /nonexistent.ump"

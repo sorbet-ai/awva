@@ -20,7 +20,7 @@
 //       static constexpr Heroes heroes = {{"cutoff", ...}};                        // optional, up to 8
 //       static constexpr PresetHeroes preset_heroes[] = {{"pad", {{...}}}, ...};  // optional
 //       static constexpr Conformance conformance = {...};          // optional: the checks' tolerances
-//       static constexpr PresetTuning preset_tuning[] = {{"flute", {...}}};  // optional (engine.h)
+//       static constexpr PresetTuning preset_tuning[] = {{"bell", {...}}};   // optional (engine.h)
 //       static constexpr RateTolerance rate_tolerances[] = {{192000, ...}};  // optional (engine.h)
 //       static constexpr int min_rate = 22050;     // optional: the lowest rate it is made for (11025)
 //   };
