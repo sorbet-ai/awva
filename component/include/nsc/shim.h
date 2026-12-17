@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstring>
 #include <new>
+#include <type_traits>
 
 #include "nsc/nsc.h"
 #include "nsc/no_denormals.h"
@@ -27,6 +28,14 @@
 
 #ifndef NSC_VERSION
 #define NSC_VERSION "unknown"
+#endif
+// AWVA_COMPONENT_EMBEDDED 1: an embedded host's component (a board module): no MIDI side and no
+// preset files. process() renders silence, ended() has nothing, mode(NSC_MODE_MONO) is not
+// supported, load_preset() and save_preset() answer 0, and the descriptor's max_events,
+// max_note_ids and max_notes are 0. The host plays it through process_voices() and loads a
+// preset's values with load_values(). Everything it keeps is the full component's, bit for bit.
+#ifndef AWVA_COMPONENT_EMBEDDED
+#define AWVA_COMPONENT_EMBEDDED 0
 #endif
 
 namespace nsc {
@@ -57,11 +66,16 @@ template <dsp::VoiceEngine E> struct Shim {
 	// the sample rates a component takes: from its engine's min_rate (EngineInfo, MIN_RATE at the
 	// lowest) to MAX_RATE (outside, an engine may go silent or loud: hosts refuse them)
 	static constexpr int32_t MIN_RATE = 11025, MAX_RATE = 192000;
+	static constexpr bool EMBEDDED = AWVA_COMPONENT_EMBEDDED != 0;
+	struct NoMidi {
+		explicit NoMidi(awva::sdk::HostConfig) {}
+	};
+	using Midi = std::conditional_t<EMBEDDED, NoMidi, awva::sdk::TimedMidi>;
 	struct State {
-		awva::sdk::TimedMidi midi; // the control steps in integer frames, the notes and their host ids
-		float buf[2][NSC_BLOCK];   // the engine block being played out
-		int32_t pos;               // its frames played out (NSC_BLOCK: none left)
-		uint64_t played;           // frames process() has given out
+		Midi midi;               // the control steps in integer frames, the notes and their host ids (none: embedded)
+		float buf[2][NSC_BLOCK]; // the engine block being played out
+		int32_t pos;             // its frames played out (NSC_BLOCK: none left)
+		uint64_t played;         // frames process() has given out
 		dsp::InstrumentControls g;
 		float output;   // the output level (the component's own parameter, after the engine's)
 		uint64_t frame; // frames rendered by process()
@@ -179,9 +193,9 @@ template <dsp::VoiceEngine E> struct Shim {
 		d.params = params_.p;
 		d.presets = presets_.p;
 		for (int k = 0; k < NSC_MAX_HEROES; k++) d.heroes[k] = in.heroes.name[k];
-		d.max_events = awva::sdk::TimedMidi::MAX_EVENTS; // (ended()'s guarantee is TimedMidi's)
-		d.max_note_ids = awva::sdk::TimedMidi::NOTES;
-		d.max_notes = awva::sdk::TimedMidi::Mapper::NOTES;
+		d.max_events = EMBEDDED ? 0 : awva::sdk::TimedMidi::MAX_EVENTS; // (ended()'s guarantee is TimedMidi's)
+		d.max_note_ids = EMBEDDED ? 0 : awva::sdk::TimedMidi::NOTES;
+		d.max_notes = EMBEDDED ? 0 : awva::sdk::TimedMidi::Mapper::NOTES;
 		d.mono = static_cast<int32_t>(in.mono);
 		return d;
 	}
@@ -194,14 +208,14 @@ template <dsp::VoiceEngine E> struct Shim {
 		if (sr < E::info.min_rate || sr > MAX_RATE || hz < 0 || hz > sr) return -1;
 		State* s = new (state) State(nv, sr, hz);
 		s->g = dsp::instrument_at_rest;
-		s->midi.midi().set_mono_style(awva::voices::MonoStyle::of(E::info.mono)); // (mono: the engine's family)
+		if constexpr (!EMBEDDED) s->midi.midi().set_mono_style(awva::voices::MonoStyle::of(E::info.mono)); // (mono: the engine's family)
 		s->engine.init(*static_cast<typename E::StreamMemory*>(stream), *static_cast<typename E::BulkMemory*>(bulk), sr, nv);
 		for (int i = 0; i < E::info.num_params; i++) s->defaults[i] = *s->engine.param(i);
 		return 0;
 	}
 	static void reset(void* state) {
 		State& s = st(state);
-		s.midi.reset(); // (afresh, mono kept; the notes' ids end: ended() hands them out)
+		if constexpr (!EMBEDDED) s.midi.reset(); // (afresh, mono kept; the notes' ids end: ended() hands them out)
 		s.g = dsp::instrument_at_rest;
 		s.frame = 0;
 		s.pos = NSC_BLOCK;
@@ -211,8 +225,11 @@ template <dsp::VoiceEngine E> struct Shim {
 	static int32_t mode(void* state, int32_t which, int32_t value) {
 		State& s = st(state);
 		if (which == NSC_MODE_MONO) {
-			s.midi.midi().set_mono(value != 0);
-			return 1;
+			if constexpr (EMBEDDED) return 0;
+			else {
+				s.midi.midi().set_mono(value != 0);
+				return 1;
+			}
 		}
 		if (which == NSC_MODE_KEEP_DENORMALS) {
 			s.keep_denormals = value != 0 ? 1 : 0;
@@ -223,6 +240,15 @@ template <dsp::VoiceEngine E> struct Shim {
 	// frames of output: the events at their frames, the engine's blocks rendered as they are due (a
 	// block when its first frame is: what a call's size can't change)
 	static void process(void* state, int32_t frames, const nsc_event* ev, int32_t n, float* const* out) {
+		if constexpr (EMBEDDED) { // (no MIDI side: silence)
+			(void)state, (void)ev, (void)n;
+			for (int c = 0; c < E::info.channels; c++) std::memset(out[c], 0, sizeof(float) * static_cast<size_t>(frames > 0 ? frames : 0));
+			return;
+		} else {
+			process_midi(state, frames, ev, n, out);
+		}
+	}
+	static void process_midi(void* state, int32_t frames, const nsc_event* ev, int32_t n, float* const* out) {
 		State& s = st(state);
 		const ScopedNoDenormals no_denormals(s.keep_denormals == 0); // (no_denormals.h: the host's FPU mode, restored on return)
 		if (frames < 0) frames = 0;
@@ -259,9 +285,14 @@ template <dsp::VoiceEngine E> struct Shim {
 	// the host's note ids of the notes that ended (released, then their tail passed, the engine
 	// went idle, or another note took their key)
 	static int32_t ended(void* state, int32_t* ids, int32_t max) {
-		State& s = st(state);
-		const auto tail = static_cast<uint64_t>(static_cast<double>(E::info.tail_seconds) * s.sample_rate);
-		return s.midi.ended(ids, max, tail, s.engine.active_voices() == 0);
+		if constexpr (EMBEDDED) {
+			(void)state, (void)ids, (void)max;
+			return 0;
+		} else {
+			State& s = st(state);
+			const auto tail = static_cast<uint64_t>(static_cast<double>(E::info.tail_seconds) * s.sample_rate);
+			return s.midi.ended(ids, max, tail, s.engine.active_voices() == 0);
+		}
 	}
 	static int32_t voices(const void* state) { return st(state).engine.voices(); }
 	static int32_t preset(const void* state) { return st(state).engine.preset(); }
@@ -294,6 +325,15 @@ template <dsp::VoiceEngine E> struct Shim {
 	// a preset by name (awva/preset.h resolve): clamped, skipped, missing (the defaults) counted;
 	// another engine's, or a text that isn't one, refused with nothing changed
 	static int32_t load_preset(void* state, const char* json, uint32_t length, nsc_preset_report* report) {
+		if constexpr (EMBEDDED) { // (no preset files: the host resolves, load_values)
+			(void)state, (void)json, (void)length;
+			if (report) *report = nsc_preset_report{0, 0, 0, 0, 0, "no preset files in an embedded component (load_values)"};
+			return 0;
+		} else {
+			return load_preset_file(state, json, length, report);
+		}
+	}
+	static int32_t load_preset_file(void* state, const char* json, uint32_t length, nsc_preset_report* report) {
 		State& s = st(state);
 		nsc_preset_report r{};
 		awva::preset::Preset p;
@@ -333,6 +373,14 @@ template <dsp::VoiceEngine E> struct Shim {
 	// the current values as a preset: the engine's id and schema, the build's version, every
 	// parameter by name, the heroes: the last preset file's, else the current factory preset's
 	static uint32_t save_preset(const void* state, const char* title, char* out, uint32_t capacity) {
+		if constexpr (EMBEDDED) {
+			(void)state, (void)title, (void)out, (void)capacity;
+			return 0;
+		} else {
+			return save_preset_file(state, title, out, capacity);
+		}
+	}
+	static uint32_t save_preset_file(const void* state, const char* title, char* out, uint32_t capacity) {
 		const State& s = st(state);
 		E& e = const_cast<E&>(s.engine);
 		awva::preset::Preset p;
@@ -358,8 +406,24 @@ template <dsp::VoiceEngine E> struct Shim {
 		return -1;
 	}
 
+	// every engine parameter's value at once, as a preset gives them (awva/preset.h resolve: in
+	// range, rounded by kind; a value out of range is clamped here all the same): the engine's
+	// load_params, what load_preset() does with a file's values
+	static int32_t load_values(void* state, const float* values, int32_t count) {
+		State& s = st(state);
+		if (!values || count != E::info.num_params) return 0;
+		float v[NP > 0 ? NP : 1];
+		for (int i = 0; i < NP; i++) {
+			v[i] = s.defaults[i];
+			if (!std::isnan(values[i])) (void)awva::write_param(E::param_desc(i), &v[i], values[i]);
+		}
+		s.engine.load_params(v, -1);
+		s.num_heroes = -1; // (the host keeps a preset's heroes)
+		return 1;
+	}
+
 	static constexpr nsc_component component_ = {&desc_, init, reset, mode, process, process_voices, active_voices, ended, voices,
-	    preset, set_preset, param, set_param, param_index, load_preset, save_preset};
+	    preset, set_preset, param, set_param, param_index, load_preset, save_preset, load_values};
 	static constexpr const nsc_component* get() { return &component_; }
 };
 

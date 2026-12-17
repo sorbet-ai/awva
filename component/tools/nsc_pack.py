@@ -38,7 +38,7 @@ from pathlib import Path
 PACKAGE_MAGIC, MODULE_MAGIC, FORMAT, NSC_MAGIC = 0x5043534E, 0x4D43534E, 1, 0x3143534E
 # the component ABI whose descriptor layout this reads (nsc.h nsc_desc, 32-bit pointers); a module
 # built against another is refused, so an ABI change fails here first (update NSC_DESC with it)
-NSC_ABI = 7
+NSC_ABI = 8
 NSC_DESC = struct.Struct("<2I6I2IiIiff2i3I2i2I")  # magic, abi, id uid name short_name summary version, schema inputs,
 # channels colour max_voices cost tail_seconds, min/max_rate, hot stream bulk, num_params num_presets, params presets
 # (then heroes[8], max_events, max_note_ids, max_notes: not read)
@@ -166,20 +166,25 @@ def stack_of(elf_path, elf, roots, objdump, stackcheck):
 
 def host_limits(path):
     """An embedded host's arenas and the audio stack to spare, from its limits header (kStateArena,
-    kFastArena, kLargeArena, kStackSpare): {name: bytes}."""
+    kFastArena, kLargeArena, kStackSpare; kSlotImage, the image a slot holds, where it has one):
+    {name: bytes}."""
     text = Path(path).read_text()
     out = {}
-    for name in ("kStateArena", "kFastArena", "kLargeArena", "kStackSpare"):
+    for name in ("kStateArena", "kFastArena", "kLargeArena", "kStackSpare", "kSlotImage"):
         m = re.search(name + r"\s*=\s*([0-9]+)(?:\s*\*\s*([0-9]+))?", text)
         if not m:
+            if name == "kSlotImage":
+                continue
             die(f"{path}: no {name}")
         out[name] = int(m.group(1)) * (int(m.group(2)) if m.group(2) else 1)
     return out
 
 
-def check_limits(path, hot_b, stream_b, bulk_b, stack):
+def check_limits(path, hot_b, stream_b, bulk_b, stack, image_b):
     """A module the host would refuse is refused here, at the build, in the host's words."""
     lim = host_limits(path)
+    if "kSlotImage" in lim and image_b > lim["kSlotImage"]:
+        die(f"image {image_b} > {lim['kSlotImage']}: the host's slot ({path})")
     kb = lambda n: (n + 1023) // 1024
     for what, need, have in (("hot", hot_b, lim["kStateArena"]), ("stream", stream_b, lim["kFastArena"]),
                              ("bulk", bulk_b, lim["kLargeArena"])):
@@ -275,7 +280,7 @@ def cmd_module(a):
     (magic, abi, p_id, p_uid, p_name, p_short, p_summary, p_version, schema, inputs, channels, colour, max_voices, cost, tail,
      min_rate, max_rate, hot_b, stream_b, bulk_b, num_params, num_presets, p_params, p_presets) = d
     # the component's functions: the stack check's roots
-    fns = [word(comp + 4 * i) & ~1 for i in range(1, 16)]
+    fns = [word(comp + 4 * i) & ~1 for i in range(1, 17)]  # (desc, then 16 functions: ABI 8)
     by_addr = {s["value"] & ~1: s["name"] for s in elf.syms if s["type"] == 2 and s["name"]}
     roots = sorted({by_addr[f] for f in fns if f in by_addr})
     deepest, per_fn = stack_of(a.elf, elf, roots, a.objdump, a.stackcheck) if a.objdump and a.stackcheck else (0, {})
@@ -284,7 +289,7 @@ def cmd_module(a):
     audio = {k: v for k, v in per_fn.items() if k != "save_preset"}
     stack = max(audio.values()) if audio else deepest
     if a.limits:
-        check_limits(a.limits, hot_b, stream_b, bulk_b, stack)
+        check_limits(a.limits, hot_b, stream_b, bulk_b, stack, size)
     f = dict(abi=abi, arch="armv7em", fpu="fpv5-d16", float_abi="softfp", toolchain=toolchain_of(elf), image_size=size,
              reloc_count=len(relocs), entry_offset=entry["value"], stack_bytes=stack, hot_bytes=hot_b, stream_bytes=stream_b,
              bulk_bytes=bulk_b, max_voices=max_voices, channels=channels, colour=colour, schema_hash=schema, id=string(p_id),

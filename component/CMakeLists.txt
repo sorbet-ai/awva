@@ -91,6 +91,21 @@ endif()
 add_custom_command(TARGET nsc_sine_small POST_BUILD
   COMMAND nsc_manifest "$<TARGET_FILE:nsc_sine_small>" "${CMAKE_CURRENT_BINARY_DIR}/small/sine_small.json" VERBATIM)
 list(APPEND AWVA_COMPONENTS nsc_sine_small)
+# every engine as an embedded host's component (AWVA_COMPONENT_EMBEDDED 1, shim.h: no MIDI side, no
+# preset files, as a board module is built) for the tests: <build>/component/embedded/<name>
+set(_embedded "")
+foreach(v IN LISTS AWVA_ENGINES)
+  awva_add_component(nsc_embedded_${v} ${v} SHARED)
+  target_compile_definitions(nsc_embedded_${v} PRIVATE AWVA_COMPONENT_EMBEDDED=1 AWVA_MIDI_QUEUE=256 AWVA_NOTE_IDS=16 AWVA_MIDI_STEP_QUEUE=256)
+  set_target_properties(nsc_embedded_${v} PROPERTIES OUTPUT_NAME ${v} PREFIX "" CXX_VISIBILITY_PRESET hidden
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/embedded" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/embedded"
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/embedded")
+  if(APPLE)
+    target_link_options(nsc_embedded_${v} PRIVATE -Wl,-exported_symbol,_nsc_entry)
+  endif()
+  list(APPEND _embedded nsc_embedded_${v})
+endforeach()
+add_custom_target(nsc_embedded_components DEPENDS ${_embedded})
 add_custom_target(nsc_components DEPENDS ${AWVA_COMPONENTS})
 set(AWVA_COMPONENTS "${AWVA_COMPONENTS}" PARENT_SCOPE)
 
@@ -209,7 +224,8 @@ if(EXISTS "${AWVA_DOCTEST_DIR}/doctest/doctest.h")
   target_link_libraries(nsc_component_tests PRIVATE awva_sdk awva_engines awva_performances ${CMAKE_DL_LIBS})
   target_compile_definitions(nsc_component_tests PRIVATE "NSC_COMPONENT_DIR=\"${AWVA_COMPONENT_DIR}\""
     "AWVA_PHRASES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../sdk/tests/goldens\"" "AWVA_PRESETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../presets\"")
-  add_dependencies(nsc_component_tests nsc_components)
+  add_dependencies(nsc_component_tests nsc_components nsc_embedded_components)
+  target_compile_definitions(nsc_component_tests PRIVATE "NSC_EMBEDDED_DIR=\"${CMAKE_CURRENT_BINARY_DIR}/embedded\"")
   # the packages the tests read (tests/test_package.cpp): sine's, with its presets, and a
   # presets-only one for the bowed
   if(Python3_Interpreter_FOUND)
