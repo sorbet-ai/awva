@@ -7,11 +7,11 @@
 // presets/brass/00-trumpet.preset.json
 inline constexpr char factory_json_0[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "brass", "params_hash": "3a723f64"},
+  "engine": {"id": "brass", "params_hash": "e5992862"},
   "title": "trumpet",
   "heroes": ["brassiness", "lip_loud", "tone_hz", "breath", "mute", "release", "vibrato", "pair"],
   "params": {
-    "gain": 0.328,
+    "gain": 0.185,
     "pres_lin": 0.3,
     "pres_sq": 0.7,
     "pres_hz": 40,
@@ -53,9 +53,13 @@ inline constexpr char factory_json_0[] = R"awva-preset({
     "flutter": 0.6,
     "flut_hz": 24,
     "life": 0,
-    "growl": 0,
+    "growl": 0.6,
     "growl_from": 0.7,
-    "growl_hz": 15,
+    "growl_interval": 0,
+    "growl_detune": 25,
+    "growl_rough": 0.5,
+    "growl_wander": 3,
+    "growl_attack": 1.5,
     "pair": 0,
     "detune": 8
   }
@@ -65,7 +69,7 @@ inline constexpr char factory_json_0[] = R"awva-preset({
 // presets/brass/01-flugelhorn.preset.json
 inline constexpr char factory_json_1[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "brass", "params_hash": "3a723f64"},
+  "engine": {"id": "brass", "params_hash": "e5992862"},
   "title": "flugelhorn",
   "heroes": ["brassiness", "lip_loud", "tone_hz", "breath", "mute", "release", "vibrato", "pair"],
   "params": {
@@ -113,7 +117,11 @@ inline constexpr char factory_json_1[] = R"awva-preset({
     "life": 0,
     "growl": 0,
     "growl_from": 0.7,
-    "growl_hz": 15,
+    "growl_interval": 0,
+    "growl_detune": 25,
+    "growl_rough": 0.5,
+    "growl_wander": 3,
+    "growl_attack": 1.5,
     "pair": 0,
     "detune": 8
   }
@@ -123,7 +131,7 @@ inline constexpr char factory_json_1[] = R"awva-preset({
 // presets/brass/02-trombone.preset.json
 inline constexpr char factory_json_2[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "brass", "params_hash": "3a723f64"},
+  "engine": {"id": "brass", "params_hash": "e5992862"},
   "title": "trombone",
   "heroes": ["brassiness", "lip_loud", "tone_hz", "breath", "mute", "release", "vibrato", "pair"],
   "params": {
@@ -171,7 +179,11 @@ inline constexpr char factory_json_2[] = R"awva-preset({
     "life": 0,
     "growl": 0,
     "growl_from": 0.7,
-    "growl_hz": 15,
+    "growl_interval": 0,
+    "growl_detune": 25,
+    "growl_rough": 0.5,
+    "growl_wander": 3,
+    "growl_attack": 1.5,
     "pair": 0,
     "detune": 8
   }
@@ -181,7 +193,7 @@ inline constexpr char factory_json_2[] = R"awva-preset({
 // presets/brass/03-horn.preset.json
 inline constexpr char factory_json_3[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "brass", "params_hash": "3a723f64"},
+  "engine": {"id": "brass", "params_hash": "e5992862"},
   "title": "horn",
   "heroes": ["brassiness", "lip_loud", "tone_hz", "breath", "mute", "release", "vibrato", "pair"],
   "params": {
@@ -229,7 +241,11 @@ inline constexpr char factory_json_3[] = R"awva-preset({
     "life": 0,
     "growl": 0,
     "growl_from": 0.7,
-    "growl_hz": 15,
+    "growl_interval": 0,
+    "growl_detune": 25,
+    "growl_rough": 0.5,
+    "growl_wander": 3,
+    "growl_attack": 1.5,
     "pair": 0,
     "detune": 8
   }
@@ -239,7 +255,7 @@ inline constexpr char factory_json_3[] = R"awva-preset({
 // presets/brass/04-euphonium.preset.json
 inline constexpr char factory_json_4[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "brass", "params_hash": "3a723f64"},
+  "engine": {"id": "brass", "params_hash": "e5992862"},
   "title": "euphonium",
   "heroes": ["brassiness", "lip_loud", "tone_hz", "breath", "mute", "release", "vibrato", "pair"],
   "params": {
@@ -287,7 +303,11 @@ inline constexpr char factory_json_4[] = R"awva-preset({
     "life": 0,
     "growl": 0,
     "growl_from": 0.7,
-    "growl_hz": 15,
+    "growl_interval": 0,
+    "growl_detune": 25,
+    "growl_rough": 0.5,
+    "growl_wander": 3,
+    "growl_attack": 1.5,
     "pair": 0,
     "detune": 8
   }
@@ -297,7 +317,7 @@ inline constexpr char factory_json_4[] = R"awva-preset({
 // presets/brass/05-tuba.preset.json
 inline constexpr char factory_json_5[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "brass", "params_hash": "3a723f64"},
+  "engine": {"id": "brass", "params_hash": "e5992862"},
   "title": "tuba",
   "heroes": ["brassiness", "lip_loud", "tone_hz", "breath", "mute", "release", "vibrato", "pair"],
   "params": {
@@ -345,7 +365,11 @@ inline constexpr char factory_json_5[] = R"awva-preset({
     "life": 0,
     "growl": 0,
     "growl_from": 0.7,
-    "growl_hz": 15,
+    "growl_interval": 0,
+    "growl_detune": 25,
+    "growl_rough": 0.5,
+    "growl_wander": 3,
+    "growl_attack": 1.5,
     "pair": 0,
     "detune": 8
   }
@@ -355,7 +379,7 @@ inline constexpr char factory_json_5[] = R"awva-preset({
 // presets/brass/06-harmon.preset.json
 inline constexpr char factory_json_6[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "brass", "params_hash": "3a723f64"},
+  "engine": {"id": "brass", "params_hash": "e5992862"},
   "title": "harmon",
   "heroes": ["mute", "mute_bp", "mute_hz", "wah", "brassiness", "tone_hz", "vibrato", "release"],
   "params": {
@@ -403,7 +427,11 @@ inline constexpr char factory_json_6[] = R"awva-preset({
     "life": 0,
     "growl": 0,
     "growl_from": 0.7,
-    "growl_hz": 15,
+    "growl_interval": 0,
+    "growl_detune": 25,
+    "growl_rough": 0.5,
+    "growl_wander": 3,
+    "growl_attack": 1.5,
     "pair": 0,
     "detune": 8
   }
@@ -413,7 +441,7 @@ inline constexpr char factory_json_6[] = R"awva-preset({
 // presets/brass/07-plunger.preset.json
 inline constexpr char factory_json_7[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "brass", "params_hash": "3a723f64"},
+  "engine": {"id": "brass", "params_hash": "e5992862"},
   "title": "plunger",
   "heroes": ["mute", "mute_lp", "mute_hz", "wah", "brassiness", "tone_hz", "vibrato", "release"],
   "params": {
@@ -461,7 +489,11 @@ inline constexpr char factory_json_7[] = R"awva-preset({
     "life": 0,
     "growl": 0,
     "growl_from": 0.7,
-    "growl_hz": 15,
+    "growl_interval": 0,
+    "growl_detune": 25,
+    "growl_rough": 0.5,
+    "growl_wander": 3,
+    "growl_attack": 1.5,
     "pair": 0,
     "detune": 8
   }
@@ -471,7 +503,7 @@ inline constexpr char factory_json_7[] = R"awva-preset({
 // presets/brass/08-section.preset.json
 inline constexpr char factory_json_8[] = R"awva-preset({
   "format": "awva-preset/1",
-  "engine": {"id": "brass", "params_hash": "3a723f64"},
+  "engine": {"id": "brass", "params_hash": "e5992862"},
   "title": "section",
   "heroes": ["pair", "detune", "brassiness", "lip_loud", "tone_hz", "breath", "vibrato", "release"],
   "params": {
@@ -519,7 +551,11 @@ inline constexpr char factory_json_8[] = R"awva-preset({
     "life": 0,
     "growl": 0,
     "growl_from": 0.7,
-    "growl_hz": 15,
+    "growl_interval": 0,
+    "growl_detune": 25,
+    "growl_rough": 0.5,
+    "growl_wander": 3,
+    "growl_attack": 1.5,
     "pair": 1,
     "detune": 9
   }

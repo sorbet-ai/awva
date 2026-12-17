@@ -1,6 +1,6 @@
 {
   "format": "awva-preset/1",
-  "engine": {"id": "brass", "params_hash": "3a723f64"},
+  "engine": {"id": "brass", "params_hash": "e5992862"},
   "title": "tuba",
   "heroes": ["brassiness", "lip_loud", "tone_hz", "breath", "mute", "release", "vibrato", "pair"],
   "params": {
@@ -48,7 +48,11 @@
     "life": 0,
     "growl": 0,
     "growl_from": 0.7,
-    "growl_hz": 15,
+    "growl_interval": 0,
+    "growl_detune": 25,
+    "growl_rough": 0.5,
+    "growl_wander": 3,
+    "growl_attack": 1.5,
     "pair": 0,
     "detune": 8
   }

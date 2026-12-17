@@ -47,7 +47,7 @@ Default: the value after `init()` (preset 0). The id is the component ABI's (FNV
 
 | id | name | label | icon | group | min | max | default | kind | what it does |
 |---|---|---|---|---|---|---|---|---|---|
-| `1b5426fe` | `gain` | Level | `level` | level | 0.1 | 6 | 0.328 | continuous | The overall loudness of the sound. Range 0.1 to 6. |
+| `1b5426fe` | `gain` | Level | `level` | level | 0.1 | 6 | 0.185 | continuous | The overall loudness of the sound. Range 0.1 to 6. |
 | `75245e0b` | `pres_lin` | Dynamics (even) | `dynamics+soft` | level | 0 | 1 | 0.3 | continuous | The even part of how pressure becomes loudness: more here and a light touch already speaks. Range 0 to 1. |
 | `1b755ad8` | `pres_sq` | Dynamics (curved) | `dynamics+loud` | level | 0 | 1.5 | 0.7 | continuous | The curved part of how pressure becomes loudness: more here and the loud end opens up faster than the soft end. Range 0 to 1.5. |
 | `14a92b36` | `pres_hz` | Response | `response` | level | 2 | 200 | 40 | continuous | How quickly the sound follows a change of pressure: low is a slow swell, high is immediate. Range 2 to 200 Hz. |
@@ -89,9 +89,13 @@ Default: the value after `init()` (preset 0). The id is the component ABI's (FNV
 | `175c54d9` | `flutter` | Flutter by shake | `flutter` | mod | 0 | 1 | 0.6 | continuous | How much flutter tongue a shake (the motion input) adds. Range 0 to 1. |
 | `e6f3c1b1` | `flut_hz` | Flutter rate | `flutter+rate` | mod | 8 | 40 | 24 | continuous | How fast the flutter tongue rolls. Range 8 to 40 Hz. |
 | `e7c742df` | `life` | Life | `life` | mod | 0 | 1 | 0 | continuous | Micro-randomness: 0 every note identical, 1 each one slightly different. Range 0 to 1. |
-| `77bdc182` | `growl` | Growl | `growl` | growl | 0 | 1 | 0 | continuous | The depth of the throaty growl when the note is pushed hard: 0 off. Range 0 to 1. |
+| `77bdc182` | `growl` | Growl | `growl` | growl | 0 | 1 | 0.6 | continuous | How strongly the player sings into the instrument when the note is pushed hard: a rough voice in the air supply that roughens the note. 0 off. Range 0 to 1. |
 | `ef88e6bb` | `growl_from` | Growl from | `growl+press` | growl | 0 | 1.5 | 0.7 | continuous | The pressure where the growl sets in. Range 0 to 1.5. |
-| `aed9b325` | `growl_hz` | Growl rate | `growl+rate` | growl | 10 | 80 | 15 | continuous | How fast the throat flutters in the growl. Range 10 to 80 Hz. |
+| `2669e096` | `growl_interval` | Growl interval | `growl+pitch` | growl | 0 | 2 | 0 | steps | The note the player hums against the played one: 0 the same note, 1 a fifth below, 2 a fourth below, always in the voice's range. Range 0 to 2. |
+| `8b9b8862` | `growl_detune` | Growl detune | `detune` | growl | 6 | 50 | 25 | continuous | How far the hum sits off its note, drawn afresh for every note and drifting: the beating and rasp of the growl. Range 6 to 50 Hz. |
+| `07cb97b0` | `growl_rough` | Growl roughness | `jitter` | growl | 0 | 1 | 0.5 | continuous | How fast the voice turns rough as you press harder: irregular cycles, louder and softer pulses, breaks into a lower voice and breath noise. Range 0 to 1. |
+| `27a31042` | `growl_wander` | Growl wander | `drift` | growl | 0 | 6 | 3 | continuous | How much the growl's strength moves by itself while you hold a note, with now and then a short dip. Range 0 to 6 dB. |
+| `41c1d74f` | `growl_attack` | Growl attack | `growl+strike` | growl | 0 | 3 | 1.5 | continuous | The burst of rasp at the start of a struck note, more for a harder strike. Range 0 to 3. |
 | `7c445ab1` | `pair` | Second player | `ensemble` | section | 0 | 1 | 0 | continuous | The level of a second, slightly detuned player: 0 solo. Range 0 to 1. |
 | `bb5fdd2c` | `detune` | Detune | `detune` | section | 0 | 30 | 8 | continuous | How far the second player is detuned. Range 0 to 30 cents. |
 
@@ -103,7 +107,7 @@ Default: the value after `init()` (preset 0). The id is the component ABI's (FNV
 | channels | 1 (mono) |
 | CPU | 93.75 instructions a voice and frame (Cortex-M7 (FPv5-D16), gcc -O3, instructions counted under QEMU: 10 voices at 48 kHz, the engine's worst preset) |
 | tail | silent and idle within 2 s of the last release |
-| hot (the engine object) | 8.94531 KB (9160 bytes) (on a 64-bit host) |
+| hot (the engine object) | 9.76562 KB (10000 bytes) (on a 64-bit host) |
 | stream (StreamMemory) | none |
 | bulk (BulkMemory) | 80 KB |
 

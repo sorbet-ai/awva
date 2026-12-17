@@ -3,9 +3,9 @@
 # The musical test performances' golden hashes on main's engines (sdk/CMakeLists.txt: awva_render.musical.*).
 # <performance> <engine> <preset number> <hash of the dry render>. After an intended change of the sound:
 # awva_render --engine <engine> --preset <n> --ump <performance> prints the new hash ("hash <hex>").
-brass/brass_legato.ump brass 0 67ac3a3d04d1bf58
-brass/brass_swell.ump brass 0 49d2e0dd897d7c32
-brass/brass_tongued.ump brass 0 142db2a84af16322
+brass/brass_legato.ump brass 0 fe663b3256fece89
+brass/brass_swell.ump brass 0 503db4eef9bd06da
+brass/brass_tongued.ump brass 0 2660fe0ee2aa6e26
 clarinet/clarinet_legato.ump wind 0 d75e91b6d41bb639
 clarinet/clarinet_swell.ump wind 0 1c3cfee8a759bda7
 clarinet/clarinet_tongued.ump wind 0 af44e6b4b4ee206c
