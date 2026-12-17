@@ -162,6 +162,38 @@ void main() {
     expect(stops.intersection({'minimize', 'maximize', 'close'}), isEmpty);
   });
 
+  testWidgets('maximize stays lit while the OS holds the pointer over it (Windows\' snap layouts)', (t) async {
+    final (_, chrome) = await _pump(t, const Size(1040, 640), longNames: false);
+    Color? fill(String label) =>
+        (t.widget<AnimatedContainer>(find.descendant(of: find.bySemanticsLabel(label), matching: find.byType(AnimatedContainer))).decoration as BoxDecoration).color;
+    final at = t.getCenter(find.bySemanticsLabel('maximize'));
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: at + const Offset(-200, 100));
+    await mouse.moveTo(at);
+    await t.pumpAndSettle();
+    expect(fill('maximize'), AwvaColors.light.bg2);
+    // Flutter is told the pointer left, the OS says it rests on the button
+    chrome.pointer = at;
+    await mouse.removePointer();
+    await t.pump(const Duration(milliseconds: 300));
+    expect(fill('maximize'), AwvaColors.light.bg2, reason: 'lit while the pointer rests on it');
+    // really off it
+    chrome.pointer = at + const Offset(-200, 100);
+    await t.pump(const Duration(milliseconds: 100));
+    await t.pumpAndSettle();
+    expect(fill('maximize'), const Color(0x00000000));
+    // minimize has no such hold
+    final at2 = t.getCenter(find.bySemanticsLabel('minimize'));
+    final mouse2 = await t.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse2.addPointer(location: at2);
+    await t.pumpAndSettle();
+    expect(fill('minimize'), AwvaColors.light.bg2);
+    chrome.pointer = at2;
+    await mouse2.removePointer();
+    await t.pumpAndSettle();
+    expect(fill('minimize'), const Color(0x00000000));
+  });
+
   testWidgets('no window (the screen alone): a header without the window\'s buttons or a drag area', (t) async {
     t.view.physicalSize = const Size(1040, 640);
     t.view.devicePixelRatio = 1;

@@ -244,6 +244,7 @@ class _WindowControls extends StatelessWidget {
           icon: chrome.maximized ? Icons.windowRestore : Icons.windowMaximize,
           label: chrome.maximized ? 'restore' : 'maximize',
           onTap: chrome.toggleMaximize,
+          pointer: () => chrome.pointer,
         ),
       ),
       _WindowButton(icon: Icons.close, label: 'close', onTap: chrome.close, closes: true, trailing: AwvaSize.s2),
@@ -252,7 +253,7 @@ class _WindowControls extends StatelessWidget {
 }
 
 class _WindowButton extends StatefulWidget {
-  const _WindowButton({required this.icon, required this.label, required this.onTap, this.closes = false, this.trailing = 0});
+  const _WindowButton({required this.icon, required this.label, required this.onTap, this.closes = false, this.trailing = 0, this.pointer});
   final IconPainter icon;
   final String label;
   final VoidCallback onTap;
@@ -260,12 +261,44 @@ class _WindowButton extends StatefulWidget {
 
   /// room at its right that is the button's too (the window's edge)
   final double trailing;
+
+  /// where the OS's pointer is, for a button the OS takes the pointer over (maximize: Windows
+  /// tells Flutter the pointer left while it rests on the button, for its snap layouts): the
+  /// button stays lit until the pointer is really off it
+  final Offset? Function()? pointer;
   @override
   State<_WindowButton> createState() => _WindowButtonState();
 }
 
 class _WindowButtonState extends State<_WindowButton> {
   bool _hover = false, _down = false;
+  Timer? _resting;
+
+  bool _stillOver() {
+    final at = widget.pointer?.call();
+    final box = context.findRenderObject();
+    return at != null && box is RenderBox && box.hasSize && (box.localToGlobal(Offset.zero) & box.size).contains(at);
+  }
+
+  void _exit() {
+    if (_stillOver()) {
+      _resting ??= Timer.periodic(const Duration(milliseconds: 80), (_) {
+        if (mounted && _stillOver()) return;
+        _resting?.cancel();
+        _resting = null;
+        if (mounted) setState(() => _hover = _down = false);
+      });
+      return;
+    }
+    setState(() => _hover = _down = false);
+  }
+
+  @override
+  void dispose() {
+    _resting?.cancel();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = AwvaTheme.of(context);
@@ -276,7 +309,7 @@ class _WindowButtonState extends State<_WindowButton> {
       label: widget.label,
       child: MouseRegion(
         onEnter: (_) => setState(() => _hover = true),
-        onExit: (_) => setState(() => _hover = _down = false),
+        onExit: (_) => _exit(),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTapDown: (_) => setState(() => _down = true),

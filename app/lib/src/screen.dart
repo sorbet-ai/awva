@@ -6,6 +6,7 @@
 // request), the footer (audio and MIDI in one line), and the settings panel over the right edge,
 // under the header. In the standalone app the header is the window's title bar (window_chrome.dart).
 // The same screen is the plugins' editor, without the engine picker and the device settings.
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';

@@ -9,6 +9,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
+import 'package:nativeapi/nativeapi.dart' show DisplayManager;
 import 'package:window_manager/window_manager.dart' as wm;
 
 /// The window, as the header sees it. It notifies when [maximized] or [leadingInset] changes.
@@ -36,6 +37,11 @@ abstract class WindowChrome implements Listenable {
 
   /// [child] as the window's maximize button for the OS (Windows 11 opens its snap layouts on it)
   Widget maximizeArea({required Widget child});
+
+  /// where the OS's pointer is, in the screen's coordinates; null where it isn't known. The
+  /// maximize button asks: over it the OS takes the pointer for itself (Windows: the snap
+  /// layouts), and Flutter is told the pointer left while it rests there.
+  Offset? get pointer;
 
   /// [child], the whole screen, with what the window's edge needs where the OS gives the window
   /// no frame of its own (Linux: resize handles along the edges)
@@ -114,6 +120,13 @@ class NativeWindowChrome extends ChangeNotifier implements WindowChrome {
 
   @override
   Widget maximizeArea({required Widget child}) => wm.MaximizeButtonArea(window: _window, child: child);
+
+  @override
+  Offset? get pointer {
+    if (!Platform.isWindows) return null;
+    final at = DisplayManager.instance.getCursorPosition(), origin = _window.contentBounds;
+    return Offset(at.x - origin.x, at.y - origin.y);
+  }
 
   // (Windows and macOS keep the OS's frame and its resize edges under a hidden title bar)
   @override

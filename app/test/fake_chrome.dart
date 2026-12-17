@@ -57,6 +57,10 @@ class FakeChrome extends ChangeNotifier implements WindowChrome {
   @override
   Widget maximizeArea({required Widget child}) => KeyedSubtree(key: const ValueKey('window maximize area'), child: child);
 
+  /// where the OS says the pointer is (null: it doesn't say)
+  @override
+  Offset? pointer;
+
   @override
   Widget frame({required Widget child}) => child;
 }
