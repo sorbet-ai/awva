@@ -45,8 +45,7 @@
 
 #include "dspmath.h"
 
-namespace awva {
-namespace growl {
+namespace awva::growl {
 
 struct Params {
 	float growl;    // the voice's depth (0 = none)
@@ -99,7 +98,13 @@ static constexpr float TP = 0.35f, TN = 0.27f; // the opening and the closing (o
 	return v.f;
 }
 
-[[nodiscard]] static inline float sqrtf_(float x) { return __builtin_sqrtf(x); }
+// AWVA_SQRT_CHECK(x), if a test defines it, sees every argument (sdk/tests/test_sqrt_check.cpp)
+[[nodiscard]] static inline float sqrtf_(float x) {
+#ifdef AWVA_SQRT_CHECK
+	AWVA_SQRT_CHECK(x);
+#endif
+	return __builtin_sqrtf(x);
+}
 
 // uniform in [-1, 1)
 [[nodiscard]] static inline float uni(uint32_t& r) {
@@ -269,7 +274,6 @@ static inline void note(Voice& g, const Params& P, float f0, float strike, bool 
 	return true;
 }
 
-} // namespace growl
-} // namespace awva
+} // namespace awva::growl
 
 #endif // AWVA_GROWL_VOICE_H_

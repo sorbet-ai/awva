@@ -295,8 +295,12 @@ struct Engine {
 	return inv ? 1.5707963f - a : a;
 }
 
-// square root as the single FPU instruction (sqrtf may call libm for the errno case)
+// square root as the single FPU instruction (sqrtf may call libm for the errno case).
+// AWVA_SQRT_CHECK(x), if a test defines it, sees every argument (sdk/tests/test_sqrt_check.cpp)
 [[nodiscard]] static inline float fsqrt(float x) {
+#ifdef AWVA_SQRT_CHECK
+	AWVA_SQRT_CHECK(x);
+#endif
 #if defined(__arm__) && defined(__ARM_FP)
 	float r;
 	__asm__("vsqrt.f32 %0, %1"
