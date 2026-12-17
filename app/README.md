@@ -91,8 +91,8 @@ The app reads them from:
 **The manifest:**
 
 ```json
-{"format": "awva-package/2", "label": "clarinet v3 (fit)", "id": "clarinet", "awva": "<commit>",
- "abi": 4, "images": ["x86_64-windows", "armv7em-fpv5-d16-softfp"], ...nsc_manifest's fields}
+{"format": "awva-package/2", "label": "brass v3", "id": "brass", "awva": "<commit>",
+ "abi": 8, "images": ["x86_64-windows", "armv7em-fpv5-d16-softfp"], ...nsc_manifest's fields}
 ```
 
 - `label`: the name the app lists it by. The engine's title and version come from its image.

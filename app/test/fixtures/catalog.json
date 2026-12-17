@@ -42,34 +42,6 @@
     "refused": []
   },
   {
-    "key": "builtin:clarinet",
-    "label": "built in",
-    "source": "clarinet.dll",
-    "builtin": true,
-    "id": "clarinet",
-    "title": "Clarinet",
-    "version": "ff09ba9",
-    "summary": "physical clarinets: a single reed on a cylindrical bore with register hole and tone-hole lattice, fitted to recordings (2 presets)",
-    "colour": "#003010",
-    "ok": true,
-    "error": "",
-    "refused": []
-  },
-  {
-    "key": "builtin:doublereed",
-    "label": "built in",
-    "source": "doublereed.dll",
-    "builtin": true,
-    "id": "doublereed",
-    "title": "Double Reed",
-    "version": "ff09ba9",
-    "summary": "physical double reeds: reed, conical bore and tone holes, a living player (oboe, cor anglais, bassoon)",
-    "colour": "#004000",
-    "ok": true,
-    "error": "",
-    "refused": []
-  },
-  {
     "key": "builtin:ep",
     "label": "built in",
     "source": "ep.dll",
@@ -79,20 +51,6 @@
     "version": "ff09ba9",
     "summary": "electric pianos: modal tines and reeds, pickups, damper (14 presets)",
     "colour": "#280040",
-    "ok": true,
-    "error": "",
-    "refused": []
-  },
-  {
-    "key": "builtin:flute",
-    "label": "built in",
-    "source": "flute.dll",
-    "builtin": true,
-    "id": "flute",
-    "title": "Flute",
-    "version": "ff09ba9",
-    "summary": "physical flutes: an air jet on the edge of an open-open bore (flute, alto flute, piccolo)",
-    "colour": "#004000",
     "ok": true,
     "error": "",
     "refused": []
@@ -135,20 +93,6 @@
     "version": "ff09ba9",
     "summary": "the minimal example engine: one sine per voice, level from pressure",
     "colour": "#202030",
-    "ok": true,
-    "error": "",
-    "refused": []
-  },
-  {
-    "key": "builtin:trumpet",
-    "label": "built in",
-    "source": "trumpet.dll",
-    "builtin": true,
-    "id": "trumpet",
-    "title": "Trumpet",
-    "version": "ff09ba9",
-    "summary": "physical trumpet: lips, mouthpiece and bore, played like the brass trumpet (1 preset)",
-    "colour": "#003030",
     "ok": true,
     "error": "",
     "refused": []

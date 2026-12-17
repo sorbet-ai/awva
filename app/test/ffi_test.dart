@@ -50,9 +50,9 @@ void main() {
 
   test('the catalog lists the built-in engines, every one playable', () {
     final engines = core.catalog();
-    expect(engines.length, greaterThanOrEqualTo(10));
+    expect(engines.length, greaterThanOrEqualTo(9));
     expect(engines.every((e) => e.builtin && e.ok), isTrue);
-    expect(engines.map((e) => e.id), containsAll(['va', 'bowed', 'trumpet']));
+    expect(engines.map((e) => e.id), containsAll(['va', 'bowed', 'brass']));
     expect(core.audio().state, 'null');
   });
 

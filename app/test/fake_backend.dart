@@ -14,8 +14,8 @@ class FakeBackend implements AwvaBackend {
     _catalog = [for (final e in cat) EngineInfo(e as Map<String, dynamic>)];
     if (packages) {
       _catalog.add(EngineInfo({
-        'key': 'package:clarinet-v3-fit', 'label': 'clarinet v3 (fit)', 'source': 'clarinet-v3-fit', 'builtin': false, 'id': 'clarinet',
-        'title': 'Clarinet', 'version': 'da3ad97', 'summary': 'single reed', 'colour': '', 'ok': true, 'error': '', 'refused': <String>[],
+        'key': 'package:brass-v3', 'label': 'brass v3', 'source': 'brass-v3', 'builtin': false, 'id': 'brass',
+        'title': 'Brass', 'version': 'da3ad97', 'summary': 'brass', 'colour': '', 'ok': true, 'error': '', 'refused': <String>[],
       }));
       _catalog.add(EngineInfo({
         'key': 'package:sax-old', 'label': 'sax v2', 'source': 'sax-old', 'builtin': false, 'id': '', 'title': 'sax-old', 'version': '',

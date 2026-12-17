@@ -52,15 +52,11 @@ folder, so new builds of an engine can be played without rebuilding anything. Se
 |---|---|---|---|---|---|---|
 | accordion | Accordion | free-reed accordion: registers, musette tuning, reed chambers, cassotto, a shared bellows | 43 | 9 | 10 | Acco |
 | bowed | Bowed Strings | bowed strings: friction-driven waveguide strings, modal body, section | 38 | 9 | 10 | Bowe |
-| brass | Brass | brass: a lip source and a physical bore, bell, mutes | 44 | 9 | 10 | Bras |
-| clarinet | Clarinet | physical clarinets: a single reed on a cylindrical bore with register hole and tone-hole lattice, fitted to recordings | 46 | 2 | 10 | Clar |
-| doublereed | doublereed | physical double reeds: reed, conical bore and tone holes, a living player (oboe, cor anglais, bassoon) | 53 | 3 | 10 | Doub |
-| ep | Electric Piano | electric pianos: modal tines and reeds, pickups, damper | 26 | 14 | 10 | Ep__ |
-| flute | flute | physical flutes: an air jet on the edge of an open-open bore (flute, alto flute, piccolo) | 63 | 3 | 10 | Flut |
+| brass | Brass | brass: a lip source and a physical bore, bell, mutes | 51 | 9 | 10 | Bras |
+| ep | Electric Piano | electric pianos: modal tines and reeds, pickups, damper | 31 | 14 | 10 | Ep__ |
 | modal | Modal | tuned percussion: banks of damped resonators, struck or rubbed | 22 | 6 | 10 | Moda |
-| reed | Reed | single reed: clarinet to saxophone, one model, tilt morphs the bore | 1 | 0 | 10 | Reed |
-| sine | Sine | the minimal example engine: one sine per voice, level from pressure | 1 | 0 | 10 | Sine |
-| trumpet | Trumpet | physical trumpet: lips, mouthpiece and bore, played like the brass trumpet | 46 | 1 | 10 | Trum |
+| reed | Reed | single reed: clarinet to saxophone, one model, timbre morphs the bore | 2 | 0 | 10 | Reed |
+| sine | Sine | the minimal example engine: one sine per voice, level from pressure; timbre and pressure add harmonics, pressure a vibrato | 4 | 0 | 10 | Sine |
 | va | Virtual Analog | virtual analog: saw/pulse/sub oscillators, sync, ladder-style filter, envelopes | 56 | 8 | 10 | Va__ |
 | wind | Wind | woodwinds: reed and jet driven bores, cylindrical and conical | 38 | 9 | 10 | Wind |
 
@@ -177,7 +173,6 @@ CPU load as a % of one core, at 48 kHz in host blocks of 128. The workload is 1 
 | modal | 0.07 / 0.20 / 0.46 | 0.08 / 0.23 / 0.51 | 0.09 / 0.23 / 0.52 |
 | reed | 0.19 / 0.67 / 1.62 | 0.20 / 0.69 / 1.68 | 0.21 / 0.70 / 1.68 |
 | sine | 0.04 / 0.11 / 0.26 | 0.06 / 0.14 / 0.30 | 0.06 / 0.14 / 0.30 |
-| trumpet | 0.42 / 1.60 / 3.90 | 0.45 / 1.63 / 3.95 | 0.45 / 1.61 / 3.95 |
 | va | 0.20 / 0.70 / 1.72 | 0.22 / 0.73 / 1.76 | 0.22 / 0.74 / 1.78 |
 | wind | 0.20 / 0.61 / 1.40 | 0.22 / 0.64 / 1.45 | 0.23 / 0.63 / 1.46 |
 
@@ -192,13 +187,12 @@ CPU load as a % of one core, at 48 kHz in host blocks of 128. The workload is 1 
 | modal | 0.06 / 0.17 / 0.40 | 0.08 / 0.19 / 0.43 | 0.08 / 0.20 / 0.44 | 0.08 / 0.19 / 0.43 |
 | reed | 0.12 / 0.44 / 1.04 | 0.14 / 0.45 / 1.08 | 0.15 / 0.45 / 1.03 | 0.14 / 0.43 / 1.02 |
 | sine | 0.04 / 0.09 / 0.19 | 0.05 / 0.11 / 0.22 | 0.05 / 0.11 / 0.23 | 0.05 / 0.11 / 0.22 |
-| trumpet | 0.32 / 1.24 / 3.02 | 0.34 / 1.29 / 3.06 | 0.36 / 1.26 / 3.10 | 0.35 / 1.21 / 3.00 |
 | va | 0.21 / 0.76 / 1.81 | 0.22 / 0.78 / 1.90 | 0.22 / 0.78 / 1.93 | 0.22 / 0.80 / 1.82 |
 | wind | 0.15 / 0.45 / 1.07 | 0.16 / 0.47 / 1.13 | 0.17 / 0.45 / 1.11 | 0.19 / 0.58 / 1.18 |
 
 Every engine runs 10 voices in under 4 % of one core, in every format. Each format adds about 0.02 to 0.15 % over the bare component, within the runners' noise.
 
-**Latency:** every format reports 0 samples, since the plugin never delays its output. A Note On sounds at the engine's next 2 ms step, so 0 to 91 frames at 48 kHz, plus the engine's own onset (32 for modal, 64 for ep, about 150 for brass and trumpet). This is the same in every format.
+**Latency:** every format reports 0 samples, since the plugin never delays its output. A Note On sounds at the engine's next 2 ms step, so 0 to 91 frames at 48 kHz, plus the engine's own onset (32 for modal, 64 for ep, about 150 for brass). This is the same in every format.
 
 `./build.sh bench` makes the tables (`build/bench/table.md`). CI runs it on Windows, macOS and Linux as a regression check: every format must stay under 25 % of a core at 10 voices, and at most twice the bare component's load plus 0.5 %.
 
@@ -208,7 +202,7 @@ The last run gave the same result on Windows, macOS and Linux (pluginval and the
 
 | engine | clap-validator (fork of 0.4.1), every test | pluginval 1.0.4, strictness 10 (VST3) | auval -strict (AU) |
 |---|---|---|---|
-| all 13 engines | pass | pass | pass |
+| all 9 engines | pass | pass | pass |
 
 clap-validator runs all its tests, the preset-discovery ones included. It is built from Sorbet AI's fork, and clap-wrapper is a fork too: [docs/forked_dependencies.md](docs/forked_dependencies.md) lists their changes. The plugins refuse sample rates outside the engines' own range (`min_rate` .. `max_rate`, 11.025 to 192 kHz), as CLAP allows; the validator skips those rates, and the info proof checks the range.
 

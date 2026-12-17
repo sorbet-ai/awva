@@ -91,7 +91,7 @@ void main() {
     final core = await _pump(t);
     await t.tap(find.text('Bowed Strings'));
     await t.pumpAndSettle();
-    expect(find.text('clarinet v3 (fit)'), findsOneWidget);
+    expect(find.text('brass v3'), findsOneWidget);
     expect(find.textContaining('built for a different awva'), findsOneWidget);
     await t.tap(find.text('Virtual Analog'));
     await t.pumpAndSettle();
