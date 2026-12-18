@@ -1,0 +1,18 @@
+# The plugins' and the app's dependencies, Sorbet AI's forks pinned by commit. update = none: a
+# checkout that takes awva as a submodule (a firmware, recursively) never fetches them; the builds
+# that need them check them out themselves (plugins/fetch_deps.sh: git submodule update --init
+# --checkout <path>).
+[submodule "plugins/third_party/clap-wrapper"]
+	path = plugins/third_party/clap-wrapper
+	url = https://github.com/sorbet-ai/clap-wrapper.git
+	branch = awva
+	update = none
+[submodule "plugins/third_party/clap-validator"]
+	path = plugins/third_party/clap-validator
+	url = https://github.com/sorbet-ai/clap-validator.git
+	branch = awva
+	update = none
+[submodule "app/core/third_party/ioquay"]
+	path = app/core/third_party/ioquay
+	url = https://github.com/sorbet-ai/ioquay.git
+	update = none
