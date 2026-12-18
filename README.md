@@ -9,7 +9,7 @@ Ways to host and play them:
 - **On the PC, the SDK** (`sdk/`): one library per engine, MIDI in, the renderer, the shell, MIDI files.
 - **The component** (`component/`): a C ABI that loads each engine from its own library.
 - **In a DAW, the plugins** (`plugins/`): every engine as a CLAP, a VST3 and an Audio Unit, built on the component ([plugins/README.md](plugins/README.md)).
-- **On its own, the app** (`app/`): the engines as an instrument for Windows, macOS and Linux, a Flutter UI over a C++ core built with the plugins ([app/README.md](app/README.md)).
+- **On its own, the app** (`app/`): the engines as an instrument for Windows, macOS and Linux, a UI in Rust on GPUI over a C++ core built with the plugins ([app/README.md](app/README.md)).
 - **Your own firmware:** take this repository as a git submodule, pinned by commit, and compile the engines from `dsp/include` into your audio thread. Each engine declares its three memory regions by how they are used (hot, stream, bulk), so you place them in your RAMs (`engine.h`, `engine_set.h`), and its cost in instructions a voice and frame on a reference core; you check it against your own limits with a host profile (`awva_sdk/host_profile.h`).
 
 | | |
@@ -24,7 +24,7 @@ Ways to host and play them:
 | `tools/goldens/` | the golden renders' MIDI phrases (`make_phrases.py`) and their update (`update.sh`) |
 | `third_party/doctest` | the test framework |
 | `plugins/` | the CLAP, VST3 and AU plugins: their source, proofs, validators and dependency scripts ([plugins/README.md](plugins/README.md)) |
-| `app/` | the standalone app: its C++ core (`app/core/`) and its Flutter UI ([app/README.md](app/README.md), [app/DESIGN.md](app/DESIGN.md)) |
+| `app/` | the standalone app: its C++ core (`app/core/`) and its UI in Rust (`app/awva-app/`) ([app/README.md](app/README.md), [app/DESIGN.md](app/DESIGN.md)) |
 | `ci/` | the CI jobs, one script each, as GitHub runs them and as `ci/local.sh` runs them on a PC (below) |
 
 **The component (ABI 8).** `component/include/nsc/nsc.h` is a C ABI that loads one engine from its own shared library. It takes UMP in, at integer frames, in calls of any frame count. Parameters have stable ids, declared defaults and, for people, a label, a hover text and an icon (`docs/icons.md`); an `output` level follows the engine's own. Notes carry host ids, handed back by `ended()`. The descriptor gives a title, a short name, a colour, the heroes, the presets and the sample rates (11025 .. 192000). `awva_add_component()` builds an engine as a component library inside another project. See `component/README.md`, and `docs/writing_a_host.md` for a host: a plugin or an embedded instrument.

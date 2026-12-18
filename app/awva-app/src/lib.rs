@@ -40,7 +40,7 @@ pub fn load_fonts(cx: &App) {
 /// The app's window: the screen fills it, under no title bar of the OS's (the header is the bar);
 /// the frame stays the OS's (its resize edges, snapping, shadow, system menu). macOS: the traffic
 /// lights centred in the bar's height, the first 20 px in.
-pub fn window_options(hidden: bool, cx: &App) -> WindowOptions {
+pub fn window_options(cx: &App) -> WindowOptions {
 	let bounds = Bounds::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
 	WindowOptions {
 		window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -50,8 +50,8 @@ pub fn window_options(hidden: bool, cx: &App) -> WindowOptions {
 			traffic_light_position: Some(point(px(20.0), px((theme::HEADER - 14.0) / 2.0))),
 		}),
 		window_min_size: Some(size(px(WINDOW_MIN.0), px(WINDOW_MIN.1))),
-		show: !hidden,
-		focus: !hidden,
+		show: true,
+		focus: true,
 		app_owns_titlebar_drag: cfg!(target_os = "macos"),
 		app_id: Some("awva".into()),
 		window_decorations: if cfg!(all(unix, not(target_os = "macos"))) { Some(gpui::WindowDecorations::Client) } else { None },

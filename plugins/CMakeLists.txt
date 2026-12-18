@@ -317,7 +317,7 @@ if(APPLE)
   add_dependencies(awva_bench au_host_test)
 endif()
 
-# --- the standalone app's core (../app/core: the Flutter app's engine, MIDI and audio) --------------------
+# --- the standalone app's core (../app/core: the app's engine, MIDI and audio) ------------------------------
 add_subdirectory("${AWVA_DIR}/app/core" app/core)
 
 # clap-wrapper's own libraries are C++17 code (char8_t paths and its fmt break under C++20): every

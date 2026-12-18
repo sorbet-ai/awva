@@ -4,7 +4,7 @@
 // awva, the standalone instrument. Options:
 //   --no-audio           no audio device: the core's null sink (smoke runs, tests)
 //   --no-midi            no MIDI ports opened
-//   --hidden             no window (smoke runs on someone's machine)
+//   --hidden             no window, the core alone (smoke runs on someone's machine)
 //   --engines-dir DIR    the packages folder (default: %APPDATA%\awva\engines,
 //                        ~/Library/Application Support/awva/engines)
 //   --probe-wav FILE     every output sample, after the safety chain, also into FILE (float WAV)
@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use awva_app::controller::Controller;
 use awva_app::core::FfiCore;
 use awva_app::screen::{self, Chrome, Screen};
-use gpui::{App, AppContext, Entity, QuitMode};
+use gpui::{App, AppContext, Entity, QuitMode, WindowingRequest};
 
 struct Args {
 	no_audio: bool,
@@ -95,11 +95,32 @@ fn main() {
 	let hidden = a.hidden;
 	let exit_after = a.exit_after;
 
-	gpui_platform::application().with_quit_mode(QuitMode::LastWindowClosed).run(move |cx: &mut App| {
+	let mut app = gpui_platform::application().with_quit_mode(QuitMode::LastWindowClosed);
+	if hidden {
+		// no window: the core and its controller alone (no display needed; macOS: no Dock icon)
+		app = app.with_windowing(WindowingRequest::Headless);
+	}
+	app.run(move |cx: &mut App| {
+		if hidden {
+			let mut k = Controller::new(Box::new(core));
+			cx.spawn(async move |cx| {
+				let started = Instant::now();
+				loop {
+					cx.background_executor().timer(Duration::from_millis(100)).await;
+					k.tick();
+					if exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
+						report_and_stop(&mut k);
+						std::process::exit(0);
+					}
+				}
+			})
+			.detach();
+			return;
+		}
 		awva_app::load_fonts(cx);
 		screen::bind_keys(cx);
 		let mut core = Some(core);
-		let opened = cx.open_window(awva_app::window_options(hidden, cx), move |window, cx| {
+		let opened = cx.open_window(awva_app::window_options(cx), move |window, cx| {
 			let k = Controller::new(Box::new(core.take().expect("one window")));
 			let view = cx.new(|cx| Screen::new(k, Chrome::native(), true, window, cx));
 			if timing {
@@ -132,26 +153,21 @@ fn main() {
 			});
 			let Some(s) = exit_after else { return };
 			cx.background_executor().timer(Duration::from_secs_f64(s)).await;
-			cx.update(|cx| {
-				view.update(cx, |s, _| {
-					let st = s.k.core.status();
-					let audio = s.k.core.audio();
-					let yours: Vec<String> = s.k.engines.iter().filter(|e| !e.builtin).map(|e| e.label.clone()).collect();
-					println!(
-						"awva: {}, {} MIDI messages, {} faults, your engines: [{}]",
-						audio.state,
-						st.midi_events,
-						st.faults,
-						yours.join(", ")
-					);
-					// (its threads joined and the probe file finished before the process ends)
-					s.k.core.stop();
-				})
-			});
+			cx.update(|cx| view.update(cx, |s, _| report_and_stop(&mut s.k)));
 			std::process::exit(0);
 		})
 		.detach();
 	});
+}
+
+/// --exit-after's line: what played, MIDI, faults, the packages listed; then the core stopped (its
+/// threads joined and the probe file finished before the process ends)
+fn report_and_stop(k: &mut Controller) {
+	let st = k.core.status();
+	let audio = k.core.audio();
+	let yours: Vec<String> = k.engines.iter().filter(|e| !e.builtin).map(|e| e.label.clone()).collect();
+	println!("awva: {}, {} MIDI messages, {} faults, your engines: [{}]", audio.state, st.midi_events, st.faults, yours.join(", "));
+	k.core.stop();
 }
 
 fn stop(v: &Entity<Screen>, cx: &mut App) {

@@ -3,7 +3,7 @@
 #
 # The awva app's core (awva_app.h), built by the plugins' build (the same toolchain and awva), so the
 # app plays what the plugins play:
-#   awva_app_core          the shared library the Flutter UI loads (dart:ffi)
+#   awva_app_core          the shared library the app's UI loads (app/awva-app: its C ABI)
 #   app/engines/<id>.*     the built-in engines: awva's package libraries (package_lib_<id>: the board's
 #                          MIDI table sizes, the PC image a package carries), beside the core
 #   awva_app_cli           the core without the UI: list, smoke (the null sink), render

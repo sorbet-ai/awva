@@ -123,6 +123,7 @@ impl Screen {
 		};
 		let mut el = div()
 			.id(ElementId::Name(sid.clone()))
+			.occlude()
 			.role(Role::Button)
 			.aria_label(SharedString::from(tip.to_string()))
 			.h(px(32.0))
@@ -169,6 +170,7 @@ impl Screen {
 		let hover = self.is_hover(&sid);
 		let mut el = div()
 			.id(ElementId::Name(sid.clone()))
+			.occlude()
 			.role(Role::Button)
 			.aria_label(SharedString::from(label.to_string()))
 			.h(px(30.0))
@@ -216,6 +218,7 @@ impl Screen {
 		let t = toggle.clone();
 		let el = div()
 			.id(ElementId::Name(format!("switch-{id}").into()))
+			.occlude()
 			.role(Role::Switch)
 			.aria_label(SharedString::from(name.to_string()))
 			.w(px(32.0))
@@ -259,6 +262,7 @@ impl Screen {
 		let inner = max_w - 20.0 - if enabled { 20.0 } else { 0.0 };
 		let mut el = div()
 			.id(ElementId::Name(sid.clone()))
+			.occlude()
 			.role(Role::Button)
 			.aria_label(SharedString::from(title.to_string()))
 			.h(px(34.0))
@@ -389,6 +393,7 @@ impl Screen {
 			.child(text(div(), theme::VALUE, if active { k.text1 } else { k.text2 }).child(widgets::format_value(value, min, max, kind)));
 		let el = div()
 			.id(ElementId::Name(sid.clone()))
+			.occlude()
 			.role(Role::Slider)
 			.aria_label(SharedString::from(widgets::param_label(&p.name)))
 			.aria_numeric_value(value)
@@ -527,7 +532,7 @@ impl Screen {
 			reset: act(|s, _, cx| s.set_master(widgets::LEVEL_DEFAULT_DB, cx)),
 			press: None,
 		};
-		let fader = div().id("level").role(Role::Slider).aria_label("level").aria_numeric_value(db).flex_none().child(paint);
+		let fader = div().id("level").occlude().role(Role::Slider).aria_label("level").aria_numeric_value(db).flex_none().child(paint);
 		let fader = self.focusable(fader, "level", theme::RADIUS_SMALL, keys, true, k, window, cx);
 		let mut row = div().flex().flex_none().items_center().child(fader);
 		if show_value {

@@ -232,6 +232,7 @@ impl Screen {
 				.child(icons::icon(icon, fg, 16.0));
 			let mut b = div()
 				.id(ElementId::Name(sid.clone()))
+				.occlude()
 				.role(Role::Button)
 				.aria_label(SharedString::from(label))
 				.w(px(32.0 + trailing))

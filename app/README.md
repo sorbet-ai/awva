@@ -8,8 +8,11 @@ same design is what the plugins show in a DAW, drawn natively (`DESIGN.md`).
   ABI). It is built by the plugins' build (`plugins/`), with their toolchain and this repository's
   engines, so the app plays what the plugins play: `ctest -L app` checks every engine's output against its CLAP's,
   bit for bit.
-- **`lib/`**: the UI, in Flutter. It calls the core through `dart:ffi` and holds no logic: what
-  it shows comes from the core, and what the user does goes to the core.
+- **`awva-app/`**: the UI, in Rust on [GPUI](https://github.com/zed-industries/gpui) (pinned by
+  commit in `Cargo.toml`). It calls the core through its C ABI (the library beside it) and holds no
+  logic: what it shows comes from the core, and what the user does goes to the core.
+- **`awva-gen/`**: the design tokens (`design/tokens.json`) and the parameters' icons
+  (`../assets/icons`) as the app's Rust and the plugins' editor's C++, from their one source.
 
 ## What it does
 
@@ -153,7 +156,7 @@ awva [--no-audio] [--no-midi] [--hidden] [--engines-dir DIR] [--probe-wav FILE] 
 
 - `--no-audio`: no audio device; the core's null sink asks for audio in real time instead.
 - `--no-midi`: no MIDI port is opened.
-- `--hidden`: no window (and no Dock icon on macOS).
+- `--hidden`: no window, the core alone (no display needed; no Dock icon on macOS).
 - `--probe-wav FILE`: every output sample, after the safety chain, also written to FILE (32-bit float).
 - `--exit-after S`: quit after S seconds.
 
@@ -169,16 +172,26 @@ plugins/build.sh build                         # plugins/build/app: the core, th
 ctest --test-dir plugins/build -L app          # the core's checks, a smoke run, the app against each plugin
 ```
 
-Then the app (Flutter 3.50), which takes the core from `plugins/build/app`:
+(`plugins/build.sh app` builds the core, the built-in engines and the CLI alone, without the plugins.)
+Then the app (Rust: the toolchain of `rust-toolchain.toml`, which rustup installs; macOS needs only
+the Command Line Tools, no Xcode), which takes the core from `plugins/build/app`:
 
 ```
 cd app
-flutter test                           # widgets, the screenshots (test/goldens), the core through FFI
-flutter build windows                  # build/windows/x64/runner/Release/
-flutter build macos                    # build/macos/Build/Products/Release/awva.app (universal)
+cargo test --workspace --release       # the generated files, the core through its C ABI, the screen
+cargo build --release                  # target/release/awva (run it with --core <the core library>)
+tools/package.sh windows-x64           # app/build/awva/ and dist/awva-app-<version>-windows-x64.zip
+tools/package.sh macos-universal       # app/build/awva.app (from target/universal/awva: ci/app.sh
+                                       # builds both architectures and joins them)
 ```
 
-`tool/make_fixtures.dart` writes the screenshots' data (`test/fixtures`) from the real core.
+`cargo test -p awva-app --test core -- --ignored write_fixtures` writes the screenshots' data
+(`awva-app/fixtures`) from the real core. `ci/app.sh` is the whole job: the core, the checks and
+tests, the bundle, a smoke run of it.
+
+The bundle: Windows and Linux one folder (the app, the core, `awva_app_cli`, `engines/`); macOS
+`awva.app` (`Contents/MacOS/awva` and `awva_app_cli`, `Contents/Frameworks/libawva_app_core.dylib`,
+`Contents/Resources/engines/`), universal, ad-hoc signed.
 
 ## Tests
 
@@ -192,5 +205,13 @@ flutter build macos                    # build/macos/Build/Products/Release/awva
     default sound and a factory preset, 48 and 44.1 kHz, host blocks of 512 and random sizes: the
     app's engine output equals the engine's CLAP plugin's, bit for bit, and so does the whole
     output through the safety chain at 0 dB wherever the plugin stays under the limiter's ceiling.
-- `flutter test` (Dart): the screen against a fixed core, golden screenshots in both themes, and
-  `test/ffi_test.dart` against the real core library (null sink, no MIDI).
+- `cargo test` (Rust, in `app/`):
+  - `awva-gen`: the generated tokens and icons are current (the app's and the editor's);
+  - `tests/core.rs`: the UI's side of the core against the real core library (null sink, a fake
+    output list, no MIDI);
+  - `tests/screens.rs`: the screen against a fixed core (`src/fake.rs`, the real core's catalog and
+    sounds), drawn by the OS's own renderer without a window (Direct3D 11, Metal, wgpu): the
+    screenshots in both themes against their goldens (`tests/goldens/<os>/`;
+    `AWVA_UPDATE_GOLDENS=1` writes them; every run writes them to `target/screens/<os>/`), every
+    window size and state with long names, the Tab order and the keys, the pointer (a knob's drag,
+    the wheel, the menus), a MIDI port that leaves and comes back.

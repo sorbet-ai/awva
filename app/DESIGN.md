@@ -1,8 +1,10 @@
 # awva: design
 
 The design of the awva standalone app, and of the editor the awva plugins show in a DAW (the same
-screen). Everything here is in `lib/src/theme.dart`; the screen is `lib/src/screen.dart` and its parts (`screen_*.dart`);
-the window around it is `lib/src/window_chrome.dart`.
+screen). The app is Rust on GPUI (`awva-app/`): everything here is in `awva-app/src/theme.rs`; the
+screen is `awva-app/src/screen/` (the header, which is the window's bar, the sound, the footer, the
+settings panel, the menus and the controls); the knob, the ribbons and the level are painted in
+`widgets.rs`, the icons in `icons.rs`.
 
 ## 1. Direction
 
@@ -61,6 +63,9 @@ DM Sans (bundled, OFL, variable), tabular figures everywhere.
 | title | 15 / 20 | 600 | the engine and preset pickers |
 | sound | 26 / 32 | 500, -0.3 | the sound's name |
 
+The letter spacing (micro's +0.6, sound's -0.3) is the editor's only: GPUI has none, so the app
+draws those two without it.
+
 ### Space, shape, motion
 
 - Spacing: 4, 8, 12, 16, 24, 32, 48. Window gutter 16; the sound's column 32 in.
@@ -82,8 +87,8 @@ DM Sans (bundled, OFL, variable), tabular figures everywhere.
 - **Parameter icon**: every parameter leads its name with its icon, the engine's (awva
   `assets/icons`, `docs/icons.md`: a concept, or a concept with a modifier mark over a knockout of the
   background): 14 px under a knob, 16 px in a row, in the name's colour (text2), 1.5 lines on the
-  24 grid with round ends and joins. `tool/gen_icons.dart` turns awva's SVGs (`assets/icons`) into the
-  app's `lib/src/param_icons.g.dart` and the editor's `plugins/include/awva_plugin/param_icons.h` (a test
+  24 grid with round ends and joins. `awva-gen` turns awva's SVGs (`assets/icons`) into the
+  app's `awva-app/src/param_icons.rs` and the editor's `plugins/include/awva_plugin/param_icons.h` (a test
   fails if either is stale), so both draw the same shapes. An engine without its text shows no icon.
 - **Parameter tooltip**: resting 350 ms on a knob, a switch or a row's name shows the parameter's
   label (`small`, 600) and its hover text (`small`) under it: bg1, hairline, shadow, radiusSmall,
@@ -178,14 +183,14 @@ Its preset picker, heroes, "Every parameter", theme and footer (CPU, voices) are
 
 ## 6. The plugin editor
 
-The plugins' editor (`plugins/src/editor/`) is drawn natively to this document, not with Flutter (the
-evidence is in the pull request that adds the app): Direct2D and DirectWrite in a child window on
+The plugins' editor (`plugins/src/editor/`) is drawn natively to this document, not with the app's
+GPUI, which can't draw into a window a host gives it: Direct2D and DirectWrite in a child window on
 Windows, Core Graphics and Core Text in an NSView on macOS, the same layout and painting code on
 both (`editor.cpp`, through a small canvas). Each binary registers its own window class (Windows) or
 makes its own view class at run time (macOS), so any number of awva plugins share a host safely.
 
-The tokens of section 2 have one source, `design/tokens.json`: `dart run tool/gen_tokens.dart`
-writes the app's `lib/src/tokens.g.dart` and the editor's `include/awva_plugin/design_tokens.h`
+The tokens of section 2 have one source, `design/tokens.json`: `cargo run -p awva-gen` (in app/)
+writes the app's `awva-app/src/tokens.rs` and the editor's `include/awva_plugin/design_tokens.h`
 from it, and a test fails if either is stale. The editor embeds DM Sans and the logo, so it looks
 the same in every host and installs nothing.
 

@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Sorbet AI
  * SPDX-License-Identifier: Apache-2.0
  *
- * The awva app's core as a C ABI: what the Flutter UI calls through dart:ffi. The UI holds no
+ * The awva app's core as a C ABI: what the UI (app/awva-app, Rust) calls. The UI holds no
  * logic and no DSP; everything it shows comes from here, and everything it does goes through here.
  *
  *   engines   the built-in engines (nsc components beside the core) and the user's packages
