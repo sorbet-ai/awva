@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Sorbet AI
+# SPDX-License-Identifier: Apache-2.0
+#
+# Job "rust": the engines in Rust on their own (docs/rust.md), with the pinned toolchain
+# (rust/rust-toolchain.toml): rustfmt, clippy (the PC's crates, and each engine as a board module),
+# their tests, and each engine built as the board's static library (thumbv7em-none-eabi), as an
+# embedded host builds it. (The C++ side builds and tests them through CMake: ci test.)
+# Usage: ci/rust.sh        JOBS: cargo's parallel jobs (default: the CPU count)
+set -euo pipefail
+cd "$(dirname "$0")/../rust"
+jobs="${JOBS:-$( (nproc || sysctl -n hw.ncpu) 2> /dev/null || echo 4)}"
+command -v rustup > /dev/null || { echo "ci/rust.sh: no rustup on the PATH (rustup.rs)" >&2; exit 127; }
+rustup toolchain install # (the pinned one, its components and the board's target)
+cargo --version
+cargo fmt --check
+cargo clippy --workspace --locked --offline -j "$jobs" -- -D warnings
+cargo test --workspace --exclude awva-rs --features awva-component/pc --locked --offline -j "$jobs"
+for d in engines/*/; do
+  e="awva-$(basename "$d")"
+  cargo clippy -p "$e" --features module --target thumbv7em-none-eabi --locked --offline -j "$jobs" -- -D warnings
+  cargo rustc -p "$e" --release --features module --target thumbv7em-none-eabi --crate-type staticlib --locked --offline -j "$jobs"
+done
+echo "ci/rust.sh: the engines in Rust are clean, their tests pass, their board modules build"

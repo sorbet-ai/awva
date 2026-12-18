@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 Sorbet AI
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "awva-component"
+description = "an engine as an nsc_component (component/include/nsc/nsc.h, ABI 8), no_std"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# the PC's component: the MIDI side (UMP in, the voice allocator, mono) and the preset files;
+# without it, the embedded profile (a board module's: process_voices and load_values)
+pc = []
+# the parameters' words left out of the tables (NULL), as AWVA_PARAM_TEXT 0
+no-param-text = []
+
+[dependencies]
+awva-dsp = { path = "../awva-dsp" }

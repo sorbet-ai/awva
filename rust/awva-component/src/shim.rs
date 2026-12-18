@@ -1,0 +1,754 @@
+// SPDX-FileCopyrightText: 2026 Sorbet AI
+// SPDX-License-Identifier: Apache-2.0
+//! Any Engine as an nsc_component (component/include/nsc/shim.h, the same rules). The state (the
+//! hot region) holds the engine, the component's MIDI side (none in the embedded profile), the
+//! block being played out and the output level. process_voices() is the engine's own process()
+//! on the host's controls; process() runs the MIDI side on the integer-frame step grid of
+//! awva_sdk/timed_midi.h. The tables (descriptor, parameters, presets, the component) are made at
+//! compile time by `nsc_tables!` and `nsc_component!`: constant data, nothing runs at startup.
+use crate::abi::*;
+use crate::engine::Engine;
+use awva_dsp::{BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NoteControls, OUTPUT_SCALE, ParamDesc, write_param};
+use core::ffi::{CStr, c_char, c_void};
+
+/// the sample rates a component takes: from its engine's min_rate to MAX_RATE (shim.h)
+pub const MIN_RATE: i32 = 11025;
+pub const MAX_RATE: i32 = 192_000;
+/// the most parameters an engine has (awva/preset.h MAX_PARAMS)
+pub const MAX_PARAMS: usize = 96;
+/// a hero's name, as a preset file holds it (awva/preset.h NAME)
+pub const HERO_NAME: usize = 24;
+
+/// the version the components report (nsc_desc.version): AWVA_VERSION when the build gives it
+/// (git describe of awva, as the C++ components' NSC_VERSION), else "unknown"
+pub const VERSION: &CStr = {
+	const S: &str = match option_env!("AWVA_VERSION") {
+		Some(v) => v,
+		None => "unknown",
+	};
+	const B: [u8; S.len() + 1] = {
+		let mut b = [0u8; S.len() + 1];
+		let s = S.as_bytes();
+		let mut i = 0;
+		while i < s.len() {
+			b[i] = s[i];
+			i += 1;
+		}
+		b
+	};
+	match CStr::from_bytes_with_nul(&B) {
+		Ok(c) => c,
+		Err(_) => panic!("AWVA_VERSION has a NUL"),
+	}
+};
+
+/// "output"'s text (param_text/component.json, tools/param_text.cmake)
+use crate::param_text;
+
+/// The component's MIDI side: TimedMidi on a PC, none in an embedded host's component.
+pub trait Midi {
+	/// no MIDI side and no preset files (shim.h AWVA_COMPONENT_EMBEDDED)
+	const EMBEDDED: bool;
+	const MAX_EVENTS: i32;
+	const MAX_NOTE_IDS: i32;
+	const MAX_NOTES: i32;
+	/// in place: every field written
+	fn init(&mut self, sample_rate: i32, control_hz: i32, voices: i32, mono: MonoFamily);
+	fn reset(&mut self);
+	fn ump(&mut self, frame: u64, words: &[u32; 4], note_id: i32);
+	fn advance(&mut self, frame: u64);
+	fn voices(&self) -> &[NoteControls];
+	fn globals(&self) -> InstrumentControls;
+	fn ended(&mut self, ids: &mut [i32], tail_frames: u64, idle: bool) -> i32;
+	fn set_mono(&mut self, on: bool);
+}
+
+/// the embedded profile: no MIDI side (a board module's)
+pub struct NoMidi;
+impl Midi for NoMidi {
+	const EMBEDDED: bool = true;
+	const MAX_EVENTS: i32 = 0;
+	const MAX_NOTE_IDS: i32 = 0;
+	const MAX_NOTES: i32 = 0;
+	fn init(&mut self, _: i32, _: i32, _: i32, _: MonoFamily) {}
+	fn reset(&mut self) {}
+	fn ump(&mut self, _: u64, _: &[u32; 4], _: i32) {}
+	fn advance(&mut self, _: u64) {}
+	fn voices(&self) -> &[NoteControls] {
+		&[]
+	}
+	fn globals(&self) -> InstrumentControls {
+		INSTRUMENT_AT_REST
+	}
+	fn ended(&mut self, _: &mut [i32], _: u64, _: bool) -> i32 {
+		0
+	}
+	fn set_mono(&mut self, _: bool) {}
+}
+
+#[cfg(feature = "pc")]
+mod pc_midi {
+	use super::*;
+	use crate::midi::mono::MonoStyle;
+	use crate::midi::timed::TimedMidi;
+
+	impl<const Q: usize, const N: usize, const E: usize, const S: usize> Midi for TimedMidi<Q, N, E, S> {
+		const EMBEDDED: bool = false;
+		const MAX_EVENTS: i32 = Self::MAX_EVENTS;
+		const MAX_NOTE_IDS: i32 = Self::NOTE_IDS_TRACKED;
+		const MAX_NOTES: i32 = Self::MAX_NOTES;
+		fn init(&mut self, sample_rate: i32, control_hz: i32, voices: i32, mono: MonoFamily) {
+			TimedMidi::init(self, sample_rate, control_hz, voices);
+			self.midi_mut().set_mono_style(MonoStyle::of(mono)); // (mono: the engine's family)
+		}
+		fn reset(&mut self) {
+			TimedMidi::reset(self);
+		}
+		fn ump(&mut self, frame: u64, words: &[u32; 4], note_id: i32) {
+			let _ = TimedMidi::ump(self, frame, words, note_id);
+		}
+		fn advance(&mut self, frame: u64) {
+			TimedMidi::advance(self, frame);
+		}
+		fn voices(&self) -> &[NoteControls] {
+			self.midi().voices()
+		}
+		fn globals(&self) -> InstrumentControls {
+			self.midi().globals()
+		}
+		fn ended(&mut self, ids: &mut [i32], tail_frames: u64, idle: bool) -> i32 {
+			TimedMidi::ended(self, ids, tail_frames, idle)
+		}
+		fn set_mono(&mut self, on: bool) {
+			self.midi_mut().set_mono(on);
+		}
+	}
+}
+
+/// a PC component's MIDI tables, the build's defaults (timed_midi.h: AWVA_MIDI_QUEUE 1024,
+/// AWVA_NOTE_IDS 64, note_mapper.h AWVA_MIDI_STEP_QUEUE 512)
+#[cfg(feature = "pc")]
+pub type FullMidi = crate::midi::timed::TimedMidi<1024, 64, { 2 * 1024 + 64 }, 512>;
+/// a package's (component/CMakeLists.txt AWVA_PACKAGE_MIDI: 256, 16, 256): the tables an embedded
+/// host's slots and a virtual device take, the descriptor says them to every host
+#[cfg(feature = "pc")]
+pub type PackageMidi = crate::midi::timed::TimedMidi<256, 16, { 2 * 256 + 16 }, 256>;
+
+/// The hot region: the component's state (shim.h State)
+#[repr(C)]
+pub struct State<E, M> {
+	/// the control steps in integer frames, the notes and their host ids (none: embedded)
+	midi: M,
+	/// the engine block being played out
+	buf: [[f32; BLOCK]; 2],
+	/// its frames played out (BLOCK: none left)
+	pos: i32,
+	/// frames process() has given out
+	played: u64,
+	g: InstrumentControls,
+	/// the output level (the component's own parameter, after the engine's)
+	output: f32,
+	/// frames rendered by process()
+	frame: u64,
+	sample_rate: i32,
+	voices: i32,
+	/// the parameters after init(): what a preset that lacks one gives it
+	defaults: [f32; MAX_PARAMS],
+	/// the heroes of the preset file load_preset() read last (save_preset writes them back)
+	heroes: [[u8; HERO_NAME]; NSC_MAX_HEROES],
+	/// -1: none from a file
+	num_heroes: i32,
+	keep_denormals: i32,
+	engine: E,
+}
+
+impl<E: Engine, M: Midi> State<E, M> {
+	const NP: usize = E::PARAMS.len();
+	const CHECKS: () = {
+		assert!(E::PARAMS.len() <= MAX_PARAMS, "at most MAX_PARAMS parameters");
+		assert!(core::mem::align_of::<Self>() <= 64, "the regions are 64-byte aligned");
+		assert!(E::INFO.max_voices >= 1 && E::INFO.max_voices <= 16, "16 voices at most");
+		assert!(E::INFO.min_rate >= MIN_RATE && E::INFO.min_rate < MAX_RATE, "min_rate: 11025 Hz or more, under MAX_RATE");
+		assert!(E::INFO.led != 0 && E::INFO.led <= 0xff_ffff, "an engine declares its colour, not 0");
+		let n = E::INFO.short_name.to_bytes().len();
+		assert!(n >= 1 && n <= 6, "a short name of 1 to 6 characters");
+	};
+}
+
+/// # Safety
+/// p is the hot region init() set up (or zero-filled memory, before init()).
+#[inline(always)]
+unsafe fn st<'a, E, M>(p: *mut c_void) -> &'a mut State<E, M> {
+	unsafe { &mut *(p as *mut State<E, M>) }
+}
+#[inline(always)]
+unsafe fn st_ref<'a, E, M>(p: *const c_void) -> &'a State<E, M> {
+	unsafe { &*(p as *const State<E, M>) }
+}
+
+// --- the tables ----------------------------------------------------------------------------
+
+const fn ptr(s: &'static CStr) -> *const c_char {
+	s.as_ptr()
+}
+const fn opt(s: Option<&'static CStr>) -> *const c_char {
+	match s {
+		Some(s) => s.as_ptr(),
+		None => core::ptr::null(),
+	}
+}
+const fn text(s: &'static CStr) -> *const c_char {
+	if cfg!(feature = "no-param-text") { core::ptr::null() } else { s.as_ptr() }
+}
+
+/// "output", the component's own parameter after the engine's (0 .. 2, default 1)
+const OUTPUT: ParamDesc = ParamDesc {
+	name: c"output",
+	group: c"output",
+	min: 0.0,
+	max: 2.0,
+	kind: awva_dsp::ParamKind::Continuous,
+	def: 1.0,
+	text: param_text::OUTPUT,
+};
+
+const fn param(d: &ParamDesc) -> NscParam {
+	NscParam {
+		id: fnv1a(d.name.to_bytes()),
+		name: ptr(d.name),
+		group: ptr(d.group),
+		min: d.min,
+		max: d.max,
+		kind: d.kind as i32,
+		def: d.def,
+		label: text(d.text.label),
+		hover: text(d.text.hover),
+		icon: text(d.text.icon),
+	}
+}
+
+/// the parameters' table: the engine's, then "output" (N = its count + 1)
+pub const fn params<E: Engine, const N: usize>() -> [NscParam; N] {
+	assert!(N == E::PARAMS.len() + 1);
+	let mut r = [param(&OUTPUT); N];
+	let mut i = 0;
+	while i < E::PARAMS.len() {
+		r[i] = param(&E::PARAMS[i]);
+		i += 1;
+	}
+	r
+}
+
+const fn heroes_ptrs(h: &[Option<&'static CStr>; 8]) -> [*const c_char; NSC_MAX_HEROES] {
+	let mut r = [core::ptr::null(); NSC_MAX_HEROES];
+	let mut k = 0;
+	while k < NSC_MAX_HEROES {
+		r[k] = opt(h[k]);
+		k += 1;
+	}
+	r
+}
+
+/// the presets' table (N: their count, 1 when there are none)
+pub const fn presets<E: Engine, const N: usize>() -> [NscPreset; N] {
+	let mut r = [NscPreset { name: core::ptr::null(), heroes: [core::ptr::null(); NSC_MAX_HEROES] }; N];
+	let mut i = 0;
+	while i < E::PRESETS.len() {
+		let p = &E::PRESETS[i];
+		r[i].name = ptr(p.name);
+		r[i].heroes = heroes_ptrs(match &p.heroes {
+			Some(h) => h,
+			None => &E::INFO.heroes,
+		});
+		i += 1;
+	}
+	r
+}
+
+/// the presets' params_hash (awva/preset.h schema_hash): the engine's parameters, without output
+pub const fn preset_hash<E: Engine>() -> u32 {
+	schema_hash(E::PARAMS)
+}
+
+/// the descriptor's schema_hash: every parameter, output included
+pub const fn schema<E: Engine>() -> u32 {
+	let mut h = preset_hash::<E>();
+	h = fnv1a_word(h, fnv1a(OUTPUT.name.to_bytes()));
+	h = fnv1a_word(h, OUTPUT.min.to_bits());
+	h = fnv1a_word(h, OUTPUT.max.to_bits());
+	fnv1a_word(h, OUTPUT.kind as u32)
+}
+
+const fn region<T>() -> u32 {
+	core::mem::size_of::<T>() as u32 // (0: none; an empty region is still passed)
+}
+
+/// the descriptor (shim.h make_desc)
+pub const fn desc<E: Engine, M: Midi>(params: &'static [NscParam], presets: &'static [NscPreset], uid: &'static CStr) -> NscDesc {
+	let () = State::<E, M>::CHECKS;
+	let i = &E::INFO;
+	NscDesc {
+		magic: NSC_MAGIC,
+		abi: NSC_ABI,
+		id: ptr(i.name),
+		uid: ptr(uid),
+		name: match i.title {
+			Some(t) => ptr(t),
+			None => ptr(i.name),
+		},
+		short_name: ptr(i.short_name),
+		summary: ptr(i.summary),
+		version: ptr(VERSION),
+		schema_hash: schema::<E>(),
+		inputs: i.inputs,
+		channels: 1,
+		colour: i.led,
+		max_voices: i.max_voices,
+		cost: i.cost,
+		tail_seconds: i.tail_seconds,
+		min_rate: i.min_rate,
+		max_rate: MAX_RATE,
+		hot_bytes: region::<State<E, M>>(),
+		stream_bytes: region::<E::Stream>(),
+		bulk_bytes: region::<E::Bulk>(),
+		num_params: params.len() as i32,
+		num_presets: E::PRESETS.len() as i32,
+		params: params.as_ptr(),
+		presets: presets.as_ptr(),
+		heroes: heroes_ptrs(&i.heroes),
+		max_events: M::MAX_EVENTS,
+		max_note_ids: M::MAX_NOTE_IDS,
+		max_notes: M::MAX_NOTES,
+		mono: i.mono as i32,
+	}
+}
+
+/// the component (shim.h component_)
+pub const fn component<E: Engine, M: Midi>(desc: &'static NscDesc) -> NscComponent {
+	NscComponent {
+		desc,
+		init: init::<E, M>,
+		reset: reset::<E, M>,
+		mode: mode::<E, M>,
+		process: process::<E, M>,
+		process_voices: process_voices::<E, M>,
+		active_voices: active_voices::<E, M>,
+		ended: ended::<E, M>,
+		voices: voices::<E, M>,
+		preset: preset::<E, M>,
+		set_preset: set_preset::<E, M>,
+		param: param_value::<E, M>,
+		set_param: set_param::<E, M>,
+		param_index: param_index::<E>,
+		load_preset: load_preset::<E, M>,
+		save_preset: save_preset::<E, M>,
+		load_values: load_values::<E, M>,
+	}
+}
+
+/// The tables every profile of an engine shares: `nsc_tables!(Engine, "id")` in the engine's
+/// crate makes the module `nsc_tables` (its parameters, presets and uid "com.sorbet-ai.awva.<id>").
+#[macro_export]
+macro_rules! nsc_tables {
+	($E:ty, $id:literal) => {
+		pub mod nsc_tables {
+			use super::*;
+			const NP: usize = <$E as $crate::engine::Engine>::PARAMS.len() + 1;
+			const NPR: usize = {
+				let n = <$E as $crate::engine::Engine>::PRESETS.len();
+				if n > 0 { n } else { 1 }
+			};
+			pub static PARAMS: [$crate::abi::NscParam; NP] = $crate::shim::params::<$E, NP>();
+			pub static PRESETS: [$crate::abi::NscPreset; NPR] = $crate::shim::presets::<$E, NPR>();
+			pub const UID: &core::ffi::CStr =
+				match core::ffi::CStr::from_bytes_with_nul(concat!("com.sorbet-ai.awva.", $id, "\0").as_bytes()) {
+					Ok(c) => c,
+					Err(_) => panic!("an id without NUL"),
+				};
+		}
+	};
+}
+
+/// One profile of an engine's component as an exported, constant table:
+/// `nsc_component!(Engine, awva_<id>_<profile>, <Midi>)` (after `nsc_tables!`). The symbol is what
+/// the hosts' entry (component/CMakeLists.txt, a board module's nsc_entry) returns.
+#[macro_export]
+macro_rules! nsc_component {
+	($E:ty, $sym:ident, $M:ty) => {
+		#[allow(non_upper_case_globals)]
+		#[unsafe(no_mangle)]
+		pub static $sym: $crate::abi::NscComponent = {
+			static DESC: $crate::abi::NscDesc = $crate::shim::desc::<$E, $M>(&nsc_tables::PARAMS, &nsc_tables::PRESETS, nsc_tables::UID);
+			$crate::shim::component::<$E, $M>(&DESC)
+		};
+	};
+}
+
+// --- the functions (nsc.h nsc_component) ---------------------------------------------------
+
+/// 0; -1: a configuration it can't run (nothing done)
+unsafe extern "C" fn init<E: Engine, M: Midi>(state: *mut c_void, stream: *mut c_void, bulk: *mut c_void, c: *const NscConfig) -> i32 {
+	if c.is_null() {
+		return -1;
+	}
+	let c = unsafe { *c };
+	let (sr, hz, nv) = (c.sample_rate, c.control_hz, c.voices);
+	if sr < E::INFO.min_rate || sr > MAX_RATE || hz < 0 || hz > sr {
+		return -1;
+	}
+	// in place: the region is zero-filled (or this component's state); every field written
+	let s = unsafe { st::<E, M>(state) };
+	s.midi.init(sr, hz, nv, E::INFO.mono);
+	s.buf = [[0.0; BLOCK]; 2];
+	s.pos = BLOCK as i32;
+	s.played = 0;
+	s.g = INSTRUMENT_AT_REST;
+	s.output = 1.0;
+	s.frame = 0;
+	s.sample_rate = sr;
+	s.voices = nv;
+	s.defaults = [0.0; MAX_PARAMS];
+	s.heroes = [[0; HERO_NAME]; NSC_MAX_HEROES];
+	s.num_heroes = -1;
+	s.keep_denormals = 0;
+	// the engine from zeros, as the C++ shim value-initializes it
+	unsafe { core::ptr::write_bytes(&mut s.engine as *mut E, 0, 1) };
+	s.engine.init(stream as *mut E::Stream, bulk as *mut E::Bulk, sr, nv);
+	for i in 0..State::<E, M>::NP {
+		s.defaults[i] = s.engine.param(i);
+	}
+	0
+}
+
+/// silence, the parameters and the preset kept; the notes' ids end
+unsafe extern "C" fn reset<E: Engine, M: Midi>(state: *mut c_void) {
+	let s = unsafe { st::<E, M>(state) };
+	s.midi.reset(); // (afresh, mono kept; the notes' ids end: ended() hands them out)
+	s.g = INSTRUMENT_AT_REST;
+	s.frame = 0;
+	s.pos = BLOCK as i32;
+	s.played = 0;
+	s.engine.reset();
+}
+
+unsafe extern "C" fn mode<E: Engine, M: Midi>(state: *mut c_void, which: i32, value: i32) -> i32 {
+	let s = unsafe { st::<E, M>(state) };
+	if which == NSC_MODE_MONO {
+		if M::EMBEDDED {
+			return 0;
+		}
+		s.midi.set_mono(value != 0);
+		return 1;
+	}
+	if which == NSC_MODE_KEEP_DENORMALS {
+		s.keep_denormals = (value != 0) as i32;
+		return 1;
+	}
+	0
+}
+
+/// the host's floating-point mode for a call: subnormals flushed on a PC unless kept
+/// (no_denormals.h; the board keeps its mode either way)
+#[cfg(feature = "pc")]
+fn fp_mode(keep: i32) -> crate::denormals::ScopedNoDenormals {
+	crate::denormals::ScopedNoDenormals::new(keep == 0)
+}
+#[cfg(not(feature = "pc"))]
+fn fp_mode(_keep: i32) -> KeptMode {
+	KeptMode
+}
+/// (the board's mode, as it is)
+#[cfg(not(feature = "pc"))]
+struct KeptMode;
+
+/// the output level: at 1 nothing is touched (the engine's samples, bit for bit)
+#[inline(always)]
+fn level(output: f32, out: &mut [f32; BLOCK]) {
+	if output == 1.0 {
+		return;
+	}
+	for x in out.iter_mut() {
+		*x *= output;
+	}
+}
+
+/// one engine block: the engine at its scale, then OUTPUT_SCALE (adapter.h process)
+#[inline(always)]
+fn render<E: Engine>(e: &mut E, vc: &[NoteControls], g: &InstrumentControls, out: &mut [f32; BLOCK]) {
+	e.process(vc, g, out);
+	for x in out.iter_mut() {
+		*x *= OUTPUT_SCALE;
+	}
+}
+
+/// frames of output: the events at their frames, the engine's blocks rendered as they are due
+unsafe extern "C" fn process<E: Engine, M: Midi>(state: *mut c_void, frames: i32, ev: *const NscEvent, n: i32, out: *const *mut f32) {
+	let frames = frames.max(0) as usize;
+	// (no frames: the output isn't touched, its pointers may be anything)
+	let out0: &mut [f32] = if frames > 0 { unsafe { core::slice::from_raw_parts_mut(*out, frames) } } else { &mut [] };
+	if M::EMBEDDED {
+		// (no MIDI side: silence)
+		out0.fill(0.0);
+		return;
+	}
+	let s = unsafe { st::<E, M>(state) };
+	let _fp = fp_mode(s.keep_denormals);
+	let events: &[NscEvent] = if n > 0 && !ev.is_null() { unsafe { core::slice::from_raw_parts(ev, n as usize) } } else { &[] };
+	for e in events {
+		// (a late event, before this call: at its own frame, whose step hasn't run yet)
+		let last = if frames > 0 { frames as i32 - 1 } else { 0 };
+		let f = if e.frame < -(BLOCK as i32) { -(BLOCK as i32) } else { e.frame.min(last) };
+		let at = s.played as i64 + f as i64;
+		s.midi.ump(if at < 0 { 0 } else { at as u64 }, &e.words, e.note_id);
+	}
+	let mut i = 0usize;
+	while i < frames {
+		if s.pos == BLOCK as i32 {
+			s.midi.advance(s.frame); // (timed_midi.h: the steps due by this block's start)
+			s.g = s.midi.globals();
+			let State { midi, buf, engine, g, output, .. } = &mut *s;
+			render(engine, midi.voices(), g, &mut buf[0]);
+			level(*output, &mut buf[0]);
+			s.frame += BLOCK as u64;
+			s.pos = 0;
+		}
+		let pos = s.pos as usize;
+		let k = (frames - i).min(BLOCK - pos);
+		out0[i..i + k].copy_from_slice(&s.buf[0][pos..pos + k]);
+		i += k;
+		s.pos += k as i32;
+		s.played += k as u64;
+	}
+}
+
+/// one block of the host's own voices (an embedded host's way in)
+unsafe extern "C" fn process_voices<E: Engine, M: Midi>(
+	state: *mut c_void,
+	vc: *const NscVoice,
+	g: *const NscGlobals,
+	out: *const *mut f32,
+) {
+	let s = unsafe { st::<E, M>(state) };
+	let _fp = fp_mode(s.keep_denormals);
+	let nv = s.engine.voices().max(0) as usize;
+	let vc = unsafe { core::slice::from_raw_parts(vc, nv) };
+	let out0 = unsafe { &mut *(*out as *mut [f32; BLOCK]) };
+	render(&mut s.engine, vc, unsafe { &*g }, out0);
+	level(s.output, out0);
+}
+
+unsafe extern "C" fn active_voices<E: Engine, M: Midi>(state: *const c_void) -> i32 {
+	unsafe { st_ref::<E, M>(state) }.engine.active_voices()
+}
+
+/// the host's note ids of the notes that ended
+unsafe extern "C" fn ended<E: Engine, M: Midi>(state: *mut c_void, ids: *mut i32, max: i32) -> i32 {
+	if M::EMBEDDED || max <= 0 || ids.is_null() {
+		return 0;
+	}
+	let s = unsafe { st::<E, M>(state) };
+	let tail = (E::INFO.tail_seconds as f64 * s.sample_rate as f64) as u64;
+	let idle = s.engine.active_voices() == 0;
+	let ids = unsafe { core::slice::from_raw_parts_mut(ids, max as usize) };
+	s.midi.ended(ids, tail, idle)
+}
+
+unsafe extern "C" fn voices<E: Engine, M: Midi>(state: *const c_void) -> i32 {
+	unsafe { st_ref::<E, M>(state) }.engine.voices()
+}
+
+unsafe extern "C" fn preset<E: Engine, M: Midi>(state: *const c_void) -> i32 {
+	unsafe { st_ref::<E, M>(state) }.engine.preset()
+}
+
+unsafe extern "C" fn set_preset<E: Engine, M: Midi>(state: *mut c_void, i: i32) {
+	let s = unsafe { st::<E, M>(state) };
+	s.num_heroes = -1; // (a factory preset's heroes are its own)
+	s.engine.set_preset(i);
+}
+
+unsafe extern "C" fn param_value<E: Engine, M: Midi>(state: *const c_void, i: i32) -> f32 {
+	let s = unsafe { st_ref::<E, M>(state) };
+	let np = State::<E, M>::NP as i32;
+	if i == np {
+		return s.output;
+	}
+	if i < 0 || i >= np {
+		return 0.0;
+	}
+	s.engine.param(i as usize)
+}
+
+/// the write rule (params.h write_param): NaN ignored, clamped, steps rounded
+unsafe extern "C" fn set_param<E: Engine, M: Midi>(state: *mut c_void, i: i32, v: f32) -> i32 {
+	let s = unsafe { st::<E, M>(state) };
+	let np = State::<E, M>::NP as i32;
+	if i == np && !v.is_nan() {
+		s.output = v.clamp(0.0, 2.0);
+		return 1;
+	}
+	if i < 0 || i >= np || v.is_nan() {
+		return 0;
+	}
+	s.engine.set_param(i as usize, v) as i32
+}
+
+unsafe extern "C" fn param_index<E: Engine>(id: u32) -> i32 {
+	for (i, d) in E::PARAMS.iter().enumerate() {
+		if fnv1a(d.name.to_bytes()) == id {
+			return i as i32;
+		}
+	}
+	if fnv1a(OUTPUT.name.to_bytes()) == id { E::PARAMS.len() as i32 } else { -1 }
+}
+
+/// every engine parameter's value at once, as a preset gives them (preset.h resolve's rule)
+unsafe extern "C" fn load_values<E: Engine, M: Midi>(state: *mut c_void, values: *const f32, count: i32) -> i32 {
+	let s = unsafe { st::<E, M>(state) };
+	let np = State::<E, M>::NP;
+	if values.is_null() || count != np as i32 {
+		return 0;
+	}
+	let values = unsafe { core::slice::from_raw_parts(values, np) };
+	let mut v = [0.0f32; MAX_PARAMS];
+	for i in 0..np {
+		v[i] = s.defaults[i];
+		if !values[i].is_nan() {
+			let _ = write_param(&E::PARAMS[i], &mut v[i], values[i]);
+		}
+	}
+	s.engine.load_params(&v[..np], -1);
+	s.num_heroes = -1; // (the host keeps a preset's heroes)
+	1
+}
+
+const EMBEDDED_NO_PRESETS: &CStr = c"no preset files in an embedded component (load_values)";
+
+/// a preset by name (awva/preset.h resolve); refused with nothing changed when it isn't one
+#[allow(clippy::extra_unused_type_parameters)] // (E: the PC's preset files)
+unsafe extern "C" fn load_preset<E: Engine, M: Midi>(
+	state: *mut c_void,
+	json: *const c_char,
+	length: u32,
+	report: *mut NscPresetReport,
+) -> i32 {
+	let mut r = NscPresetReport { loaded: 0, exact: 0, clamped: 0, skipped: 0, missing: 0, error: core::ptr::null() };
+	if M::EMBEDDED || cfg!(not(feature = "pc")) {
+		r.error = EMBEDDED_NO_PRESETS.as_ptr();
+	} else {
+		#[cfg(feature = "pc")]
+		{
+			let s = unsafe { st::<E, M>(state) };
+			let text: Option<&[u8]> =
+				if json.is_null() { None } else { Some(unsafe { core::slice::from_raw_parts(json as *const u8, length as usize) }) };
+			pc_presets::load::<E, M>(s, text, &mut r);
+		}
+	}
+	#[cfg(not(feature = "pc"))]
+	let _ = (state, json, length);
+	if !report.is_null() {
+		unsafe { *report = r };
+	}
+	r.loaded
+}
+
+/// the current values as a preset (awva-preset/1 JSON), its length; 0 if it didn't fit
+#[allow(clippy::extra_unused_type_parameters)] // (E: the PC's preset files)
+unsafe extern "C" fn save_preset<E: Engine, M: Midi>(state: *const c_void, title: *const c_char, out: *mut c_char, capacity: u32) -> u32 {
+	if M::EMBEDDED || out.is_null() || capacity == 0 {
+		return 0;
+	}
+	#[cfg(feature = "pc")]
+	{
+		let s = unsafe { st_ref::<E, M>(state) };
+		let title = if title.is_null() { c"" } else { unsafe { CStr::from_ptr(title) } };
+		let out = unsafe { core::slice::from_raw_parts_mut(out as *mut u8, capacity as usize) };
+		pc_presets::save::<E, M>(s, title, out)
+	}
+	#[cfg(not(feature = "pc"))]
+	{
+		let _ = (state, title);
+		0
+	}
+}
+
+#[cfg(feature = "pc")]
+mod pc_presets {
+	use super::*;
+	use crate::engine::heroes_of;
+	use crate::preset::{self, Error, Preset, Resolved};
+
+	pub(super) fn load<E: Engine, M: Midi>(s: &mut State<E, M>, json: Option<&[u8]>, r: &mut NscPresetReport) {
+		let np = State::<E, M>::NP;
+		let mut p = Preset::new();
+		let err = match json {
+			Some(j) => preset::read(j, &mut p),
+			None => Error::Syntax,
+		};
+		if err != Error::None {
+			r.error = preset::error_name(err).as_ptr();
+			return;
+		}
+		let mut values = [0.0f32; MAX_PARAMS];
+		let mut res = Resolved::new();
+		preset::resolve(&p, E::INFO.name.to_bytes(), preset_hash::<E>(), E::PARAMS, &s.defaults[..np], &mut values[..np], &mut res);
+		if res.refused {
+			r.error = c"another engine's preset".as_ptr();
+			return;
+		}
+		s.engine.load_params(&values[..np], -1);
+		// its heroes, the ones that are this engine's parameters (none written: the engine's)
+		s.num_heroes = if p.num_heroes > 0 { 0 } else { -1 };
+		for hero in &p.heroes[..p.num_heroes] {
+			if s.num_heroes as usize >= NSC_MAX_HEROES {
+				break;
+			}
+			let name = hero.as_bytes();
+			if !E::PARAMS.iter().any(|d| d.name.to_bytes() == name) {
+				continue;
+			}
+			let dst = &mut s.heroes[s.num_heroes as usize];
+			*dst = [0; HERO_NAME];
+			let n = name.len().min(HERO_NAME - 1);
+			dst[..n].copy_from_slice(&name[..n]);
+			s.num_heroes += 1;
+		}
+		r.loaded = 1;
+		r.exact = res.exact as i32;
+		r.clamped = res.num_clamped as i32;
+		r.skipped = res.num_skipped as i32;
+		r.missing = res.num_missing as i32;
+	}
+
+	fn add_hero(p: &mut Preset, name: &[u8]) {
+		if p.num_heroes < preset::MAX_HEROES {
+			p.heroes[p.num_heroes].set(name);
+			p.num_heroes += 1;
+		}
+	}
+
+	pub(super) fn save<E: Engine, M: Midi>(s: &State<E, M>, title: &CStr, out: &mut [u8]) -> u32 {
+		let mut p = Preset::new();
+		p.engine.set(E::INFO.name.to_bytes());
+		p.version.set(VERSION.to_bytes());
+		p.params_hash = preset_hash::<E>();
+		p.has_hash = true;
+		p.title.set(title.to_bytes());
+		let pr = s.engine.preset();
+		if pr < 0 && s.num_heroes >= 0 {
+			for h in &s.heroes[..s.num_heroes as usize] {
+				let n = h.iter().position(|&c| c == 0).unwrap_or(HERO_NAME);
+				add_hero(&mut p, &h[..n]);
+			}
+		} else {
+			let named = if pr >= 0 { E::PRESETS.get(pr as usize).map(|x| x.name) } else { None };
+			for n in heroes_of::<E>(named).iter().flatten() {
+				add_hero(&mut p, n.to_bytes());
+			}
+		}
+		for (i, d) in E::PARAMS.iter().enumerate() {
+			p.add_param(d.name.to_bytes(), s.engine.param(i));
+		}
+		preset::write(&p, out) as u32
+	}
+}

@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 Sorbet AI
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "awva-rs"
+description = "every engine in Rust for the PC, one static library (component/CMakeLists.txt links it)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib"]
+test = false
+
+[dependencies]
+awva-sine = { path = "../engines/sine", features = ["pc"] }

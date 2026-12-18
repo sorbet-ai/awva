@@ -1,0 +1,420 @@
+// SPDX-FileCopyrightText: 2026 Sorbet AI
+// SPDX-License-Identifier: Apache-2.0
+//! MIDI with time, in integer frames (awva_sdk/timed_midi.h): the one step rule of the component.
+//! MIDI is taken in steps of the host's control rate: at h Hz step k is at frame ceil(k sr / h);
+//! at 0 every engine block, step k at frame k BLOCK. Before a block that starts at frame f, every
+//! step at or before f runs, each with the events whose frame is at or before the step's.
+//!
+//! Notes and the host's note ids: a Note On may carry the host's id for the note (-1: none). The
+//! note is tracked by (channel, key) until it has ended: released and then either its tail has
+//! passed or the engine is idle, or another note took its key. ended() hands out the ids of the
+//! notes that ended, every Note On's id exactly once (timed_midi.h has the guarantee in full: NOTE_IDS
+//! tracked at once, the oldest ending early past that; a Note On the queue can't take ends at once;
+//! reset() ends them all).
+#![allow(clippy::needless_range_loop, clippy::neg_cmp_op_on_partial_ord, clippy::manual_clamp)] // (the C++'s loops and comparisons, NaN behaviour included)
+use super::mapper::NoteMapper;
+use super::mono::MonoStyle;
+use crate::dsp::BLOCK;
+
+/// notes held at once (AWVA_MIDI_NOTES)
+pub const MIDI_NOTES: usize = 16;
+/// voices the mapper gives notes to, at most (AWVA_MIDI_VOICES)
+pub const MIDI_VOICES: usize = 16;
+
+/// the frame of step k: at control_hz > 0 ceil(k sample_rate / control_hz), at 0 k BLOCK
+pub const fn step_frame(k: u64, sample_rate: i32, control_hz: i32) -> u64 {
+	if control_hz <= 0 {
+		return k * BLOCK as u64;
+	}
+	let h = control_hz as u64;
+	(k * sample_rate as u64).div_ceil(h)
+}
+/// a step's length in seconds (at control_hz > 0 the nominal 1 / control_hz)
+pub fn step_seconds(sample_rate: i32, control_hz: i32) -> f64 {
+	if control_hz > 0 { 1.0 / control_hz as f64 } else { BLOCK as f64 / sample_rate as f64 }
+}
+
+#[derive(Clone, Copy)]
+struct Event {
+	frame: u64,
+	w: [u32; 2],
+	bytes: [u8; 3],
+	len: u8, // MIDI 1.0 bytes (0: UMP)
+	note_id: i32,
+}
+
+#[derive(Clone, Copy)]
+struct Note {
+	id: i32,
+	channel: u8,
+	key: u8,
+	released: bool,
+	taken: bool,
+	released_at: u64,
+	age: u64, // (its Note On's order)
+}
+
+const NOTE_NONE: Note = Note { id: -1, channel: 0, key: 0, released: false, taken: false, released_at: 0, age: 0 };
+
+/// TimedMidi with QUEUE events waiting (and a block's at most), NOTE_IDS notes with a host id
+/// tracked at once, ENDED = 2 QUEUE + NOTE_IDS ids ended at once, STEP_QUEUE messages a step
+pub struct TimedMidi<const QUEUE: usize, const NOTE_IDS: usize, const ENDED: usize, const STEP_QUEUE: usize> {
+	midi: NoteMapper<MIDI_NOTES, MIDI_VOICES, STEP_QUEUE>,
+	sr: i32,
+	hz: i32,
+	voices: i32,
+	queue: [Event; QUEUE], // (only the first `queued` are read)
+	queued: usize,
+	steps: u64,
+	now: u64,
+	base: u64,
+	notes: [Note; NOTE_IDS],
+	ages: u64,
+	done: [i32; ENDED], // (a ring: done_n from done_head)
+	done_head: usize,
+	done_n: usize,
+}
+
+impl<const QUEUE: usize, const NOTE_IDS: usize, const ENDED: usize, const STEP_QUEUE: usize> TimedMidi<QUEUE, NOTE_IDS, ENDED, STEP_QUEUE> {
+	/// events a block, for the guarantee
+	pub const MAX_EVENTS: i32 = QUEUE as i32;
+	/// notes with a host id, tracked until they end
+	pub const NOTE_IDS_TRACKED: i32 = NOTE_IDS as i32;
+	/// notes held at once (the mapper's)
+	pub const MAX_NOTES: i32 = MIDI_NOTES as i32;
+	const _CHECK: () = assert!(ENDED == QUEUE + QUEUE + NOTE_IDS && QUEUE >= 1 && NOTE_IDS >= 1, "ENDED is QUEUE + MAX_EVENTS + NOTE_IDS");
+
+	/// as constructed (in place: the struct is tens of KB and lives in its host's memory)
+	pub fn init(&mut self, sample_rate: i32, control_hz: i32, voices: i32) {
+		let () = Self::_CHECK;
+		self.midi.init(voices);
+		self.sr = sample_rate;
+		self.hz = if control_hz < 0 { 0 } else { control_hz };
+		self.voices = voices;
+		self.midi.set_step(step_seconds(self.sr, self.hz));
+		self.queued = 0;
+		self.steps = 0;
+		self.now = 0;
+		self.base = 0;
+		for t in self.notes.iter_mut() {
+			*t = NOTE_NONE;
+		}
+		self.ages = 0;
+		self.done_head = 0;
+		self.done_n = 0;
+	}
+
+	/// another control rate (Hz; 0: every engine block), from the next step on: the grid starts
+	/// again at the frame the last advance() reached
+	pub fn set_control_hz(&mut self, hz: i32) {
+		self.hz = if hz < 0 { 0 } else { hz };
+		self.midi.set_step(step_seconds(self.sr, self.hz));
+		if self.steps > 0 {
+			self.base = self.now;
+			self.steps = 1; // (the step at now has run)
+		}
+	}
+	pub fn control_hz(&self) -> i32 {
+		self.hz
+	}
+
+	/// another voice count (the mapper's, reset() keeps it)
+	pub fn set_voices(&mut self, voices: i32) {
+		self.midi.set_voices(voices);
+		self.voices = self.midi.num_voices();
+	}
+
+	/// Back to the start, as a fresh TimedMidi, mono and its style kept. Every tracked note's id,
+	/// and the id of every queued Note On that will now never sound, ends here and comes back from
+	/// the next ended(), after the ids that had ended before and were not handed out yet.
+	pub fn reset(&mut self) {
+		for i in 0..NOTE_IDS {
+			let id = self.notes[i].id;
+			if id >= 0 {
+				self.end_now(id);
+			}
+		}
+		for i in 0..self.queued {
+			let e = self.queue[i];
+			if e.note_id >= 0 && starts_note(&e) {
+				self.end_now(e.note_id);
+			}
+		}
+		let mono = self.midi.mono();
+		let style: MonoStyle = self.midi.mono_style();
+		self.midi.init(self.voices);
+		self.midi.set_step(step_seconds(self.sr, self.hz));
+		self.midi.set_mono(mono);
+		self.midi.set_mono_style(style);
+		self.queued = 0;
+		self.steps = 0;
+		self.now = 0;
+		self.base = 0;
+		for t in self.notes.iter_mut() {
+			*t = NOTE_NONE;
+		}
+		self.ages = 0;
+	}
+
+	/// a UMP packet at a frame (frames don't go back; 1 or 2 words of a type 2 / 4 packet)
+	pub fn ump(&mut self, frame: u64, words: &[u32], note_id: i32) -> bool {
+		let t = words[0] >> 28;
+		if t != 2 && t != 4 {
+			return true; // (nothing to play)
+		}
+		let w1 = if t == 4 { words.get(1).copied().unwrap_or(0) } else { 0 };
+		self.push(Event { frame, w: [words[0], w1], bytes: [0; 3], len: 0, note_id })
+	}
+	/// MIDI 1.0 bytes (one message) at a frame
+	pub fn midi1(&mut self, frame: u64, m: &[u8], note_id: i32) -> bool {
+		let len = m.len();
+		if !(1..=3).contains(&len) {
+			return true;
+		}
+		let mut e = Event { frame, w: [0; 2], bytes: [0; 3], len: len as u8, note_id };
+		e.bytes[..len].copy_from_slice(m);
+		self.push(e)
+	}
+
+	/// the steps due by a block that starts at frame f. A step takes at most STEP_QUEUE events:
+	/// the rest wait, in order, for the next step, never dropped.
+	pub fn advance(&mut self, f: u64) {
+		let mut taken = 0;
+		while self.base + step_frame(self.steps, self.sr, self.hz) <= f {
+			let fs = self.base + step_frame(self.steps, self.sr, self.hz);
+			while taken < self.queued && self.queue[taken].frame <= fs && !self.midi.full() {
+				let e = self.queue[taken];
+				self.feed(&e);
+				taken += 1;
+			}
+			self.midi.step();
+			self.steps += 1;
+		}
+		if taken > 0 {
+			self.queue.copy_within(taken..self.queued, 0);
+			self.queued -= taken;
+		}
+		self.now = f;
+	}
+
+	/// the ids of notes that have ended (at most ids.len()); tail_frames: the engine's tail, idle:
+	/// the engine has no voice sounding
+	pub fn ended(&mut self, ids: &mut [i32], tail_frames: u64, idle: bool) -> i32 {
+		let max = ids.len();
+		let mut n = 0;
+		while n < max && self.done_n > 0 {
+			// the ones ended at once, first
+			ids[n] = self.done[self.done_head];
+			n += 1;
+			self.done_head = (self.done_head + 1) % ENDED;
+			self.done_n -= 1;
+		}
+		for t in self.notes.iter_mut() {
+			if n >= max {
+				break;
+			}
+			if t.id < 0 || !t.released {
+				continue;
+			}
+			if idle || self.now >= t.released_at + tail_frames || t.taken {
+				ids[n] = t.id;
+				n += 1;
+				t.id = -1;
+			}
+		}
+		n as i32
+	}
+
+	pub fn midi(&self) -> &NoteMapper<MIDI_NOTES, MIDI_VOICES, STEP_QUEUE> {
+		&self.midi
+	}
+	pub fn midi_mut(&mut self) -> &mut NoteMapper<MIDI_NOTES, MIDI_VOICES, STEP_QUEUE> {
+		&mut self.midi
+	}
+
+	fn push(&mut self, e: Event) -> bool {
+		if self.queued == QUEUE {
+			if e.note_id >= 0 && starts_note(&e) {
+				self.end_now(e.note_id); // (it will never sound)
+			}
+			return false;
+		}
+		self.queue[self.queued] = e;
+		self.queued += 1;
+		true
+	}
+
+	/// an id to hand out at the next ended()
+	fn end_now(&mut self, id: i32) {
+		if self.done_n == ENDED {
+			return; // (the host doesn't drain the list)
+		}
+		self.done[(self.done_head + self.done_n) % ENDED] = id;
+		self.done_n += 1;
+	}
+
+	fn feed(&mut self, e: &Event) {
+		let status: u8;
+		let d1: u8;
+		let on: bool;
+		let off: bool;
+		if e.len > 0 {
+			status = e.bytes[0];
+			d1 = if e.len > 1 { e.bytes[1] } else { 0 };
+			let d2 = if e.len > 2 { e.bytes[2] } else { 0 };
+			let _ = self.midi.message(&e.bytes[..e.len as usize]);
+			on = (status & 0xf0) == 0x90 && d2 > 0;
+			off = (status & 0xf0) == 0x80 || ((status & 0xf0) == 0x90 && d2 == 0);
+		} else if (e.w[0] >> 28) == 2 {
+			status = (e.w[0] >> 16) as u8;
+			d1 = ((e.w[0] >> 8) & 0x7f) as u8;
+			let d2 = (e.w[0] & 0x7f) as u8;
+			let m = [status, d1, d2];
+			let len = if (status & 0xf0) == 0xc0 || (status & 0xf0) == 0xd0 { 2 } else { 3 };
+			let _ = self.midi.message(&m[..len]);
+			on = (status & 0xf0) == 0x90 && d2 > 0;
+			off = (status & 0xf0) == 0x80 || ((status & 0xf0) == 0x90 && d2 == 0);
+		} else {
+			status = (e.w[0] >> 16) as u8;
+			d1 = ((e.w[0] >> 8) & 0x7f) as u8;
+			let _ = self.midi.ump(e.w[0], e.w[1]);
+			on = (status & 0xf0) == 0x90;
+			off = (status & 0xf0) == 0x80;
+		}
+		let ch = status & 0x0f;
+		if on || off {
+			for t in self.notes.iter_mut() {
+				if t.id >= 0 && t.channel == ch && t.key == d1 {
+					if on {
+						// (its key is a new note's now)
+						t.taken = true;
+						t.released = true;
+					} else if !t.released {
+						t.released = true;
+						t.released_at = e.frame;
+					}
+				}
+			}
+		}
+		if on && e.note_id >= 0 {
+			let mut slot = NOTE_IDS;
+			for (i, t) in self.notes.iter().enumerate() {
+				if t.id < 0 {
+					slot = i;
+					break;
+				}
+			}
+			if slot == NOTE_IDS {
+				// all taken: the oldest released note ends now, else the oldest held one
+				let mut best: Option<usize> = None;
+				for (i, t) in self.notes.iter().enumerate() {
+					let better = match best {
+						None => true,
+						Some(b) => {
+							let s = &self.notes[b];
+							(t.released && !s.released) || (t.released == s.released && t.age < s.age)
+						}
+					};
+					if better {
+						best = Some(i);
+					}
+				}
+				slot = best.unwrap_or(0);
+				let id = self.notes[slot].id;
+				self.end_now(id);
+			}
+			self.notes[slot] = Note { id: e.note_id, channel: ch, key: d1, released: false, taken: false, released_at: 0, age: self.ages };
+			self.ages += 1;
+		}
+	}
+}
+
+/// a sounding Note On (MIDI 1.0 bytes, MIDI 1.0 in UMP, MIDI 2.0)
+fn starts_note(e: &Event) -> bool {
+	if e.len > 0 {
+		return (e.bytes[0] & 0xf0) == 0x90 && e.len > 2 && e.bytes[2] > 0;
+	}
+	if (e.w[0] >> 28) == 2 {
+		return ((e.w[0] >> 20) & 0xf) == 0x9 && (e.w[0] & 0x7f) > 0;
+	}
+	((e.w[0] >> 20) & 0xf) == 0x9
+}
+
+#[cfg(test)]
+mod tests {
+	extern crate std;
+	use super::*;
+	use std::boxed::Box;
+	use std::vec::Vec;
+
+	type T = TimedMidi<16, 4, 36, 512>;
+	fn timed(sr: i32, hz: i32) -> Box<T> {
+		// SAFETY: every field is valid as zeros; init() writes them
+		let mut t: Box<T> = unsafe { Box::new_zeroed().assume_init() };
+		t.init(sr, hz, 10);
+		t
+	}
+
+	#[test]
+	fn the_step_grid() {
+		assert_eq!(step_frame(1, 48000, 500), 96);
+		assert_eq!(step_frame(1, 44100, 500), 89); // ceil(88.2)
+		assert_eq!(step_frame(5, 44100, 500), 441);
+		assert_eq!(step_frame(3, 48000, 0), 96);
+		let v: Vec<u64> = (0..6).map(|k| step_frame(k, 44100, 500)).collect();
+		assert_eq!(v, [0, 89, 177, 265, 353, 441]);
+	}
+
+	#[test]
+	fn a_note_on_at_its_step() {
+		let mut t = timed(48000, 500);
+		assert!(t.ump(100, &[0x2090_3c40], 7));
+		t.advance(96); // step 1 at 96: before the event
+		assert_eq!(t.midi().voices()[0].gate, 0);
+		t.advance(192); // step 2 at 192
+		assert_eq!(t.midi().voices()[0].gate, 1);
+		assert_eq!(t.midi().voices()[0].pitch, 60.0);
+	}
+
+	#[test]
+	fn ended_ids_come_back_once() {
+		let mut t = timed(48000, 0);
+		let mut ids = [0i32; 64];
+		for k in 0..8u32 {
+			t.ump(k as u64 * 32, &[0x2090_3c00 | (60 + k) << 8 | 0x40], k as i32); // 8 notes, 4 ids tracked
+		}
+		t.advance(512);
+		// four ended early (the oldest held ones), in order
+		let n = t.ended(&mut ids, 48000, false);
+		assert_eq!(&ids[..n as usize], &[0, 1, 2, 3]);
+		for k in 0..8u32 {
+			t.ump(600, &[0x2080_3c00 | (60 + k) << 8], -1);
+		}
+		t.advance(640);
+		assert_eq!(t.ended(&mut ids, 48000, false), 0); // (their tail hasn't passed)
+		let n = t.ended(&mut ids, 48000, true);
+		let mut got: Vec<i32> = ids[..n as usize].to_vec();
+		got.sort();
+		assert_eq!(got, [4, 5, 6, 7]);
+		assert_eq!(t.ended(&mut ids, 0, true), 0);
+	}
+
+	#[test]
+	fn a_full_queue_ends_the_note_at_once() {
+		let mut t = timed(48000, 0);
+		let mut ids = [0i32; 64];
+		for _ in 0..16 {
+			assert!(t.ump(0, &[0x20b0_0100], -1));
+		}
+		assert!(!t.ump(0, &[0x2090_3c40], 42));
+		assert_eq!(t.ended(&mut ids, 0, false), 1);
+		assert_eq!(ids[0], 42);
+		// reset ends the tracked ones
+		t.advance(0);
+		t.ump(10, &[0x2090_3c40], 43);
+		t.advance(32);
+		t.reset();
+		assert_eq!(t.ended(&mut ids, 0, false), 1);
+		assert_eq!(ids[0], 43);
+	}
+}

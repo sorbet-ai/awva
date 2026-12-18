@@ -4,7 +4,9 @@
 # awva CI: build the SDK and the components, run their tests (Linux, macOS universal, Windows),
 # run the examples (examples/: from plain C and through the SDK; non-silent, deterministic, and the
 # MPE render the same as awva_render's), every test again under AddressSanitizer and
-# UndefinedBehaviorSanitizer (Linux, the soak too), and check the format (clang-format 15).
+# UndefinedBehaviorSanitizer (Linux, the soak too), and check the format (clang-format 15). The
+# engines in Rust (rust/, docs/rust.md) are built by CMake with the pinned toolchain
+# (rust/rust-toolchain.toml, which rustup installs); job "rust" checks them on their own (ci/rust.sh).
 name: ci
 on: [push] # every branch is in this repository, so a pull request shows its branch's push run
 concurrency: # a newer push to a branch cancels the run it supersedes (main's runs all finish)
@@ -60,3 +62,10 @@ jobs:
       - uses: actions/checkout@v5
       - run: sudo apt-get install -y clang-format-15
       - run: tools/format.sh --check
+  rust:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: ci/rust.sh
+        env:
+          JOBS: 4

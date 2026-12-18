@@ -12,6 +12,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "awva_sdk/engines.h"
@@ -90,7 +91,10 @@ std::string engine_section(const sdk::EngineEntry& e) {
 	std::ostringstream o;
 	o << BEGIN << "\n\n";
 	o << "**" << in.summary << "**\n\n";
-	o << "Header `dsp/include/awva/" << e.header << "`, traits `dsp/include/awva/engines/" << in.name << ".h`, component id `com.sorbet-ai.awva." << in.name << "`.\n\n";
+	if (std::string_view(e.header).starts_with("rust/")) // (an engine in Rust: its crate)
+		o << "Crate `" << e.header << "` (Rust), component id `com.sorbet-ai.awva." << in.name << "`.\n\n";
+	else
+		o << "Header `dsp/include/awva/" << e.header << "`, traits `dsp/include/awva/engines/" << in.name << ".h`, component id `com.sorbet-ai.awva." << in.name << "`.\n\n";
 	o << "## Inputs\n\n| input | control | from MIDI |\n|---|---|---|\n";
 	o << "| note | `note`, the pitch in semitones (69 = A4), bends included | the note number, plus the channel's pitch bend (MPE) or the note's own pitch (MIDI 2.0) |\n";
 	for (const InputDoc& d : INPUTS)

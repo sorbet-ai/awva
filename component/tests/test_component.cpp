@@ -70,6 +70,9 @@ struct Loaded {
 	[[nodiscard]] const nsc_component& c() const { return *lib.c; }
 };
 
+// the engine is in this build (a project that includes awva, an embedded host's, may build some)
+bool linked(const char* id) { return sdk::find_engine(id) != nullptr; }
+
 bool same(const std::vector<float>& a, const std::vector<float>& b) {
 	return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
 }
@@ -261,7 +264,8 @@ std::vector<float> render_ump(const char* id, bool mono, bool from_library, int 
 } // namespace
 
 TEST_CASE("UMP in through the component's own MIDI side, bit for bit the SDK's (polyphonic and mono, every block and 500 Hz)") {
-	for (const char* id : {"accordion", "bowed", "va", "wind"}) {
+	for (const char* id : {"accordion", "bowed", "va", "wind", "sine"}) { // (sine: the MIDI side in Rust, rust/awva-component)
+		if (!linked(id)) continue;
 		for (const int hz : {0, 500})
 			for (bool mono : {false, true}) {
 				INFO(id << (mono ? " mono" : " poly") << " at " << hz << " Hz");
@@ -882,7 +886,8 @@ TEST_CASE("call sizes: a plugin host at any call size takes every event at awva_
 		const int frames = sr * 4;
 		const sdk::MidiFile parsed = sdk::read_midi_file(path.c_str()); // (the file's times: on its tick grid)
 		REQUIRE(parsed.error.empty());
-		for (const char* id : {"accordion", "bowed", "va"}) {
+		for (const char* id : {"accordion", "bowed", "va", "sine"}) {
+			if (!linked(id)) continue;
 			for (const int hz : {0, 500}) {
 				const std::vector<float> ref = render_midi_file(id, path, sr, frames, hz);
 				double e2 = 0;
@@ -990,8 +995,8 @@ std::vector<float> settle_then_play(Loaded& dll, double seconds) {
 
 TEST_CASE("glides arrive: an edit after a preset, given its glide's time, sounds as the same values loaded at once") {
 	for (const char* id : {"accordion", "bowed", "brass", "ep", "modal", "reed", "sine", "va", "wind"}) {
+		if (!linked(id)) continue;
 		const sdk::EngineEntry* e = sdk::find_engine(id);
-		REQUIRE(e != nullptr);
 		const int presets = e->info->num_presets > 0 ? e->info->num_presets : 1;
 		for (int pr = 0; pr < presets; pr++) {
 			INFO(std::string(id) << " preset " << pr);

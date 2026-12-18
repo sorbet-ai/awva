@@ -10,7 +10,7 @@
 #include "awva/engine_set.h"
 #include "awva/engines/bowed.h"
 #include "awva/engines/brass.h"
-#include "awva/engines/sine.h"
+#include "awva/engines/reed.h"
 #include "awva/engines/va.h"
 #include "awva/params.h"
 #include "awva/svf.h"
@@ -82,15 +82,15 @@ TEST_CASE("params: write_param clamps, rounds unless continuous, ignores NaN") {
 }
 
 TEST_CASE("engine_set: visit reaches each engine with its own type and memory") {
-	using Set = dsp::EngineSet<dsp::engines::va, dsp::engines::sine>;
+	using Set = dsp::EngineSet<dsp::engines::va, dsp::engines::reed>;
 	static_assert(Set::count == 2);
-	static Set::Hot s; // (the engine last initialised: sine)
+	static Set::Hot s; // (the engine last initialised: reed)
 	static Set::Stream f;
 	static Set::Bulk l;
 	for (int k = 0; k < Set::count; k++)
 		Set::visit(k, s, f, l, [](auto& e, auto& fast, auto& large, auto) { e.init(fast, large, 48000, 6); });
 	CHECK(std::strcmp(Set::info(0)->name, "va") == 0);
-	CHECK(std::strcmp(Set::info(1)->name, "sine") == 0);
+	CHECK(std::strcmp(Set::info(1)->name, "reed") == 0);
 	CHECK(Set::info(2) == nullptr);
 	int seen = 0;
 	Set::visit(1, s, [&seen](auto& e, auto i) {
@@ -113,11 +113,11 @@ struct brass_zeroed : dsp::engines::brass {
 TEST_CASE("engine_set: one arena per class (the objects, each region), the largest engine's, and start gives the new engine its power-on state") {
 	using B = brass_zeroed;
 	using T = dsp::engines::bowed;
-	using Set = dsp::EngineSet<B, T, dsp::engines::sine>;
+	using Set = dsp::EngineSet<B, T, dsp::engines::va>;
 	static_assert(Set::Stream::size == std::max(sizeof(B::StreamMemory), sizeof(T::StreamMemory)));
 	static_assert(Set::Bulk::size == std::max(sizeof(B::BulkMemory), sizeof(T::BulkMemory)));
 	static_assert(Set::Stream::size < sizeof(B::StreamMemory) + sizeof(T::StreamMemory), "shared, not added up");
-	static_assert(Set::Hot::size == std::max({sizeof(B), sizeof(T), sizeof(dsp::engines::sine)}), "one engine object, the largest");
+	static_assert(Set::Hot::size == std::max({sizeof(B), sizeof(T), sizeof(dsp::engines::va)}), "one engine object, the largest");
 	static_assert(!dsp::init_writes_memory<B> && dsp::init_writes_memory<T>);
 	// the fit check: an arena smaller than a region doesn't hold it
 	static_assert(!dsp::Arena<8, 4>::holds<B::BulkMemory>());

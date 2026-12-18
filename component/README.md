@@ -29,7 +29,7 @@ cmake -S sdk -B build/sdk -G Ninja && cmake --build build/sdk && ctest --test-di
 - **The version:** `AWVA_VERSION`, set at configure time (`-DAWVA_VERSION=...`). Otherwise it is `git describe` of awva's own checkout (a submodule's too), never an enclosing repository's; an export without `.git` gives "unknown".
 - **A title:** `nsc_desc.name` is a title for people ("Electric Piano", "Virtual Analog"), from the engine's traits (`title`). `id` stays the short name.
 - **A static component:** `awva_add_component(<target> <engine> STATIC|SHARED|MODULE)` builds an engine as a component library: the entry, the shim, the MIDI side, the defaults. A plugin project links it and copies no glue; the libraries here are built with it too.
-- **An output level:** every component has the parameter `output` after the engine's own (0..2, default 1). At 1 the samples are the engine's, bit for bit. reed and sine thus have a parameter too.
+- **An output level:** every component has the parameter `output` after the engine's own (0..2, default 1). At 1 the samples are the engine's, bit for bit. reed and sine thus have a parameter too. An engine in Rust is a component the same way (its own `nsc_entry` over the Rust tables: [docs/rust.md](../docs/rust.md)).
 - **Sample rates:** `min_rate` .. `max_rate` in the descriptor: 11025 .. 192000, or from a higher `min_rate` where the engine's traits declare one (an engine unstable or out of tune below some rate). `init()` returns -1 for a rate outside them and does nothing; hosts refuse such rates. Outside its range an engine may go silent or loud.
 - **A colour:** `nsc_desc.colour` (0xrrggbb, never 0) is the engine's colour, from its traits' `led`.
 

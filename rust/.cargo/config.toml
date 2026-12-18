@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Sorbet AI
+# SPDX-License-Identifier: Apache-2.0
+# The board: a Cortex-M7 with FPv5-D16, floats passed in core registers (the firmware's softfp:
+# thumbv7em-none-eabi, not eabihf), its FPU's instructions used inside functions; non-PIC code
+# linked at 0 (the firmware's tools/module/module.ld), which the loader relocates into its slot.
+[target.thumbv7em-none-eabi]
+rustflags = ["-C", "target-cpu=cortex-m7", "-C", "relocation-model=static"]

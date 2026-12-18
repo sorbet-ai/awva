@@ -16,12 +16,18 @@ add_library(awva::dsp ALIAS awva_dsp)
 target_include_directories(awva_dsp INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_compile_features(awva_dsp INTERFACE cxx_std_20)
 
-# The engines: every include/awva/engines/<name>.h (by name).
-#   AWVA_ENGINES                 the names
-#   AWVA_ENGINE_<name>_HEADER    the engine's own header (voice_<name>.h)
-#   AWVA_ENGINE_<name>_PRESETS   its NUM_PRESETS (empty: no presets)
+# The engines: every include/awva/engines/<name>.h (C++, compiled into the program that runs it)
+# and every ../rust/engines/<name> (Rust, a component: awva-rs, rust/awva_rust.cmake), by name.
+#   AWVA_ENGINES                 the names, both kinds
+#   AWVA_CPP_ENGINES             the C++ ones (what a host compiles in: EngineSet, an embedded build)
+#   AWVA_RUST_ENGINES            the Rust ones
+#   AWVA_ENGINE_<name>_RUST      ON for an engine in Rust
+#   AWVA_ENGINE_<name>_HEADER    the engine's own header (voice_<name>.h); a Rust one's crate
+#                                (rust/engines/<name>)
+#   AWVA_ENGINE_<name>_PRESETS   its NUM_PRESETS (empty: no presets); a Rust one's: its preset
+#                                files (presets/<name>)
 #   AWVA_ENGINE_<name>_TRAITS    its traits header as included (awva/engines/<name>.h; a project that
-#                                adds an engine of its own sets this for it)
+#                                adds an engine of its own sets this for it); none for a Rust one
 set(_dir "${CMAKE_CURRENT_SOURCE_DIR}/include/awva")
 file(GLOB _engine_traits "${_dir}/engines/*.h")
 list(SORT _engine_traits)
@@ -44,9 +50,30 @@ foreach(t IN LISTS _engine_traits)
   set(AWVA_ENGINE_${v}_PRESETS "${np}" PARENT_SCOPE)
   list(APPEND _voices ${v})
 endforeach()
+set(AWVA_CPP_ENGINES "${_voices}" PARENT_SCOPE)
+include("${CMAKE_CURRENT_SOURCE_DIR}/../rust/awva_rust.cmake")
+set(_rust "")
+foreach(v IN LISTS AWVA_RUST_ENGINES)
+  if(v IN_LIST _voices)
+    message(FATAL_ERROR "engine ${v} is both C++ (engines/${v}.h) and Rust (rust/engines/${v}): one of them")
+  endif()
+  file(GLOB _pf "${CMAKE_CURRENT_SOURCE_DIR}/../presets/${v}/*.preset.json")
+  list(LENGTH _pf np)
+  if(np EQUAL 0)
+    set(np "")
+  endif()
+  set(AWVA_ENGINE_${v}_RUST ON PARENT_SCOPE)
+  set(AWVA_ENGINE_${v}_HEADER "rust/engines/${v}" PARENT_SCOPE)
+  set(AWVA_ENGINE_${v}_TRAITS "" PARENT_SCOPE)
+  set(AWVA_ENGINE_${v}_PRESETS "${np}" PARENT_SCOPE)
+  list(APPEND _voices ${v})
+endforeach()
+list(SORT _voices)
+set(AWVA_RUST_ENGINES "${AWVA_RUST_ENGINES}" PARENT_SCOPE)
 set(AWVA_ENGINES "${_voices}" PARENT_SCOPE)
 # a new engine: configure again
-set_property(DIRECTORY "${PROJECT_SOURCE_DIR}" APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_dir}" "${_dir}/engines")
+set_property(DIRECTORY "${PROJECT_SOURCE_DIR}" APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_dir}" "${_dir}/engines"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../rust/engines")
 
 # awva_engine_defines(<out-var> <voice>): the defines that select one engine where a single one is
 # compiled (an embedded build with one engine, the target renders): SYNTH_ENGINE_HEADER, SYNTH_VOICE_NS

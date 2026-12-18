@@ -13,6 +13,7 @@ Three ways to host them:
 | | |
 |---|---|
 | `dsp/` | the engines, header only: the contract (`engine.h`), the shared helpers, the UMP profile and decoder, MIDI in, the voice allocator, mono (the player), the preset format (`preset.h`); `engines/<name>.h` traits, `effects/fx.h` |
+| `rust/` | the engines in Rust (`sine` so far), each one `no_std` crate built as a board module and as the PC's component: [docs/rust.md](docs/rust.md) |
 | `sdk/` | one library per engine, the contract suite, the renderer (`awva_render`), the docs generator (`awva_docs`), the shell, MIDI files |
 | `presets/` | the factory presets, one file each: `<engine>/NN-<name>.preset.json` (below) |
 | `docs/` | the engines' reference pages and how they work, and playing them with MIDI 2.0 and MPE: [docs/README.md](docs/README.md) |
