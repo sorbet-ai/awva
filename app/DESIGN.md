@@ -82,8 +82,8 @@ DM Sans (bundled, OFL, variable), tabular figures everywhere.
 - **Parameter icon**: every parameter leads its name with its icon, the engine's (awva
   `assets/icons`, `docs/icons.md`: a concept, or a concept with a modifier mark over a knockout of the
   background): 14 px under a knob, 16 px in a row, in the name's colour (text2), 1.5 lines on the
-  24 grid with round ends and joins. `tool/gen_icons.dart` turns the pinned awva's SVGs into the
-  app's `lib/src/param_icons.g.dart` and the editor's `include/awva_plugin/param_icons.h` (a test
+  24 grid with round ends and joins. `tool/gen_icons.dart` turns awva's SVGs (`assets/icons`) into the
+  app's `lib/src/param_icons.g.dart` and the editor's `plugins/include/awva_plugin/param_icons.h` (a test
   fails if either is stale), so both draw the same shapes. An engine without its text shows no icon.
 - **Parameter tooltip**: resting 350 ms on a knob, a switch or a row's name shows the parameter's
   label (`small`, 600) and its hover text (`small`) under it: bg1, hairline, shadow, radiusSmall,
@@ -178,7 +178,7 @@ Its preset picker, heroes, "Every parameter", theme and footer (CPU, voices) are
 
 ## 6. The plugin editor
 
-The plugins' editor (`src/editor/`) is drawn natively to this document, not with Flutter (the
+The plugins' editor (`plugins/src/editor/`) is drawn natively to this document, not with Flutter (the
 evidence is in the pull request that adds the app): Direct2D and DirectWrite in a child window on
 Windows, Core Graphics and Core Text in an NSView on macOS, the same layout and painting code on
 both (`editor.cpp`, through a small canvas). Each binary registers its own window class (Windows) or

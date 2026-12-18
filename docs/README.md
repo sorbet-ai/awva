@@ -9,6 +9,7 @@ awva's engines are per-note sound engines: each note gets a pitch and its own co
 - **[Conformance](conformance.md):** the checks every engine gets, at the engine contract and at the component ABI (`awva_conformance`, for any component and any host's CI), how a new engine opts in, and the known failures.
 - **The component ABI:** [`component/README.md`](../component/README.md), each engine as its own library through a C interface.
 - **Using an engine in your own program:** from plain C or through the SDK, with the examples in [`examples/`](../examples/): the repository's [README](../README.md#use-an-engine-in-your-own-program).
+- **The plugins (CLAP, VST3, AU) and the app:** [`plugins/README.md`](../plugins/README.md) (with the plugins' forked dependencies, [`plugins/docs/forked_dependencies.md`](../plugins/docs/forked_dependencies.md)), [`app/README.md`](../app/README.md) and the app's design, [`app/DESIGN.md`](../app/DESIGN.md).
 - **Building and testing:** the repository's [README](../README.md).
 
 ## The engines

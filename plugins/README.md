@@ -1,8 +1,6 @@
-<p align="center"><img src="docs/logo/awva.svg" alt="awva" width="480"></p>
+# The awva plugins
 
-# awva-plugins
-
-[awva](https://github.com/sorbet-ai/awva) is a set of portable, expressive per-note sound engines. The same engine code runs on PCs and on embedded devices, and is played by MIDI 2.0 and MPE. awva-plugins brings the engines to DAWs: every engine as a CLAP, a VST3 and an Audio Unit (AUv2), also played by CLAP note expressions.
+[awva](../README.md) is a set of portable, expressive per-note sound engines. The same engine code runs on PCs and on embedded devices, and is played by MIDI 2.0 and MPE. The plugins (this directory, built from the engines in this repository) bring the engines to DAWs: every engine as a CLAP, a VST3 and an Audio Unit (AUv2), also played by CLAP note expressions.
 
 - **Formats:**
   - CLAP on Windows, macOS and Linux;
@@ -18,10 +16,10 @@
 - **Output:** stereo; a mono engine is on both channels.
 - **Editor:** the awva app's screen, drawn natively (Direct2D and DirectWrite on Windows, Core
   Graphics and Core Text on macOS, an X11 window drawn with cairo and FreeType on Linux, run by the
-  host's event loop: CLAP posix-fd-support and timer-support) to `app/DESIGN.md`: the presets, the hero knobs, every
+  host's event loop: CLAP posix-fd-support and timer-support) to `../app/DESIGN.md`: the presets, the hero knobs, every
   parameter, mono, light and dark. Its changes reach the host as CLAP gestures and values (so a
   DAW records them as automation), through the VST3's and the AU's views as well (clap-wrapper).
-  The design tokens are generated with the app's from one file (`app/design/tokens.json` ->
+  The design tokens are generated with the app's from one file (`../app/design/tokens.json` ->
   `include/awva_plugin/design_tokens.h`); the font (DM Sans, OFL) and the logo are in the binary,
   and nothing is installed. The theme follows the OS unless chosen in the editor (on Linux the
   OS's is taken as light), for every awva plugin (`<app data>/awva/plugin-editor.json`;
@@ -35,16 +33,16 @@
   A preset file (`awva-preset/1`, `.preset.json`, as in awva's `presets/`) loads through CLAP preset-load from its path.
 - **State:** a project saves the sound as an `awva-preset/1` file, and a project restores it exactly. It also stores the output level, mono and the factory preset the sound started from (see below).
 
-All the plugins come from one generic source, `src/plugin*.cpp` (its parts: `src/plugin.h`), which sees only CLAP and awva's engine component ABI (`nsc/nsc.h`, ABI 5). Each engine's component is linked in, built by awva's `awva_add_component(<target> <engine> STATIC)`. The plugin takes everything it shows from the component's descriptor: the name, summary, parameters, factory presets, voices and tail. clap-wrapper makes the VST3 and the AU from the same code.
+All the plugins come from one generic source, `src/plugin*.cpp` (its parts: `src/plugin.h`), which sees only CLAP and awva's engine component ABI (`nsc/nsc.h`). Each engine's component is linked in, built by awva's `awva_add_component(<target> <engine> STATIC)`. The plugin takes everything it shows from the component's descriptor: the name, summary, parameters, factory presets, voices and tail. clap-wrapper makes the VST3 and the AU from the same code.
 
 ## The standalone app
 
-`app/` is awva as an instrument of its own, for Windows and macOS: an engine and preset picker, the
+`../app/` is awva as an instrument of its own, for Windows and macOS: an engine and preset picker, the
 hero knobs, MIDI 2.0, MPE and MIDI 1.0 in, and audio out behind a safety chain. Its core is C++
 built here with the plugins (so it plays what they play: `ctest -L app` checks each engine's output
 against its CLAP's, bit for bit), and its UI is Flutter. It also plays engine packages from a
 folder, so new builds of an engine can be played without rebuilding anything. See
-[app/README.md](app/README.md) and [app/DESIGN.md](app/DESIGN.md).
+[app/README.md](../app/README.md) and [app/DESIGN.md](../app/DESIGN.md).
 
 ## The engines
 
@@ -103,15 +101,20 @@ You need CMake 3.25 or later, Ninja, Python 3, git and, for the validators, Rust
 - **macOS:** Xcode and Homebrew's cmake and ninja.
 - **Linux:** clang, pkg-config and the X11, cairo and FreeType headers (Ubuntu: `ninja-build clang pkg-config libx11-dev libcairo2-dev libfreetype-dev`; `xvfb` to run the proofs and pluginval without a display).
 
+From the repository's root (a clone of github.com/sorbet-ai/awva):
+
 ```
-git clone --recurse-submodules https://github.com/sorbet-ai/awva-plugins.git
-./fetch_deps.sh --validators
-./build.sh all          # configure, build, and run the proofs (ctest -L plugin)
-tools/validate.sh       # clap-validator, pluginval 10, and on macOS auval -strict
-tools/package.sh windows-x64      # or macos-universal: dist/awva-plugins-<version>-<platform>.zip
+plugins/fetch_deps.sh --validators
+plugins/build.sh all          # configure, build (plugins/build/), and run the proofs (ctest -L plugin)
+plugins/tools/validate.sh     # clap-validator, pluginval 10, and on macOS auval -strict
+plugins/tools/package.sh windows-x64   # or macos-universal, linux-x64: dist/awva-plugins-<version>-<platform>.zip
 ```
 
-**Dependencies:** `fetch_deps.sh` puts each one in its own directory under `deps/`. Each is checked against a pinned commit or SHA-256. awva itself is pinned by `AWVA_COMMIT`: a change in awva reaches the plugins only through a bump of that file. clap-wrapper and clap-validator are git submodules under `third_party/`, pinned to commits of Sorbet AI's forks ([docs/forked_dependencies.md](docs/forked_dependencies.md)). `fetch_deps.sh` checks them out and builds clap-validator from its source.
+`ci/plugins.sh` runs all of it as CI does, the app's build, tests and smoke run too.
+
+**The engines** are this repository's (`dsp/`, `sdk/`, `component/`, `presets/`): an engine change is in the plugins' and the app's next build, and the same commit's CI proves them against it (the proofs below, and `app.<engine>.equals_plugin`). There is no pin to bump.
+
+**Dependencies:** `fetch_deps.sh` puts each one in its own directory under `plugins/deps/`. Each is checked against a pinned commit or SHA-256. clap-wrapper and clap-validator are git submodules under `plugins/third_party/`, pinned to commits of Sorbet AI's forks ([docs/forked_dependencies.md](docs/forked_dependencies.md)); so is the app's ioquay (`app/core/third_party/ioquay`). They are `update = none` in `.gitmodules`, so a project that takes awva as a submodule (a firmware, recursively) never fetches them: `fetch_deps.sh` checks them out (`git submodule update --init --checkout`) and builds clap-validator from its source.
 
 **Proofs:** `ctest -L plugin` runs these on each engine.
 - **info:** the plugin matches its component: the same id, name, parameters and presets. It also checks:
@@ -119,7 +122,7 @@ tools/package.sh windows-x64      # or macos-universal: dist/awva-plugins-<versi
   - preset loading, by index and from each of awva's preset files, which give their factory preset's values bit for bit;
   - a state round trip, both active and inactive;
   - that a restored project is exact, in the four cases above.
-- **conformance:** awva's `awva_conformance`, the component ABI's conformance checks, one ctest per check (`plugin.<engine>.conformance.<check>`) (awva's `docs/conformance.md`), on the engine's component as the plugins build it: the same `awva_add_component`, here built as a loadable library. A component change that breaks the ABI contract fails this repository's CI too. The engines' known failures are awva's own (`sdk/tests/known_failures.cmake`), and they are reported as warnings, as they are in awva.
+- **conformance:** awva's `awva_conformance`, the component ABI's conformance checks, one ctest per check (`plugin.<engine>.conformance.<check>`) (awva's `docs/conformance.md`), on the engine's component as the plugins build it: the same `awva_add_component`, here built as a loadable library. A component change that breaks the ABI contract fails the plugins job too. The engines' known failures are awva's own (`sdk/tests/known_failures.cmake`), and they are reported as warnings, as they are in awva.
 - **vst3_presets:** a minimal VST3 host (`tests/vst3_host_test.cpp`, the VST3 SDK's hosting module) reads the VST3's preset list. It must hold the factory presets, by name and in order.
 - **expressive.clap, .vst3, .au:** the same expressive performances through each format's own events, against awva_render's render of their UMP stream, bit for bit (see [Expressive input](#expressive-input)).
 - **perf:** the engine's default preset playing the awva SDK's default scripted performance.
@@ -194,7 +197,7 @@ Every engine runs 10 voices in under 4 % of one core, in every format. Each form
 
 **Latency:** every format reports 0 samples, since the plugin never delays its output. A Note On sounds at the engine's next 2 ms step, so 0 to 91 frames at 48 kHz, plus the engine's own onset (32 for modal, 64 for ep, about 150 for brass). This is the same in every format.
 
-`./build.sh bench` makes the tables (`build/bench/table.md`). CI runs it on Windows, macOS and Linux as a regression check: every format must stay under 25 % of a core at 10 voices, and at most twice the bare component's load plus 0.5 %.
+`plugins/build.sh bench` makes the tables (`plugins/build/bench/table.md`). CI runs it on Windows, macOS and Linux as a regression check: every format must stay under 25 % of a core at 10 voices, and at most twice the bare component's load plus 0.5 %.
 
 ## Validators
 
@@ -217,9 +220,9 @@ The supported sample rates are the engines': 11.025 to 192 kHz (`nsc_desc.min_ra
 
 ## Signing
 
-The CI workflow (`.github/workflows/ci.yml`) has steps for:
-- macOS code signing, hardened runtime, notarization and stapling;
-- Windows Authenticode signing.
+The plugins job (`ci/plugins.sh`, in `.github/workflows/ci.yml`) has:
+- macOS code signing, hardened runtime, notarization and stapling (`tools/sign.sh`, `tools/notarize.sh`);
+- Windows Authenticode signing (`tools/sign.sh`).
 
 They are off: `SIGNING: "false"` in the workflow. To turn them on, add these secrets and set `SIGNING` to `"true"`:
 - **macOS:** `MACOS_CERTIFICATE_P12_BASE64`, `MACOS_CERTIFICATE_PASSWORD`, `MACOS_SIGNING_IDENTITY`, `MACOS_NOTARY_APPLE_ID`, `MACOS_NOTARY_TEAM_ID`, `MACOS_NOTARY_PASSWORD`.
@@ -230,7 +233,7 @@ Until then, the macOS bundles are signed ad hoc, and macOS will quarantine them 
 
 ## Releases
 
-A tag `v<version>` must match `project(... VERSION ...)` in `CMakeLists.txt`. It publishes a GitHub release with:
+A tag `v<version>` must match `project(... VERSION ...)` in `plugins/CMakeLists.txt` (`ci/release.sh`). It publishes a GitHub release with:
 - `awva-plugins-<version>-windows-x64.zip` (CLAP, VST3);
 - `awva-plugins-<version>-macos-universal.zip` (CLAP, VST3, AU);
 - `awva-plugins-<version>-linux-x64.zip` (CLAP, VST3);
@@ -240,18 +243,18 @@ Each archive holds the licence texts in `licenses/`.
 
 ## Licensing
 
-- **The source here:** Apache-2.0 (`LICENSE`), Copyright 2026 Sorbet AI. Every file carries an SPDX header, and `NOTICE` lists what the binaries include.
+- **The source here:** Apache-2.0 (the repository's `LICENSE`), Copyright 2026 Sorbet AI. Every file carries an SPDX header, and `NOTICE` lists what the binaries include.
 - **The binaries:** every dependency they are built from is under a permissive licence (Apache-2.0, MIT, BSD-3-Clause or public domain), so none of the CLAP, VST3 or AU binaries contains GPL code.
 - **VST3 binaries:** they are built with the VST3 SDK 3.8.0, which Steinberg released under the MIT licence in October 2025. That covers the whole SDK, including the parts clap-wrapper compiles (`base`, `pluginterfaces`, `public.sdk`).
 
 | dependency | version | used in | licence |
 |---|---|---|---|
-| awva (engines, component, SDK) | `AWVA_COMMIT` | every binary | Apache-2.0; includes fastapprox's fastpow2 (BSD-3-Clause) and Faust fast.lib coefficients (Apache-2.0) |
+| awva (engines, component, SDK) | this repository | every binary | Apache-2.0; includes fastapprox's fastpow2 (BSD-3-Clause) and Faust fast.lib coefficients (Apache-2.0) |
 | CLAP SDK | 1.2.10 | every binary (headers) | MIT |
 | clap-wrapper (with fmt and the PreSonus extensions header) | Sorbet AI's fork of 0.17.0 (`third_party/clap-wrapper`) | VST3, AU | MIT (fmt: MIT; PreSonus header: public domain) |
 | VST3 SDK (base, pluginterfaces, public.sdk) | 3.8.0 (build 66) | VST3 | MIT |
 | AudioUnitSDK | 1.1.0 | AU | Apache-2.0 |
-| doctest (via awva) | awva's | tests only | MIT |
+| doctest | awva's `third_party/doctest` | tests only | MIT |
 | clap-validator | Sorbet AI's fork of 0.4.1 (`third_party/clap-validator`) | CI only, not shipped | MIT |
 | pluginval | 1.0.4 | CI only, not shipped | GPLv3 |
 

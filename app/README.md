@@ -5,8 +5,8 @@ preset, shape it with its hero knobs, play it from any MIDI 2.0, MPE or MIDI 1.0
 same design is what the plugins show in a DAW, drawn natively (`DESIGN.md`).
 
 - **`core/`**: the engine, MIDI, audio and safety, in C++ (`core/include/awva_app/awva_app.h`, a C
-  ABI). It is built by this repository's own build, with the plugins' toolchain and awva, so the
-  app plays what the plugins play: `ctest -L app` checks every engine's output against its CLAP's,
+  ABI). It is built by the plugins' build (`plugins/`), with their toolchain and this repository's
+  engines, so the app plays what the plugins play: `ctest -L app` checks every engine's output against its CLAP's,
   bit for bit.
 - **`lib/`**: the UI, in Flutter. It calls the core through `dart:ffi` and holds no logic: what
   it shows comes from the core, and what the user does goes to the core.
@@ -96,8 +96,9 @@ The app reads them from:
 ```
 
 - `label`: the name the app lists it by. The engine's title and version come from its image.
-- `awva`: the awva commit the images are built on. It must be this app's pinned commit
-  (`AWVA_COMMIT`); a package built on any other is refused without loading it, as "built for a
+- `awva`: the awva commit the images are built on. It must be the commit this app is built from
+  (the checkout's, at the core's configure); a package built on any other is refused without
+  loading it, as "built for a
   different awva".
 - `images`: the targets in it. An empty list makes a **presets-only** package: new presets for the
   built-in engine `id`.
@@ -122,19 +123,21 @@ A package is written as `<name>.awvapkg.tmp` and then renamed, so the app never 
 `nsc_pack.py package <x.awvapkg> --image <tag>=<x.nscm> --manifest <manifest.json> --label <text> --awva <commit>`.
 
 **Checking one without the app or a device:**
-- `build/app/awva_app_cli list` lists every engine and package, with why one is refused.
+- `plugins/build/app/awva_app_cli list` lists every engine and package, with why one is refused.
 - `awva_app_cli check --engine package:<name> [--against builtin:<id>]` renders every preset
   offline through the app's own path, and compares them with another engine.
 
 ## The iteration loop
 
-`app/tools/iterate.sh ENGINE AWVA_DIR [--presets-only] [--label TEXT]`:
+`app/tools/iterate.sh ENGINE [--presets-only] [--label TEXT] [--cli PATH]`:
 1. It builds an engine change into `<engine>-iter<n>.awvapkg`. ENGINE is any engine of the app's
-   awva commit. The change is an awva checkout on that commit; its nsc.h is checked against the pin.
-   The package is built with awva's own sdk and packager.
+   awva commit: the commit the check's CLI is built on, as the app. The change is in this checkout
+   (uncommitted, or committed after that commit); its nsc.h is checked against that commit's. The
+   package is built with awva's own sdk and packager (`build/iterate`).
 2. It checks the package as the app plays it (`awva_app_cli check`: every preset finite and
-   sounding), and compares it with the built-in engine, preset by preset. The CLI is this
-   repository's, built first on the pinned awva (`./build.sh cli`), so a stale build is never used.
+   sounding), and compares it with the built-in engine, preset by preset. The CLI is
+   `plugins/build/app/awva_app_cli`, built first (`plugins/build.sh cli`) when it isn't and the
+   engines have no uncommitted change, so its built-ins are the app's, never the change.
 
 The running app lists the package within two seconds, because it scans the folder again whenever
 it changes. Ctrl+R / Cmd+R, or "Rescan your engines", rescans at once.
@@ -158,15 +161,15 @@ Smoke runs on someone's machine use `--no-audio --no-midi --hidden`.
 
 ## Building
 
-The core first, with the plugins (the repository's root):
+The core first, with the plugins (from the repository's root):
 
 ```
-./fetch_deps.sh
-./build.sh build                       # build/app: the core, the built-in engines, awva_app_cli
-ctest --test-dir build -L app          # the core's checks, a smoke run, the app against each plugin
+plugins/fetch_deps.sh
+plugins/build.sh build                         # plugins/build/app: the core, the built-in engines, awva_app_cli
+ctest --test-dir plugins/build -L app          # the core's checks, a smoke run, the app against each plugin
 ```
 
-Then the app (Flutter 3.50), which takes the core from `build/app`:
+Then the app (Flutter 3.50), which takes the core from `plugins/build/app`:
 
 ```
 cd app

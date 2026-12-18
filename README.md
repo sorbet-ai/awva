@@ -4,10 +4,12 @@
 
 Portable, expressive per-note sound engines for PCs and embedded devices. The DSP is header-only C++ with no heap, no globals and no OS: the same code runs on a Cortex-M7-class MCU and on a desktop. The engines are played by MIDI 2.0 and MPE (and MIDI 1.0): one decoder reads both, each at its own resolution. (github.com/sorbet-ai/awva; ids under com.sorbet-ai.awva.)
 
-Three ways to host them:
+Ways to host and play them:
 
 - **On the PC, the SDK** (`sdk/`): one library per engine, MIDI in, the renderer, the shell, MIDI files.
-- **The component** (`component/`): a C ABI that loads each engine from its own library. The CLAP, VST3 and AU plugins are built on it: [github.com/sorbet-ai/awva-plugins](https://github.com/sorbet-ai/awva-plugins).
+- **The component** (`component/`): a C ABI that loads each engine from its own library.
+- **In a DAW, the plugins** (`plugins/`): every engine as a CLAP, a VST3 and an Audio Unit, built on the component ([plugins/README.md](plugins/README.md)).
+- **On its own, the app** (`app/`): the engines as an instrument for Windows, macOS and Linux, a Flutter UI over a C++ core built with the plugins ([app/README.md](app/README.md)).
 - **Your own firmware:** take this repository as a git submodule, pinned by commit, and compile the engines from `dsp/include` into your audio thread. Each engine declares its three memory regions by how they are used (hot, stream, bulk), so you place them in your RAMs (`engine.h`, `engine_set.h`), and its cost in instructions a voice and frame on a reference core; you check it against your own limits with a host profile (`awva_sdk/host_profile.h`).
 
 | | |
@@ -21,6 +23,9 @@ Three ways to host them:
 | `tools/harness/` | the scripted performances, `harness_util.h` |
 | `tools/goldens/` | the golden renders' MIDI phrases (`make_phrases.py`) and their update (`update.sh`) |
 | `third_party/doctest` | the test framework |
+| `plugins/` | the CLAP, VST3 and AU plugins: their source, proofs, validators and dependency scripts ([plugins/README.md](plugins/README.md)) |
+| `app/` | the standalone app: its C++ core (`app/core/`) and its Flutter UI ([app/README.md](app/README.md), [app/DESIGN.md](app/DESIGN.md)) |
+| `ci/` | the CI jobs, one script each, as GitHub runs them and as `ci/local.sh` runs them on a PC (below) |
 
 **The component (ABI 8).** `component/include/nsc/nsc.h` is a C ABI that loads one engine from its own shared library. It takes UMP in, at integer frames, in calls of any frame count. Parameters have stable ids, declared defaults and, for people, a label, a hover text and an icon (`docs/icons.md`); an `output` level follows the engine's own. Notes carry host ids, handed back by `ended()`. The descriptor gives a title, a short name, a colour, the heroes, the presets and the sample rates (11025 .. 192000). `awva_add_component()` builds an engine as a component library inside another project. See `component/README.md`, and `docs/writing_a_host.md` for a host: a plugin or an embedded instrument.
 
@@ -29,6 +34,17 @@ Build and test on their own:
 ```
 cmake -S sdk -B build/sdk -G Ninja && cmake --build build/sdk && ctest --test-dir build/sdk
 ```
+
+The plugins and the app build on the engines of the same checkout, so an engine change reaches them in the same commit, with no pin to bump: their proofs check each plugin bit for bit against `awva_render` and the component, and the app against each plugin (`app.<engine>.equals_plugin`). Their dependencies (`plugins/fetch_deps.sh`: the CLAP, VST3 and AU SDKs; the submodules, Sorbet AI's forks of clap-wrapper, clap-validator and ioquay) are fetched only for them: the submodules are `update = none`, so a firmware that takes awva as a submodule, recursively, never fetches them.
+
+```
+plugins/fetch_deps.sh && plugins/build.sh all     # the plugins and the app's core, and the proofs
+ci/plugins.sh                                     # everything the plugins job runs: the app built and tested too
+```
+
+## CI, and running it before a push
+
+Each job of `.github/workflows/ci.yml` is one script, `ci/<job>.sh`, which the workflow calls after setting up the runner's tools. `ci/local.sh` runs every job on the commit checked out, each in a clean clone of its own, before a push: the Linux jobs in Docker (`ci/linux.Dockerfile`, `ci/plugins-linux.Dockerfile`: the runners' OS and tools), the Windows jobs on a Windows PC, the macOS jobs on a Mac (`git config ci.mac <ssh host>` from another machine). The plugins jobs (`ci/plugins.sh`) run when the commit changes the plugins, the app, or what they are built from (`ci/changes.sh`), on GitHub and in `ci/local.sh` alike; name them to run them anyway (`ci/local.sh plugins-windows`).
 
 ## Use an engine in your own program
 
