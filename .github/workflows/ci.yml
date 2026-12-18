@@ -7,61 +7,61 @@
 # UndefinedBehaviorSanitizer (Linux, the soak too), and check the format (clang-format 15). The
 # engines in Rust (rust/, docs/rust.md) are built by CMake with the pinned toolchain
 # (rust/rust-toolchain.toml, which rustup installs); job "rust" checks them on their own (ci/rust.sh).
+# The plugins and the app (job "plugins", ci/plugins.sh; Windows x64, macOS universal, Linux x64)
+# run when a push changes them or what they are built from (job "changes", ci/changes.sh): their
+# proofs, app.<engine>.equals_plugin among them (each engine's app output against its CLAP's, bit for
+# bit), the validators, the app's tests, build and smoke run, the archives. A tag v<version> (the
+# version must be plugins/CMakeLists.txt's) publishes the plugins' archives as a GitHub release.
+# Plugin signing and notarization are written in but off: SIGNING below, 'true' once the secrets exist
+# (plugins/README.md, "Signing"; plugins/tools/sign.sh and notarize.sh name them).
 name: ci
 on: [push] # every branch is in this repository, so a pull request shows its branch's push run
 concurrency: # a newer push to a branch cancels the run it supersedes (main's runs all finish)
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+permissions:
+  contents: read
+env:
+  SIGNING: "false"
 jobs:
+  # each job: the runner's tools, then its script, ci/<job>.sh (ci/local.sh runs the same on a PC)
   test:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, macos-15, windows-2022]
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v5
       - name: tools (Windows)
         if: runner.os == 'Windows'
         run: choco install ninja -y
-      - name: configure
-        shell: bash
-        run: |
-          extra=""
-          [ "$RUNNER_OS" = macOS ] && extra="-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
-          [ "$RUNNER_OS" = Windows ] && extra="-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++"
-          cmake -S sdk -B build/sdk -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo $extra
-      - name: build
-        run: cmake --build build/sdk
-      - name: test
-        run: ctest --test-dir build/sdk --output-on-failure -j 4 -LE "example|soak" # (the soak: ctest -L soak)
-      - name: examples
-        run: ctest --test-dir build/sdk --output-on-failure -L example -V # (-V: the hashes in the log, to compare across OSes)
-      - name: generated files as committed
-        shell: bash
-        run: | # the factory presets' and the parameters' text .inc files (and docs/icons.md) written again on this OS: the same bytes as in the repository
-          cmake -P tools/presets_inc.cmake
-          cmake -P tools/param_text.cmake
-          git diff --exit-code -- dsp/include/awva/presets dsp/include/awva/param_text docs/icons.md
+      - name: tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew list ninja > /dev/null 2>&1 || brew install ninja
+      - name: tools (Linux)
+        if: runner.os == 'Linux'
+        run: command -v ninja || { sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build; }
+      - run: ci/test.sh
+        env:
+          JOBS: 4
   sanitizers:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
-      - name: configure
-        run: cmake -S sdk -B build/san -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DAWVA_SANITIZE=ON
-      - name: build
-        run: cmake --build build/san
-      - name: test # every test, the soak and the examples too; the first sanitizer error fails its test
+      - run: command -v ninja || { sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build; }
+      - run: ci/sanitizers.sh
         env:
-          ASAN_OPTIONS: detect_leaks=1:strict_string_checks=1:detect_stack_use_after_return=1
-          UBSAN_OPTIONS: print_stacktrace=1
-        run: ctest --test-dir build/san --output-on-failure -j 4
+          JOBS: 4
   format:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
       - run: sudo apt-get install -y clang-format-15
-      - run: tools/format.sh --check
+      - run: ci/format.sh
   rust:
     runs-on: ubuntu-22.04
     steps:
@@ -69,3 +69,94 @@ jobs:
       - run: ci/rust.sh
         env:
           JOBS: 4
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      plugins: ${{ steps.changes.outputs.plugins }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # (the push's base, and main's)
+      - id: changes
+        run: ci/changes.sh "${{ github.event.before }}"
+  plugins:
+    needs: changes
+    if: needs.changes.outputs.plugins == 'true' || startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            platform: windows-x64
+          - os: macos-15
+            platform: macos-universal
+          - os: ubuntu-24.04
+            platform: linux-x64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5 # (the submodules: ci/plugins.sh, through plugins/fetch_deps.sh)
+      - name: tools
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then command -v ninja || choco install ninja -y; fi
+          if [ "$RUNNER_OS" = macOS ]; then brew list ninja > /dev/null 2>&1 || brew install ninja; fi
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ninja-build clang pkg-config libx11-dev libcairo2-dev libfreetype-dev xvfb \
+              libasound2-dev libgtk-3-dev liblzma-dev libxi-dev
+          fi
+          rustup toolchain install stable --profile minimal && rustup default stable # (clap-validator: Rust 1.95 or later)
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.3 # (as ci/plugins.sh's FLUTTER_VERSION)
+          channel: stable
+          cache: true
+      - name: plugins and app
+        env:
+          JOBS: 4
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
+          MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
+          MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
+          WINDOWS_CERTIFICATE_PFX_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_PFX_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: ci/plugins.sh
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: plugins-${{ matrix.platform }}
+          path: |
+            plugins/build/bench/
+            plugins/build/validate/
+            plugins/build/editor_shots/
+            app/test/goldens/
+            app/test/failures/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v6
+        with:
+          name: app-${{ matrix.platform }}
+          path: dist/awva-app-*
+      - uses: actions/upload-artifact@v6
+        with:
+          name: package-${{ matrix.platform }}
+          path: dist/awva-plugins-*.zip
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: plugins
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: ci/release.sh
