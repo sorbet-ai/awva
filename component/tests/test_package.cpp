@@ -33,6 +33,55 @@ TEST_CASE("package: a relocation must hold a whole word inside the image, near 4
 	CHECK_FALSE(ok({0, 0xfffffffcu}, 64));
 }
 
+namespace {
+// a Thumb-2 MOVW (T3) or MOVT (T1) of register 0 with the immediate v, as its two halfwords
+void put_movw_movt(std::vector<uint8_t>& image, uint32_t at, bool movt, uint32_t v) {
+	const uint16_t h1 = static_cast<uint16_t>((movt ? 0xF2C0u : 0xF240u) | ((v >> 1) & 0x0400u) | ((v >> 12) & 0xFu));
+	const uint16_t h2 = static_cast<uint16_t>(((v << 4) & 0x7000u) | (v & 0xFFu));
+	for (int k = 0; k < 2; k++) image[at + k] = static_cast<uint8_t>(h1 >> (8 * k)), image[at + 2 + k] = static_cast<uint8_t>(h2 >> (8 * k));
+}
+uint32_t imm_of(const uint8_t* p) {
+	const uint32_t h1 = p[0] | p[1] << 8, h2 = p[2] | p[3] << 8;
+	return (h1 & 0xFu) << 12 | ((h1 >> 10) & 1u) << 11 | ((h2 >> 12) & 7u) << 8 | (h2 & 0xFFu);
+}
+std::vector<uint8_t> words(std::initializer_list<uint32_t> w) {
+	std::vector<uint8_t> b;
+	for (uint32_t x : w)
+		for (int k = 0; k < 4; k++) b.push_back(static_cast<uint8_t>(x >> (8 * k)));
+	return b;
+}
+} // namespace
+
+TEST_CASE("package: MOVW/MOVT relocations take the halves of the address plus the base, a halfword in either flash word") {
+	// a MOVW across the first 32-byte flash word's end, its MOVT and an address word after it (each
+	// of the address 0x30, inside the image), and a base whose low half carries into the high one
+	std::vector<uint8_t> image(64, 0);
+	const uint32_t addr = 0x30, base = 0x2001FFF0u, mw = nscpkg::RELOC_MOVW << 30, mt = nscpkg::RELOC_MOVT << 30;
+	put_movw_movt(image, 30, false, addr & 0xFFFFu);
+	put_movw_movt(image, 36, true, addr >> 16);
+	image[40] = 0x30; // (the word at 40 holds 0x30)
+	const std::vector<uint8_t> r = words({30 | mw, addr, 36 | mt, addr, 40});
+	nscpkg::Reason why;
+	REQUIRE_MESSAGE(nscpkg::check_relocs(r.data(), 5, 64, why), why.text);
+	std::vector<uint8_t> out(64);
+	uint32_t next = 0;
+	for (uint32_t at = 0; at < 64; at += 32) nscpkg::relocate(out.data() + at, image.data() + at, at, 32, r.data(), 5, next, base);
+	CHECK(next == 5);
+	const uint32_t want = addr + base;
+	CHECK(imm_of(&out[30]) == (want & 0xFFFFu));
+	CHECK(imm_of(&out[36]) == (want >> 16));
+	CHECK(nscpkg::rd32(&out[40]) == want);
+	CHECK((out[31] & 0xF2) == 0xF2); // (the opcodes kept: MOVW's first halfword is 0xF24x)
+	CHECK(out[33] == 0x00);          // (and the register, r0)
+	// refused: a MOVW at an odd place, an address word at a halfword, an address beyond the image,
+	// an entry without its address, an unknown kind
+	CHECK_FALSE(nscpkg::check_relocs(words({31 | mw, addr}).data(), 2, 64, why));
+	CHECK_FALSE(nscpkg::check_relocs(words({30}).data(), 1, 64, why));
+	CHECK_FALSE(nscpkg::check_relocs(words({30 | mw, 65}).data(), 2, 64, why));
+	CHECK_FALSE(nscpkg::check_relocs(words({30 | mw}).data(), 1, 64, why));
+	CHECK_FALSE(nscpkg::check_relocs(words({30 | 3u << 30, addr}).data(), 2, 64, why));
+}
+
 #ifdef NSC_TEST_PACKAGES // (the packages are written by tools/nsc_pack.py: a build with Python)
 
 namespace {

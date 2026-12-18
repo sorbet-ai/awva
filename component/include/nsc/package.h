@@ -13,7 +13,7 @@
 //   sections               kind 1 the manifest (JSON, the first), kind 2 an image (tag: its target),
 //                          kind 3 a preset file (tag: its name; awva-preset/1)
 // An image section is a module header (256 B), then the relocation list (reloc_count uint32
-// offsets of the words that hold an address, ascending), then the image. The relocations come
+// words: the places that hold an address, ascending; below), then the image. The relocations come
 // first so an embedded host can stream the image into flash through the relocator 32 bytes at a time
 // (a programmed flash word can't be patched later). On a PC the image is the DLL / dylib / so and
 // there are no relocations (the OS loader relocates). Written by tools: component/tools/nsc_pack.py.
@@ -197,29 +197,73 @@ inline bool check_module(const ModuleHeader& m, uint32_t size, const Target& t, 
 	return true;
 }
 
-// the relocation list: ascending, word-aligned, every word inside the image
+// The relocation list: entries in ascending order of their place in the image, each a word
+// whose bits 0..29 are the place's offset and bits 30..31 its kind:
+//   RELOC_ABS32  the 32-bit word there holds an address (GCC's -mword-relocations leaves no other
+//                kind): the base is added to it. Word-aligned.
+//   RELOC_MOVW   a Thumb-2 MOVW (T3) that loads the low half of an address, and
+//   RELOC_MOVT   a Thumb-2 MOVT (T1) that loads the high half (LLVM builds addresses so: rustc has
+//                no -mword-relocations): the entry's next word is the address as linked (at 0),
+//                and the instruction's 16-bit immediate becomes that half of address + base.
+//                Halfword-aligned; the instruction may straddle two of the relocator's chunks.
+// (A host before the MOVW/MOVT kinds refuses such a list: its offsets are out of range.)
+constexpr uint32_t RELOC_ABS32 = 0, RELOC_MOVW = 1, RELOC_MOVT = 2;
+constexpr uint32_t RELOC_OFFSET = 0x3fffffffu;
+[[nodiscard]] constexpr uint32_t reloc_kind(uint32_t w) { return w >> 30; }
+// the words an entry takes
+[[nodiscard]] constexpr uint32_t reloc_words(uint32_t w) { return reloc_kind(w) == RELOC_ABS32 ? 1u : 2u; }
+
+// the relocation list: whole entries, ascending, each place inside the image, each MOVW/MOVT's
+// address inside it too
 inline bool check_relocs(const uint8_t* relocs, uint32_t count, uint32_t image_size, Reason& why) {
 	uint32_t last = 0;
-	for (uint32_t i = 0; i < count; i++) {
-		const uint32_t o = rd32(relocs + 4 * i);
-		if (o % 4 || image_size < 4 || o > image_size - 4 || (i && o <= last)) return why.s("relocation offset out of range"), false;
+	for (uint32_t i = 0; i < count;) {
+		const uint32_t w = rd32(relocs + 4 * i), o = w & RELOC_OFFSET, kind = reloc_kind(w);
+		const uint32_t align = kind == RELOC_ABS32 ? 4u : 2u;
+		if (kind > RELOC_MOVT || o % align || image_size < 4 || o > image_size - 4 || (i && o <= last))
+			return why.s("relocation offset out of range"), false;
+		if (kind != RELOC_ABS32 && (i + 1 >= count || rd32(relocs + 4 * (i + 1)) > image_size))
+			return why.s("relocation address out of range"), false;
 		last = o;
+		i += reloc_words(w);
 	}
 	return true;
 }
 
+// a Thumb-2 MOVW/MOVT's halfword at its place: its bits of the 16-bit immediate v (imm4:i:imm3:imm8)
+// in place of the ones there; h 0 is the first halfword (i, imm4), 1 the second (imm3, imm8)
+[[nodiscard]] constexpr uint16_t movw_movt_half(uint16_t x, int h, uint32_t v) {
+	return h == 0 ? static_cast<uint16_t>((x & ~0x040fu) | ((v >> 1) & 0x0400u) | ((v >> 12) & 0xfu)) : static_cast<uint16_t>((x & ~0x70ffu) | ((v << 4) & 0x7000u) | (v & 0xffu));
+}
+
 // The relocator, streaming: the image's bytes [at, at + n) copied to dst with base added to every
-// relocated word among them. Chunks start on a word boundary (a word is never split); next is the
-// first relocation not yet passed (0 at the start).
+// address among them. Chunks start on a word boundary (a word is never split; a MOVW/MOVT may be:
+// each of its halfwords is written in its own chunk); next is the first entry not yet passed (0 at
+// the start).
 inline void relocate(uint8_t* dst, const uint8_t* src, uint32_t at, uint32_t n, const uint8_t* relocs, uint32_t count, uint32_t& next, uint32_t base) {
 	memcpy(dst, src, n);
-	for (; next < count; next++) {
-		const uint32_t o = rd32(relocs + 4 * next);
+	while (next < count) {
+		const uint32_t w = rd32(relocs + 4 * next), o = w & RELOC_OFFSET, kind = reloc_kind(w);
 		if (o >= at + n) break;
-		uint32_t w;
-		memcpy(&w, dst + (o - at), 4);
-		w += base;
-		memcpy(dst + (o - at), &w, 4);
+		if (kind == RELOC_ABS32) {
+			uint32_t x;
+			memcpy(&x, dst + (o - at), 4);
+			x += base;
+			memcpy(dst + (o - at), &x, 4);
+		} else {
+			const uint32_t a = rd32(relocs + 4 * (next + 1)) + base;
+			const uint32_t v = kind == RELOC_MOVW ? a & 0xffffu : a >> 16;
+			for (int h = 0; h < 2; h++) {
+				const uint32_t p = o + 2u * static_cast<uint32_t>(h);
+				if (p < at || p >= at + n) continue; // (that halfword is in another chunk)
+				uint8_t* q = dst + (p - at);
+				const uint16_t x = movw_movt_half(static_cast<uint16_t>(q[0] | q[1] << 8), h, v);
+				q[0] = static_cast<uint8_t>(x);
+				q[1] = static_cast<uint8_t>(x >> 8);
+			}
+			if (o + 4 > at + n) break; // (its second halfword is in the next chunk: the entry stays)
+		}
+		next += reloc_words(w);
 	}
 }
 

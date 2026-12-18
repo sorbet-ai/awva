@@ -4,13 +4,15 @@
 """Engine packages (.awvapkg: docs/packages.md; the format: component/include/nsc/package.h).
 
   nsc_pack.py module <module.elf> <out.nscm> [--objdump <arm-none-eabi-objdump> --stackcheck <stackcheck.py>]
-      An embedded module (a Cortex-M7 host's, linked at 0 by its module.ld): its image (.text + .rodata at 0), the list
-      of the words that hold an address (R_ARM_ABS32: -mword-relocations leaves no other absolute
-      kind; anything else is refused), nsc_entry's offset, the deepest stack of the component's
+      An embedded module (a Cortex-M7 host's, linked at 0 by its module.ld, from C++ or Rust): its image (.text +
+      .rodata at 0), the list of the places that hold an address (package.h: R_ARM_ABS32 words, which
+      is all GCC's -mword-relocations leaves, and LLVM's Thumb-2 MOVW/MOVT pairs, each with the
+      address; anything else is refused), nsc_entry's offset, the deepest stack of the component's
       functions (tools/stackcheck.py over the disassembly) and the descriptor's fields, read from
-      the image itself (nsc_entry returns one constant table: its literal is the one relocation
-      inside nsc_entry). Refuses writable data (.data, .bss), constructors, a GOT, any undefined
-      symbol (a module imports nothing) and a relocated word that points outside the image.
+      the image itself (nsc_entry returns one constant table: its address is the one relocated
+      word, or MOVW/MOVT pair, inside nsc_entry). Refuses writable data (.data, .bss), constructors,
+      a GOT, any undefined symbol (a module imports nothing), an address that points outside the
+      image, and a MOVW or MOVT without its other half.
   nsc_pack.py host <library> <manifest.json> <tag> <toolchain> <out.nscm> [--midi <events>,<note ids>]
       A PC image (the component's DLL / dylib / so, no relocations) with its module header from the
       library's manifest (nsc_manifest's JSON: its own sizes, not an embedded build's).
@@ -48,8 +50,11 @@ MAX_RELOCS, SLOT_IMAGE_MAX = 4096, 128 * 1024 - 256
 IMAGE_SECTIONS = (".text", ".rodata")
 
 # ARM relocation types that are PC-relative (resolved by the link, the same at any base) or
-# no-ops; R_ARM_ABS32 is the one the loader applies; every other type is refused
-R_ARM_ABS32 = 2
+# no-ops; R_ARM_ABS32 and the Thumb-2 MOVW/MOVT pair are the ones the loader applies; every other
+# type is refused
+R_ARM_ABS32, R_ARM_THM_MOVW_ABS_NC, R_ARM_THM_MOVT_ABS = 2, 47, 48
+# the relocation list's kinds (package.h RELOC_*): bits 30..31 of an entry's first word
+RELOC_ABS32, RELOC_MOVW, RELOC_MOVT = 0, 1, 2
 PC_RELATIVE = {0: "NONE", 3: "REL32", 10: "THM_CALL", 11: "THM_PC8", 25: "THM_JUMP6?", 28: "CALL", 29: "JUMP24",
                30: "THM_JUMP24", 40: "V4BX", 42: "PREL31", 51: "THM_JUMP19", 102: "THM_JUMP11", 103: "THM_JUMP8",
                105: "THM_PC12", 104: "THM_ALU_PREL_11_0", 107: "THM_ALU_ABS_G0?"}
@@ -140,6 +145,9 @@ def toolchain_of(elf):
     c = elf.section(".comment")
     if c:
         text = elf.b[c["off"]:c["off"] + c["size"]].decode(errors="replace")
+        m = re.search(r"rustc version (\d+\.\d+\.\d+)", text)
+        if m:
+            return f"rustc {m.group(1)}"
         m = re.search(r"GCC: \([^)]*\)[^)]*\)? ?(\d+\.\d+\.\d+)", text) or re.search(r"(\d+\.\d+\.\d+)", text)
         if m:
             return f"gcc {m.group(1)}"
@@ -158,7 +166,8 @@ def stack_of(elf_path, elf, roots, objdump, stackcheck):
         nums = [int(p) for p in parts[:2] if p.isdigit()]
         if nums:
             depth = max(depth, nums[0])
-            m = re.search(r"EE(\d+)([A-Za-z_]\w*)", parts[0])
+            # the component's function: C++ nsc::Shim<E>::<name>, Rust awva_component::shim::<name>
+            m = re.search(r"EE(\d+)([A-Za-z_]\w*)", parts[0]) or re.search(r"4shim(\d+)([A-Za-z_]\w*)", parts[0])
             name = m.group(2)[:int(m.group(1))] if m else parts[0]
             per[name] = max(per.get(name, 0), nums[0])
     return depth, per
@@ -221,7 +230,7 @@ def cmd_module(a):
             die(f"{s['name']} is not PROGBITS")
         image[s["addr"]:s["addr"] + s["size"]] = elf.b[s["off"]:s["off"] + s["size"]]
     # the relocations of the image's sections (-Wl,-q kept them; r_offset is the address)
-    relocs, kinds = [], {}
+    relocs, kinds, halves = [], {}, {R_ARM_THM_MOVW_ABS_NC: [], R_ARM_THM_MOVT_ABS: []}
     for s in elf.sh:
         if s["type"] == 4:
             die(f"{s['name']}: RELA relocations (not expected from arm-none-eabi-ld)")
@@ -246,26 +255,65 @@ def cmd_module(a):
                 if (w & ~1) > size:
                     die(f"the word at 0x{off:x} (0x{w:x}) points outside the image")
                 relocs.append(off)
+            elif typ in halves:
+                sym = elf.syms[symi] if symi < len(elf.syms) and symtab else None
+                if sym and sym["shndx"] == 0 and symi != 0:
+                    die(f"an undefined symbol: {sym['name']} (a module imports nothing)")
+                hw1, hw2 = struct.unpack_from("<HH", image, off)
+                want = 0xF240 if typ == R_ARM_THM_MOVW_ABS_NC else 0xF2C0
+                if off % 2 or hw1 & 0xFBF0 != want or hw2 & 0x8000:
+                    die(f"relocation type {typ} at 0x{off:x}: not a Thumb-2 {'MOVW' if want == 0xF240 else 'MOVT'}")
+                imm = (hw1 & 0xF) << 12 | (hw1 >> 10 & 1) << 11 | (hw2 >> 12 & 7) << 8 | hw2 & 0xFF
+                halves[typ].append(dict(off=off, sym=symi, rd=hw2 >> 8 & 0xF, imm=imm))
             elif typ in PC_RELATIVE:
                 kinds[PC_RELATIVE[typ]] = kinds.get(PC_RELATIVE[typ], 0) + 1
             else:
-                die(f"relocation type {typ} at 0x{off:x}: only R_ARM_ABS32 can be applied (build with -mword-relocations)")
+                die(f"relocation type {typ} at 0x{off:x}: only R_ARM_ABS32 and Thumb-2 MOVW/MOVT can be applied")
+    # each MOVT with its MOVW: the one before it that loads the same register from the same
+    # symbol, nearest (a MOVW zeroes the register's high half, so it comes first); the address is
+    # the two halves together, and both places get it
+    movw, movt = halves[R_ARM_THM_MOVW_ABS_NC], halves[R_ARM_THM_MOVT_ABS]
+    pairs, paired = [], set()
+    for t in movt:
+        cands = [w for w in movw if w["sym"] == t["sym"] and w["rd"] == t["rd"] and w["off"] < t["off"]]
+        if not cands:
+            die(f"the MOVT at 0x{t['off']:x} has no MOVW before it (r{t['rd']})")
+        w = max(cands, key=lambda c: c["off"])
+        addr = t["imm"] << 16 | w["imm"]
+        if addr > size:
+            die(f"the MOVW/MOVT at 0x{w['off']:x}/0x{t['off']:x} (0x{addr:x}) points outside the image")
+        pairs.append((w["off"], t["off"], addr))
+        paired.add(w["off"])
+    for w in movw:
+        if w["off"] not in paired:
+            die(f"the MOVW at 0x{w['off']:x} has no MOVT (a 16-bit address can't be moved to the slot)")
+    # (offset, kind, address): one entry a place, ascending
+    entries = {o: (o, RELOC_ABS32, None) for o in relocs}
+    for wo, to, addr in pairs:
+        for o, k in ((wo, RELOC_MOVW), (to, RELOC_MOVT)):
+            if o in entries and entries[o][2] != addr:
+                die(f"the MOVW at 0x{wo:x} is two addresses")
+            entries[o] = (o, k, addr)
+    entries = sorted(entries.values())
     relocs = sorted(set(relocs))
-    if len(relocs) > MAX_RELOCS:
-        die(f"{len(relocs)} relocations > {MAX_RELOCS}")
+    words = []
+    for o, k, addr in entries:
+        words += [o | k << 30] + ([] if k == RELOC_ABS32 else [addr])
+    if len(words) > MAX_RELOCS:
+        die(f"{len(words)} relocation words > {MAX_RELOCS}")
     for s in elf.syms:
         if s["shndx"] == 0 and s["name"] and s["bind"] != 0:
             die(f"an undefined symbol: {s['name']} (a module imports nothing)")
     entry = elf.symbol("nsc_entry")
     if not entry or entry["type"] != 2:
         die("no function nsc_entry")
-    # the component table: the one address literal inside nsc_entry
+    # the component table: the one address inside nsc_entry (a literal, or a MOVW/MOVT pair)
     lo, hi = entry["value"] & ~1, (entry["value"] & ~1) + entry["size"]
-    lits = [o for o in relocs if lo <= o < hi]
-    if len(lits) != 1:
-        die(f"nsc_entry has {len(lits)} address literals: it must return one constant component table")
     word = lambda o: struct.unpack_from("<I", image, o)[0]
-    comp = word(lits[0])
+    lits = [word(o) for o in relocs if lo <= o < hi] + [a for wo, to, a in pairs if lo <= wo < hi and lo <= to < hi]
+    if len(lits) != 1:
+        die(f"nsc_entry has {len(lits)} addresses: it must return one constant component table")
+    comp = lits[0]
     desc = word(comp)
     def string(p):
         return image[p:image.index(b"\0", p)].decode()
@@ -291,14 +339,15 @@ def cmd_module(a):
     if a.limits:
         check_limits(a.limits, hot_b, stream_b, bulk_b, stack, size)
     f = dict(abi=abi, arch="armv7em", fpu="fpv5-d16", float_abi="softfp", toolchain=toolchain_of(elf), image_size=size,
-             reloc_count=len(relocs), entry_offset=entry["value"], stack_bytes=stack, hot_bytes=hot_b, stream_bytes=stream_b,
+             reloc_count=len(words), entry_offset=entry["value"], stack_bytes=stack, hot_bytes=hot_b, stream_bytes=stream_b,
              bulk_bytes=bulk_b, max_voices=max_voices, channels=channels, colour=colour, schema_hash=schema, id=string(p_id),
              uid=string(p_uid), version=string(p_version))
-    payload = b"".join(struct.pack("<I", o) for o in relocs) + bytes(image)
+    payload = b"".join(struct.pack("<I", w) for w in words) + bytes(image)
     Path(a.out).write_bytes(module_header(f, payload) + payload)
     other = ", ".join(f"{k} {v}" for k, v in sorted(kinds.items()))
     print(f"{f['id']}: image {size} bytes ({sum(s['size'] for s in image_secs if s['name'] == '.text')} text), "
-          f"{len(relocs)} relocations (PC-relative, resolved: {other or 'none'}), entry 0x{entry['value']:x}, "
+          f"{len(relocs)} address words and {len(pairs)} MOVW/MOVT pairs to relocate ({len(words)} list words; PC-relative, "
+          f"resolved: {other or 'none'}), entry 0x{entry['value']:x}, "
           f"stack {stack} (with save_preset {deepest}), hot {hot_b} stream {stream_b} bulk {bulk_b}, {f['toolchain']}")
     if per_fn:
         print(f"{f['id']}: stack per function: " + ", ".join(f"{k} {v}" for k, v in sorted(per_fn.items(), key=lambda kv: -kv[1])))

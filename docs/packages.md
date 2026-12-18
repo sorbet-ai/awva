@@ -19,7 +19,7 @@ All values are little-endian, and every offset counts from the start of the file
 
 **An image section** holds three things, in order:
 1. A 256-byte module header: magic `NSCM`, the ABI, the target's architecture, FPU and float ABI, the toolchain, the image's size, its relocations, `nsc_entry`'s offset, the stack (`stack_bytes`: the deepest of the calls an audio thread makes, `load_preset` included, `save_preset` not), the regions, the voices, the channels, the colour, the schema, the id, uid and version, and the crcs.
-2. The relocation list (Arm only): the offsets of the words that hold an address, ascending.
+2. The relocation list (Arm only): the places that hold an address, ascending. Each entry's first word is the place's offset (bits 0..29) and its kind (bits 30..31): a word that holds an address (GCC's `-mword-relocations` leaves only these), or a Thumb-2 MOVW or MOVT that loads half of one (LLVM's, an engine in Rust), followed by the address as linked (`nsc/package.h`).
 3. The image itself.
 
 On a PC the image is the DLL, dylib or so as it is built, with no relocations: the OS loader relocates it. On an embedded host it is the module linked at 0, which the host relocates into its slot as it writes it. The relocations come first so the host can stream the image straight into flash.
