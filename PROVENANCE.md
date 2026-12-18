@@ -10,7 +10,7 @@ This records where each file of this repository comes from. The repository was s
 |---|---|
 | `dsp/include/awva/engine.h`, `adapter.h`, `engine_set.h`, `params.h` | the engine contract and its helpers |
 | `dsp/include/awva/ump.h`, `voice_allocator.h`, `mono.h`, `note_glide.h` | the UMP decoder (MIDI 2.0, MIDI 1.0 and MPE), the voice allocator, mono (one voice played by every held key), a bore engine's guard against an instant pitch step |
-| `dsp/include/awva/voice_{va,modal,bowed,reed,sine,wind,ep,brass,accordion}.h`, `voice_wind_tune.h` | the engines |
+| `dsp/include/awva/voice_{va,modal,bowed,reed,sine,wind,ep,brass,accordion,clarinet}.h`, `voice_wind_tune.h` | the engines |
 | `dsp/include/awva/engines/*.h`, `effects/fx.h` | the engines' and the effects' contract traits |
 | `dsp/include/awva/preset.h`, `presets/<engine>/*.preset.json`, `dsp/include/awva/presets/*.inc` (generated from them), `tools/presets_inc.cmake` | the preset format and the factory presets as files. JSON has no comments, so the preset files carry no SPDX line: they are Apache-2.0, copyright Sorbet AI, like the rest. |
 | `dsp/include/awva/fx.h` | the master effects (drive, phaser, chorus, tremolo, delay, Dattorro plate, limiter). |
@@ -18,6 +18,7 @@ This records where each file of this repository comes from. The repository was s
 | `sdk/tests/performances/` | the musical test performances: MIDI 2.0 phrases made from the note annotations of ChoraleBricks (CC BY 4.0; `sdk/tests/performances/LICENSES.md`); no audio |
 | `docs/`, `sdk/tools/awva_docs.cpp` | the documentation: reference tables generated from the engines' EngineInfo, the engines' accounts written from their headers' own comments |
 | `examples/` | programs that use an engine: from plain C through the component ABI (`c_host`), and a MIDI file through the SDK's MIDI in (`mpe_file`) |
+| `dsp/include/awva/voice_clarinet.h`, `engines/clarinet.h` | the physical clarinets; the presets fitted to the University of Iowa Musical Instrument Samples (Lawrence Fritts; "freely available ... used for any projects, without restrictions"), the B-flat and bass clarinet pp/mf/ff scales; the recordings are not in this repository |
 
 The following records rules and behaviour that the originating firmware also implements: whether these are re-statements of MIDI/MPE practice or derivations is a question for a legal check.
 - `ump.h` and `voice_allocator.h` hold the MIDI-in mapping and the voice-stealing rule. They were extracted from that firmware, where they had been rewritten in this project.
