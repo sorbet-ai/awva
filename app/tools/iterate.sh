@@ -2,23 +2,26 @@
 # SPDX-FileCopyrightText: 2026 Sorbet AI
 # SPDX-License-Identifier: Apache-2.0
 #
-# One iteration of an engine for the awva app: an engine change (in an awva checkout) as a package
-# (<engine>-iter<n>.awvapkg, awva-package/2) the running app lists within two seconds, next to the
-# built-in engine it changes.
+# One iteration of an engine for the awva app: an engine change (in this checkout's working tree,
+# or committed after the app's commit) as a package (<engine>-iter<n>.awvapkg, awva-package/2) the
+# running app lists within two seconds, next to the built-in engine it changes.
 #
-#   app/tools/iterate.sh ENGINE AWVA_DIR [options]
-#     ENGINE           any engine of the app's awva (its dsp/include/awva/engines/<ENGINE>.h at AWVA_COMMIT)
-#     AWVA_DIR         the awva checkout with the change, on the app's awva commit (AWVA_COMMIT):
-#                      its nsc.h must be that commit's (the package format's pin)
+#   app/tools/iterate.sh ENGINE [options]
+#     ENGINE           any engine of the app's awva commit (its dsp/include/awva/engines/<ENGINE>.h):
+#                      the commit the check's CLI is built on (as the app it stands for); this
+#                      checkout must be on it or after it, with that commit's nsc.h (the package
+#                      format's pin)
 #   options
 #     --presets-only   the change is in presets/<ENGINE>/ only: a presets-only package, no build
 #     --label TEXT     the name the app lists ("<engine> iter <n>" by default)
 #     --engines DIR    the packages folder (default: the app's: %APPDATA%\awva\engines,
 #                      ~/Library/Application Support/awva/engines)
-#     --cli PATH       awva_app_cli, for the check (default: this repository's build/app/awva_app_cli,
-#                      built first: ./fetch_deps.sh, ./build.sh cli); it must be built on AWVA_COMMIT
+#     --cli PATH       awva_app_cli, for the check, built on the app's commit (default: this
+#                      checkout's plugins/build/app/awva_app_cli; when it isn't built, it is built
+#                      here first if the engines have no uncommitted change: plugins/fetch_deps.sh,
+#                      plugins/build.sh cli)
 #
-# What it does: builds awva's own package_<ENGINE> target from AWVA_DIR (its sdk, in AWVA_DIR/build/
+# What it does: builds awva's own package_<ENGINE> target from this checkout (its sdk, in build/
 # iterate, incremental: the first build compiles every engine once): the engine's package library
 # (the board's MIDI table sizes, as every host's), its presets, the label and the awva commit, as
 # <ENGINE>-iter<n>.awvapkg (the next free n); moves it in as .tmp, then renamed, so the app never sees
@@ -33,10 +36,10 @@ die() {
   exit 1
 }
 
-[ $# -ge 2 ] || die "usage: app/tools/iterate.sh ENGINE AWVA_DIR [--presets-only] [--label TEXT] [--engines DIR] [--cli PATH]"
+[ $# -ge 1 ] || die "usage: app/tools/iterate.sh ENGINE [--presets-only] [--label TEXT] [--engines DIR] [--cli PATH]"
 engine="$1"
-awva="$(cd "$2" && pwd)"
-shift 2
+awva="$HERE"
+shift
 presets_only=0 label="" engines="" cli=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -59,35 +62,36 @@ if [ -z "$engines" ]; then
 fi
 mkdir -p "$engines"
 packer="$awva/component/tools/nsc_pack.py"
-[ -f "$packer" ] || die "$awva has no packager (component/tools/nsc_pack.py): not on the app's awva"
+[ -f "$packer" ] || die "no packager (component/tools/nsc_pack.py)"
 py="$(command -v python3 || command -v python)"
 
-# the base: the app's awva commit, and its nsc.h (the package format's pin)
-base="$(head -n 1 "$HERE/AWVA_COMMIT" | tr -d '\r')"
+# the check's CLI: this checkout's (built here when it isn't, from engines with no uncommitted
+# change), or the one given
+if [ -z "$cli" ]; then
+  cli="$HERE/plugins/build/app/awva_app_cli$exe"
+  if [ ! -x "$cli" ]; then
+    [ -z "$(git -C "$awva" status --porcelain -- dsp sdk component presets)" ] ||
+      die "no $cli, and the engines have uncommitted changes: build it on the app's commit (plugins/build.sh cli), or give --cli"
+    echo "iterate: building the app's CLI (plugins/build.sh cli)"
+    "$HERE/plugins/fetch_deps.sh" > /dev/null
+    "$HERE/plugins/build.sh" cli > /dev/null || die "the app's CLI didn't build (plugins/build.sh cli)"
+  fi
+fi
+[ -x "$cli" ] || die "no $cli"
+
+# the base: the commit the CLI is built on (the app's), and its nsc.h (the package format's pin)
+base="$("$cli" version 2> /dev/null | sed -n 's/.*"awva":"\([0-9a-f]*\)".*/\1/p')"
+[ ${#base} = 40 ] || die "$cli doesn't say its awva commit (built without git?)"
 short="${base:0:7}"
-git -C "$awva" cat-file -e "$base^{commit}" 2> /dev/null || die "$awva doesn't have the app's awva commit $short"
-git -C "$awva" merge-base --is-ancestor "$base" HEAD || die "$awva isn't on $short (the app plays packages built on it)"
-git -C "$awva" diff --quiet "$base" -- component/include/nsc/nsc.h || die "$awva's nsc.h differs from $short's: not a package this app loads"
+git -C "$awva" cat-file -e "$base^{commit}" 2> /dev/null || die "this checkout doesn't have the app's awva commit $short"
+git -C "$awva" merge-base --is-ancestor "$base" HEAD || die "this checkout isn't on $short or after it (the app plays packages built on it)"
+git -C "$awva" diff --quiet "$base" -- component/include/nsc/nsc.h || die "nsc.h differs from $short's: not a package this app loads"
 
 # the engine: one of the app's awva's (as its dsp/CMakeLists.txt lists them: include/awva/engines/*.h)
 known="$(git -C "$awva" ls-tree --name-only "$base" dsp/include/awva/engines/ | sed -n 's#^.*/\([a-z_0-9]*\)\.h$#\1#p' | tr '\n' ' ')"
 case " $known" in
 *" $engine "*) ;;
 *) die "$engine isn't an engine of awva $short ($known)" ;;
-esac
-
-# the check's CLI: this repository's, built on the pinned awva (a stale build is built again), or the
-# one given, which must be built on it too
-if [ -z "$cli" ]; then
-  cli="$HERE/build/app/awva_app_cli$exe"
-  echo "iterate: building the app's CLI on awva $short (./build.sh cli)"
-  "$HERE/fetch_deps.sh" > /dev/null
-  "$HERE/build.sh" cli > /dev/null || die "the app's CLI didn't build (./build.sh cli)"
-fi
-[ -x "$cli" ] || die "no $cli"
-case "$("$cli" version 2> /dev/null || true)" in
-*"\"awva\":\"$base\""*) ;;
-*) die "$cli isn't built on awva $short (stale: ./build.sh cli, or leave out --cli)" ;;
 esac
 
 # the next iteration

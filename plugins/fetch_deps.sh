@@ -2,12 +2,11 @@
 # SPDX-FileCopyrightText: 2026 Sorbet AI
 # SPDX-License-Identifier: Apache-2.0
 #
-# The dependencies, each into its own fresh directory under deps/. Each is checked against the commit
-# or SHA-256 pinned below. Downloads are data: nothing here runs them; the build compiles the SDKs, and
-# tools/validate.sh runs the validators.
+# The plugins' and the app's dependencies, each into its own fresh directory under deps/ (this
+# directory's). Each is checked against the commit or SHA-256 pinned below. Downloads are data:
+# nothing here runs them; the build compiles the SDKs, and tools/validate.sh runs the validators.
+# awva itself (the engines, the SDK, the component) is this repository: nothing to fetch.
 #
-#   deps/awva-<commit>         sorbet-ai/awva at AWVA_COMMIT: dsp/ sdk/ component/ presets/ assets/ tools/harness/
-#                              third_party/doctest (from GitHub, or a local checkout: AWVA=<path>)  Apache-2.0
 #   deps/clap-1.2.10           free-audio/clap 1.2.10                                       MIT
 #   deps/vst3sdk-3.8.0         steinbergmedia/vst3sdk v3.8.0_build_66 (clap-wrapper 0.17.0's;
 #                              base, pluginterfaces, public.sdk)                            MIT
@@ -16,13 +15,15 @@
 #   deps/clap-validator        built (cargo build --release --locked) from the submodule
 #                              third_party/clap-validator, Sorbet AI's fork            MIT
 #   deps/pluginval-1.0.4-<os>        Tracktion/pluginval v1.0.4 release                   GPLv3
-# clap-wrapper and clap-validator are git submodules (third_party/: Sorbet AI's forks, pinned by
-# commit; docs/forked_dependencies.md), checked out here first.
+# clap-wrapper and clap-validator (plugins/third_party/) and ioquay (app/core/third_party/, with its
+# miniaudio fork) are git submodules, Sorbet AI's forks pinned by commit (docs/forked_dependencies.md),
+# checked out here first: they are update = none in .gitmodules (a project that takes awva as a
+# submodule never fetches them), so with --checkout.
 # Each is fetched into <dir>.tmp and moved into place (again and again while Windows holds a file in
 # it: a scanner or an indexer); a directory in place is checked for its marker file (an empty or
-# half-written one is fetched again). With --prune, every other entry of deps/ (another awva commit,
-# an older SDK) is removed.
-# Usage: ./fetch_deps.sh [--validators] [--prune]   (AWVA=/path/to/awva: that checkout's commit, not GitHub's)
+# half-written one is fetched again). With --prune, every other entry of deps/ (an older SDK) is
+# removed.
+# Usage: ./fetch_deps.sh [--validators] [--prune]
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 D="$HERE/deps"
@@ -44,8 +45,9 @@ MINGW* | MSYS* | CYGWIN*) os=windows ;;
 *) os=linux ;;
 esac
 
-git -C "$HERE" -c core.autocrlf=false submodule update --init third_party/clap-wrapper third_party/clap-validator
-git -C "$HERE" -c core.autocrlf=false submodule update --init --recursive app/core/third_party/ioquay # (the app's audio and MIDI, with its miniaudio fork)
+ROOT="$(cd "$HERE/.." && pwd)"
+git -C "$ROOT" -c core.autocrlf=false submodule update --init --checkout plugins/third_party/clap-wrapper plugins/third_party/clap-validator
+git -C "$ROOT" -c core.autocrlf=false submodule update --init --checkout --recursive app/core/third_party/ioquay # (the app's audio and MIDI, with its miniaudio fork)
 
 wanted=()
 # have DIR MARKER: DIR is in place with its MARKER file (a path in it); one without it is removed
@@ -115,20 +117,6 @@ download() { # dir marker url sha256: the archive, checked, unpacked in its own 
   place "$1" "$marker"
 }
 
-A="$(head -n 1 "$HERE/AWVA_COMMIT" | tr -d '\r')"
-if ! have "awva-${A:0:7}" dsp/CMakeLists.txt; then
-  rm -rf "$D/awva-${A:0:7}.tmp" "$D/awva-src.tmp"
-  mkdir -p "$D/awva-${A:0:7}.tmp"
-  src="${AWVA:-}"
-  if [ -z "$src" ]; then # the commit alone, from GitHub
-    src="$D/awva-src.tmp"
-    git init -q "$src"
-    git -C "$src" fetch -q --depth 1 https://github.com/sorbet-ai/awva.git "$A"
-  fi
-  git -C "$src" archive "$A" dsp sdk component presets assets tools/harness third_party/doctest LICENSE NOTICE PROVENANCE.md | tar -x -C "$D/awva-${A:0:7}.tmp"
-  rm -rf "$D/awva-src.tmp"
-  place "awva-${A:0:7}" dsp/CMakeLists.txt
-fi
 clone clap-1.2.10 include/clap/clap.h https://github.com/free-audio/clap.git 1.2.10 195b42a004144fab0b3cf95e9c067187d15365b7
 # (the VST3 SDK: only what clap-wrapper compiles, not its docs, samples or VSTGUI)
 clone vst3sdk-3.8.0 pluginterfaces/base/funknown.h https://github.com/steinbergmedia/vst3sdk.git v3.8.0_build_66 9fad9770f2ae8542ab1a548a68c1ad1ac690abe0 \

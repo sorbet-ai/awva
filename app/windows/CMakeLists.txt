@@ -107,17 +107,17 @@ install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release
   COMPONENT Runtime)
 
-# The awva core and the built-in engines, from the repository's own build (./build.sh build at the
-# root: build/app), the same toolchain as the plugins
-set(AWVA_CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../build/app") # (the core's build: awva_app_core.dll, engines/)
+# The awva core and the built-in engines, from the plugins' build (plugins/build.sh build:
+# plugins/build/app), the same toolchain as the plugins
+set(AWVA_CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../plugins/build/app") # (the core's build: awva_app_core.dll, engines/)
 if(NOT EXISTS "${AWVA_CORE_DIR}/awva_app_core.dll")
-  message(FATAL_ERROR "no awva core in ${AWVA_CORE_DIR}: build it first (./build.sh build at the repository's root)")
+  message(FATAL_ERROR "no awva core in ${AWVA_CORE_DIR}: build it first (plugins/build.sh build)")
 endif()
 install(FILES "${AWVA_CORE_DIR}/awva_app_core.dll" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
 # awva_app_cli beside awva.exe (list, check, render, devices without the UI; it finds the engines
 # beside it, as the app does): built with the core
 if(NOT EXISTS "${AWVA_CORE_DIR}/awva_app_cli.exe")
-  message(FATAL_ERROR "no awva_app_cli.exe in ${AWVA_CORE_DIR}: build it first (./build.sh build at the repository's root)")
+  message(FATAL_ERROR "no awva_app_cli.exe in ${AWVA_CORE_DIR}: build it first (plugins/build.sh build)")
 endif()
 install(FILES "${AWVA_CORE_DIR}/awva_app_cli.exe" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
 # MIDI 2.0: the Windows MIDI Services SDK's implementation, beside the exe (ioquay's IOQ_MIDI2_FILES)

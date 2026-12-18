@@ -2,15 +2,17 @@
 # SPDX-FileCopyrightText: 2026 Sorbet AI
 # SPDX-License-Identifier: Apache-2.0
 #
-# Build and test the awva plugins natively.
+# Build and test the awva plugins and the app's core natively, on this repository's engines.
 #   Windows (Git Bash): clang with Visual Studio's libraries (found with vswhere)
 #   macOS:              Xcode's clang; cmake and ninja from Homebrew (/opt/homebrew/bin)
-# Usage: ./build.sh [build|test|all|bench|cli] [ctest arguments...]     (build dir: build/)
+# Usage: ./build.sh [build|test|all|bench|cli] [ctest arguments...]     (build dir: plugins/build/)
+#   JOBS: the build's parallel jobs (default: ninja's)
 #   bench: the CPU load and latency table and its check (awva_bench: build/bench/table.md)
-#   cli:   the app's awva_app_cli and the built-in engines only (build/app), on the pinned awva
+#   cli:   the app's awva_app_cli and the built-in engines only (build/app)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 what="${1:-all}"
+j="${JOBS:+-j $JOBS}"
 [ $# -gt 0 ] && shift
 case "$(uname -s)" in
 MINGW* | MSYS* | CYGWIN*)
@@ -39,15 +41,15 @@ Darwin)
 esac
 if [ "$what" = build ] || [ "$what" = all ]; then
   in_env "cmake -S . -B build $gen -DCMAKE_BUILD_TYPE=Release"
-  in_env "cmake --build build"
+  in_env "cmake --build build $j"
 fi
 if [ "$what" = test ] || [ "$what" = all ]; then
   in_env "ctest --test-dir build -L plugin --output-on-failure $*"
 fi
 if [ "$what" = cli ]; then
   in_env "cmake -S . -B build $gen -DCMAKE_BUILD_TYPE=Release"
-  in_env "cmake --build build --target awva_app_cli"
+  in_env "cmake --build build $j --target awva_app_cli"
 fi
 if [ "$what" = bench ]; then
-  in_env "cmake --build build --target awva_bench"
+  in_env "cmake --build build $j --target awva_bench"
 fi

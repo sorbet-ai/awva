@@ -127,11 +127,11 @@ if(NOT CMAKE_BUILD_TYPE MATCHES "Debug")
     COMPONENT Runtime)
 endif()
 
-# The awva core and the built-in engines, from the repository's own build (./build.sh build at the
-# root: build/app), the same toolchain as the plugins
-set(AWVA_CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../build/app") # (the core's build: libawva_app_core.so, engines/)
+# The awva core and the built-in engines, from the plugins' build (plugins/build.sh build:
+# plugins/build/app), the same toolchain as the plugins
+set(AWVA_CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../plugins/build/app") # (the core's build: libawva_app_core.so, engines/)
 if(NOT EXISTS "${AWVA_CORE_DIR}/libawva_app_core.so")
-  message(FATAL_ERROR "no awva core in ${AWVA_CORE_DIR}: build it first (./build.sh build at the repository's root)")
+  message(FATAL_ERROR "no awva core in ${AWVA_CORE_DIR}: build it first (plugins/build.sh build)")
 endif()
 install(FILES "${AWVA_CORE_DIR}/libawva_app_core.so" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
 install(DIRECTORY "${AWVA_CORE_DIR}/engines" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime FILES_MATCHING PATTERN "*.so")

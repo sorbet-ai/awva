@@ -347,7 +347,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -e\ncore=\"$PROJECT_DIR/../../build/app\"\nif [ ! -f \"$core/libawva_app_core.dylib\" ]; then echo \"error: no awva core in $core: build it first (./build.sh build at the repository's root)\"; exit 1; fi\nfw=\"$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH\"\nres=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/engines\"\nmkdir -p \"$fw\" \"$res\"\ncp -f \"$core/libawva_app_core.dylib\" \"$fw/\"\nrm -f \"$res\"/*.dylib\ncp -f \"$core\"/engines/*.dylib \"$res/\"\nid=\"${EXPANDED_CODE_SIGN_IDENTITY:--}\"\ncodesign --force --sign \"$id\" \"$fw/libawva_app_core.dylib\" \"$res\"/*.dylib\n";
+			shellScript = "set -e\ncore=\"$PROJECT_DIR/../../plugins/build/app\"\nif [ ! -f \"$core/libawva_app_core.dylib\" ]; then echo \"error: no awva core in $core: build it first (plugins/build.sh build)\"; exit 1; fi\nfw=\"$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH\"\nres=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/engines\"\nmkdir -p \"$fw\" \"$res\"\ncp -f \"$core/libawva_app_core.dylib\" \"$fw/\"\nrm -f \"$res\"/*.dylib\ncp -f \"$core\"/engines/*.dylib \"$res/\"\nid=\"${EXPANDED_CODE_SIGN_IDENTITY:--}\"\ncodesign --force --sign \"$id\" \"$fw/libawva_app_core.dylib\" \"$res\"/*.dylib\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

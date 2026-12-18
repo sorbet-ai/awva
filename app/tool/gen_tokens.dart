@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The design tokens (design/tokens.json) as the app's Dart (lib/src/tokens.g.dart) and the plugins'
-// editor's C++ (../include/awva_plugin/design_tokens.h): one source, so the two never drift.
+// editor's C++ (../plugins/include/awva_plugin/design_tokens.h): one source, so the two never drift.
 //   dart run tool/gen_tokens.dart          (in app/; test/tokens_test.dart checks they are current)
 import 'dart:convert';
 import 'dart:io';
 
 const dartOut = 'lib/src/tokens.g.dart';
-const cppOut = '../include/awva_plugin/design_tokens.h';
+const cppOut = '../plugins/include/awva_plugin/design_tokens.h';
 
 Map<String, dynamic> readTokens([String path = 'design/tokens.json']) => jsonDecode(File(path).readAsStringSync()) as Map<String, dynamic>;
 

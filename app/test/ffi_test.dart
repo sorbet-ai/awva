@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //
-// The UI's side of the core, against the real core library (../build/app; AWVA_CORE to point
+// The UI's side of the core, against the real core library (../plugins/build/app; AWVA_CORE to point
 // elsewhere): the null sink (a fake output list) and no MIDI ports, so it opens no device.
 import 'dart:io';
 
@@ -11,7 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 String _corePath() {
   final env = Platform.environment['AWVA_CORE'];
   if (env != null && env.isNotEmpty) return env;
-  final dir = '${Directory.current.path}/../build/app';
+  final dir = '${Directory.current.path}/../plugins/build/app';
   if (Platform.isWindows) return '$dir/awva_app_core.dll';
   if (Platform.isMacOS) return '$dir/libawva_app_core.dylib';
   return '$dir/libawva_app_core.so';

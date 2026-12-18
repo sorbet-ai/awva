@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //
-// The parameters' icons (awva's assets/icons/*.svg, at the pinned AWVA_COMMIT: deps/awva-<commit>)
+// The parameters' icons (awva's assets/icons/*.svg, this repository's)
 // as the app's Dart (lib/src/param_icons.g.dart) and the plugins' editor's C++
-// (../include/awva_plugin/param_icons.h): one drawing, so the two never differ.
-//   dart run tool/gen_icons.dart          (in app/, after ../fetch_deps.sh; test/icons_test.dart
+// (../plugins/include/awva_plugin/param_icons.h): one drawing, so the two never differ.
+//   dart run tool/gen_icons.dart          (in app/; test/icons_test.dart
 //                                          checks they are current)
 //
 // Each icon becomes a list of shapes on its 24 x 24 grid, drawn with round caps and joins at a
@@ -19,18 +19,15 @@ import 'dart:io';
 import 'dart:math' as math;
 
 const dartOut = 'lib/src/param_icons.g.dart';
-const cppOut = '../include/awva_plugin/param_icons.h';
+const cppOut = '../plugins/include/awva_plugin/param_icons.h';
 
-/// the pinned awva's icons folder
-String iconsDir() {
-  final commit = File('../AWVA_COMMIT').readAsLinesSync().first.trim().substring(0, 7);
-  return '../deps/awva-$commit/assets/icons';
-}
+/// awva's icons folder
+String iconsDir() => '../assets/icons';
 
 /// name -> shapes, every icon of the folder, by name
 Map<String, List<double>> readIcons([String? dir]) {
   final d = Directory(dir ?? iconsDir());
-  if (!d.existsSync()) throw StateError('${d.path}: no awva icons (../fetch_deps.sh)');
+  if (!d.existsSync()) throw StateError('${d.path}: no awva icons');
   final files = d.listSync().whereType<File>().where((f) => f.path.endsWith('.svg')).toList()..sort((a, b) => a.path.compareTo(b.path));
   final out = <String, List<double>>{};
   for (final f in files) {

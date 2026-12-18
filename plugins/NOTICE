@@ -1,12 +1,14 @@
-awva-plugins
+awva plugins and app
 Copyright 2026 Sorbet AI
 
-The source in this repository is licensed under the Apache License, Version 2.0 (LICENSE).
+The source of the plugins (plugins/) and the app (app/) is licensed, as all of awva, under the
+Apache License, Version 2.0 (LICENSE at the repository's root).
 
-The plugin binaries are built from it and from these other works (each one's licence text is in
+The plugin and app binaries are built from it and from these other works (each one's licence text is in
 the release archive's licenses/ directory):
 
-- awva (the engines and their component), Copyright 2026 Sorbet AI, Apache-2.0. Per its NOTICE it
+- awva's engines and their component (this repository's dsp/, sdk/, component/), Copyright 2026
+  Sorbet AI, Apache-2.0. Per its NOTICE it
   includes the fastpow2 approximation of Paul Mineiro's fastapprox, Copyright (C) 2012 Paul
   Mineiro, BSD-3-Clause, and the tan0 coefficients of Faust's fast.lib by Piers Titus van der
   Torren, Apache-2.0.

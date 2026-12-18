@@ -153,7 +153,7 @@ void Catalog::add_package(Engine& e, const std::string& path, const std::vector<
 	e.label = m.str("label", e.label);
 	const std::string id = m.str("id");
 	const std::string base = m.str("awva");
-	const std::string pin = AWVA_APP_AWVA_COMMIT; // (the pinned awva commit, all 40 digits)
+	const std::string pin = AWVA_APP_AWVA_COMMIT; // (the awva commit the app is built from, all 40 digits)
 	bool any_image = false;
 	if (const Json* im = m.get("images"); im && im->type == Json::Array) any_image = !im->a.empty();
 	std::vector<std::pair<std::string, std::string>> presets;

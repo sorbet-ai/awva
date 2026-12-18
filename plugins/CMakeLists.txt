@@ -4,8 +4,8 @@
 # The awva plugins: every awva engine component (awva/component, nsc.h) as a CLAP, and through
 # clap-wrapper (Sorbet AI's fork, the submodule third_party/clap-wrapper: docs/forked_dependencies.md)
 # as a VST3 (Windows, macOS) and an AUv2 (macOS), all from the one generic source
-# (src/plugin*.cpp, which see only nsc.h and CLAP). awva is the AWVA_COMMIT export in deps/ (fetch_deps.sh;
-# AWVA=<checkout> exports that checkout's commit): changing AWVA_COMMIT changes the tree a build uses.
+# (src/plugin*.cpp, which see only nsc.h and CLAP), on the engines of this repository (its dsp/, sdk/,
+# component/ and presets/): an engine change is in the plugins' next build.
 #
 #   awva_<engine>_impl     the generic plugin, with clap_entry, on the engine's component
 #                          (awva_<engine>_component: awva_add_component)
@@ -33,14 +33,28 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/AWVA_COMMIT" AWVA_COMMIT_FULL LIMIT_COUNT 1)
-string(SUBSTRING "${AWVA_COMMIT_FULL}" 0 7 AWVA_COMMIT)
-set(AWVA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/deps/awva-${AWVA_COMMIT}")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/AWVA_COMMIT")
+# awva: this repository. AWVA_COMMIT_FULL: its commit at the configure (the app's packages must be
+# built on it; "unknown" without git)
+cmake_path(GET CMAKE_CURRENT_SOURCE_DIR PARENT_PATH AWVA_DIR)
+set(AWVA_COMMIT_FULL "unknown")
+find_package(Git QUIET)
+if(GIT_FOUND)
+  execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${AWVA_DIR}" rev-parse HEAD OUTPUT_VARIABLE _head
+    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE _rc)
+  if(_rc EQUAL 0 AND _head MATCHES "^[0-9a-f]+$")
+    set(AWVA_COMMIT_FULL "${_head}")
+    # (configured again at the next build after a commit or a checkout: HEAD's reflog changes)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${AWVA_DIR}" rev-parse --path-format=absolute --git-path logs/HEAD
+      OUTPUT_VARIABLE _log OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(_log AND EXISTS "${_log}")
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_log}")
+    endif()
+  endif()
+endif()
 set(CLAP_SDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/deps/clap-1.2.10" CACHE PATH "")
 set(VST3_SDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/deps/vst3sdk-3.8.0" CACHE PATH "")
 set(AUDIOUNIT_SDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/deps/AudioUnitSDK-1.1.0" CACHE PATH "")
-foreach(_d AWVA_DIR CLAP_SDK_ROOT VST3_SDK_ROOT)
+foreach(_d CLAP_SDK_ROOT VST3_SDK_ROOT)
   if(NOT EXISTS "${${_d}}")
     message(FATAL_ERROR "${_d}=${${_d}} doesn't exist (./fetch_deps.sh)")
   endif()
@@ -51,7 +65,6 @@ add_subdirectory("${AWVA_DIR}/dsp" awva/dsp)
 add_library(awva_host_options INTERFACE)
 target_compile_options(awva_host_options INTERFACE -Wall -Wextra)
 enable_testing()
-set(AWVA_VERSION "${AWVA_COMMIT}") # (the components' version, nsc_desc.version: the pinned commit)
 add_subdirectory("${AWVA_DIR}/sdk" awva/sdk EXCLUDE_FROM_ALL) # (only what the plugins and proofs use is built)
 
 # --- clap-wrapper (the submodule): its functions only -------------------------------------------------
@@ -64,12 +77,12 @@ set(CLAP_WRAPPER_DOWNLOAD_DEPENDENCIES FALSE)
 add_subdirectory("${CLAP_WRAPPER_DIR}" clap-wrapper)
 
 # --- the editor (src/editor): the awva app's screen drawn natively, its design tokens generated from
-# app/design/tokens.json (include/awva_plugin/design_tokens.h); the font and the logo compiled in -------
+# ../app/design/tokens.json (include/awva_plugin/design_tokens.h); the font and the logo compiled in -------
 set(AWVA_EDITOR_ASSETS "${CMAKE_CURRENT_BINARY_DIR}/editor_assets.cpp")
 add_custom_command(OUTPUT "${AWVA_EDITOR_ASSETS}"
-  COMMAND "${CMAKE_COMMAND}" "-DFONT=${CMAKE_CURRENT_SOURCE_DIR}/app/assets/fonts/DMSans.ttf" "-DLOGO=${CMAKE_CURRENT_SOURCE_DIR}/src/editor/logo.png"
+  COMMAND "${CMAKE_COMMAND}" "-DFONT=${AWVA_DIR}/app/assets/fonts/DMSans.ttf" "-DLOGO=${CMAKE_CURRENT_SOURCE_DIR}/src/editor/logo.png"
     "-DOUT=${AWVA_EDITOR_ASSETS}" -P "${CMAKE_CURRENT_SOURCE_DIR}/src/editor/embed.cmake"
-  DEPENDS app/assets/fonts/DMSans.ttf src/editor/logo.png src/editor/embed.cmake VERBATIM)
+  DEPENDS "${AWVA_DIR}/app/assets/fonts/DMSans.ttf" src/editor/logo.png src/editor/embed.cmake VERBATIM)
 set(AWVA_EDITOR_SOURCES src/editor/editor.cpp "${AWVA_EDITOR_ASSETS}")
 if(WIN32)
   list(APPEND AWVA_EDITOR_SOURCES src/editor/editor_win.cpp)
@@ -100,7 +113,7 @@ target_compile_definitions(awva_plugin_core PRIVATE $<$<PLATFORM_ID:Windows>:_CR
 set(_codes "")
 set(AWVA_PLUGIN_BUNDLES "")
 set(_au_targets "")
-foreach(v IN LISTS AWVA_ENGINES) # (every engine of the pinned awva: a new one is a plugin at the next configure)
+foreach(v IN LISTS AWVA_ENGINES) # (every engine of awva: a new one is a plugin at the next configure)
   # the AU subtype: the id's first four letters, the first capitalised, "_" filling ("va" -> Va__)
   string(SUBSTRING "${v}____" 0 4 _code)
   string(SUBSTRING "${_code}" 0 1 _c0)
@@ -304,8 +317,8 @@ if(APPLE)
   add_dependencies(awva_bench au_host_test)
 endif()
 
-# --- the standalone app's core (app/core: the Flutter app's engine, MIDI and audio) -----------------------
-add_subdirectory(app/core)
+# --- the standalone app's core (../app/core: the Flutter app's engine, MIDI and audio) --------------------
+add_subdirectory("${AWVA_DIR}/app/core" app/core)
 
 # clap-wrapper's own libraries are C++17 code (char8_t paths and its fmt break under C++20): every
 # target it made in this directory and its own
