@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: 2026 Sorbet AI
+# SPDX-License-Identifier: Apache-2.0
+#
+# The awva app's UI, in Rust on GPUI (README.md), over the core's C ABI (core/, awva_app.h):
+#   awva-app   the app (the binary `awva`): the window, the screen, the core through its C ABI
+#   awva-gen   the design tokens (design/tokens.json) and the parameters' icons (../assets/icons)
+#              as the app's Rust and the plugins' editor's C++: one source for both
+[workspace]
+resolver = "3"
+members = ["awva-app", "awva-gen"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# GPUI, pinned to one commit of its repository (main, 2026-12-18): 0.3.0 wakes an idle window on
+# every vblank on Windows (gpui #740), fixed on main by #757 and not released yet. A bump is its
+# own change, with the screenshots and ci/local.sh on every OS.
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "edf25d5cdbacf1faa3eaf9cd4923fc40fde7d798" }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "edf25d5cdbacf1faa3eaf9cd4923fc40fde7d798", default-features = false, features = ["font-kit", "image", "wayland", "x11"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libloading = "0.8"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+panic = "abort"
+strip = "symbols"
+debug = false
+
+# the tests' builds: GPUI's own code optimized (the screenshots render in release speed)
+[profile.dev.package."*"]
+opt-level = 2

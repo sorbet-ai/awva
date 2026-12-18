@@ -1,4 +1,4 @@
-// GENERATED from awva's assets/icons/*.svg by app/tool/gen_icons.dart: do not edit.
+// GENERATED from assets/icons/*.svg by app/awva-gen: do not edit.
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //

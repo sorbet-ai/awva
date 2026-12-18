@@ -11,8 +11,8 @@
 #   macOS jobs     on this machine when it is a Mac, else on the Mac named by `git config ci.mac`
 #                  (an ssh host): the commit goes there with git push (to a bare repository in
 #                  ~/ci-work), never as a copy of files
-# The plugins jobs (plugins-*: ci/plugins.sh, the plugins and the app) run as on GitHub: when the
-# commit changes what they are built from since origin/main (ci/changes.sh), or when named.
+# The plugins jobs (plugins-*: ci/plugins.sh) and the app's (app-*: ci/app.sh) run as on GitHub:
+# when the commit changes what they are built from since origin/main (ci/changes.sh), or when named.
 # Every job builds and tests with JOBS=4; all of them run at once. The clones are in
 # `git config ci.work` (default ~/.cache/ci-work)/<repo>/<job>, kept between runs with their builds
 # and the plugins' dependencies (later builds are incremental; --fresh removes them). Logs:
@@ -20,7 +20,8 @@
 #
 # Usage: ci/local.sh [--fresh] [<job>...]
 #   jobs: format test-ubuntu sanitizers rust test-windows test-macos plugins-linux plugins-windows
-#         plugins-macos (default: all of them; the plugins jobs when ci/changes.sh says so)
+#         plugins-macos app-linux app-windows app-macos (default: all of them; the plugins and app
+#         jobs when ci/changes.sh says so)
 # Exit status: 0 when every job passed.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -30,11 +31,13 @@ name="$(basename "${url%.git}")"
 commit="$(git rev-parse HEAD)"
 fresh=0
 if [ "${1:-}" = --fresh ]; then fresh=1; shift; fi
-all=(format test-ubuntu sanitizers rust test-windows test-macos plugins-linux plugins-windows plugins-macos)
+all=(format test-ubuntu sanitizers rust test-windows test-macos plugins-linux plugins-windows plugins-macos app-linux app-windows app-macos)
 want=("$@")
 if [ ${#want[@]} -eq 0 ]; then
   want=(format test-ubuntu sanitizers rust test-windows test-macos)
-  if [ "$(ci/changes.sh 2> /dev/null)" = plugins=true ]; then want+=(plugins-linux plugins-windows plugins-macos); fi
+  if [ "$(ci/changes.sh 2> /dev/null)" = plugins=true ]; then
+    want+=(plugins-linux plugins-windows plugins-macos app-linux app-windows app-macos)
+  fi
 fi
 for j in "${want[@]}"; do
   case " ${all[*]} " in *" $j "*) ;; *) echo "ci/local.sh: no job $j (jobs: ${all[*]})" >&2; exit 2 ;; esac
@@ -54,9 +57,9 @@ ssh_cmd="$(command -v ssh || true)" # Git Bash: Windows' OpenSSH (its agent hold
 image_of() { echo "$name-ci-$1:$(git rev-parse "$commit:ci/$2" | cut -c1-12)"; } # <tag> <Dockerfile>
 image="$(image_of linux linux.Dockerfile)"
 plugins_image="$(image_of plugins-linux plugins-linux.Dockerfile)"
-# what a clone keeps between runs (unless --fresh): the builds, the plugins' dependencies, the app's
-# Dart tool state (the submodules are checked out by plugins/fetch_deps.sh)
-keep_paths=(/build /plugins/build /plugins/deps /app/build /app/.dart_tool)
+# what a clone keeps between runs (unless --fresh): the builds (the app's cargo target), the plugins'
+# dependencies (the submodules are checked out by plugins/fetch_deps.sh)
+keep_paths=(/build /plugins/build /plugins/deps /app/target)
 
 # shellcheck disable=SC2329 # run by the jobs
 # sync_clone <dir>: <dir> a clean checkout of the commit (a clone of this checkout); the builds stay
@@ -118,8 +121,8 @@ mac_job() { # <job> <script>: here on a Mac, else on ci.mac over ssh
   # shellcheck disable=SC2087 # expanded here on purpose (the names), the rest quoted for the Mac
   "$ssh_cmd" -o BatchMode=yes "$mac" bash -s << END
 set -euo pipefail
-# Homebrew's tools, Rust (rustup), Flutter (as the workflow's: ~/flutter-<version>, when there)
-export PATH="\$HOME/flutter-3.50.3/bin:\$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:\$PATH" JOBS=4
+# Homebrew's tools, Rust (rustup)
+export PATH="\$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:\$PATH" JOBS=4
 cd ci-work/$name
 [ -d "$j/.git" ] || git clone --quiet --no-checkout ../$name.git "$j"
 cd "$j"
@@ -147,17 +150,18 @@ if wants format || wants test-ubuntu || wants sanitizers || wants rust; then
     wait
   ) &
 fi
-if wants plugins-linux; then
+if wants plugins-linux || wants app-linux; then
   (
     build_image "$plugins_image" plugins-linux.Dockerfile
-    # (the downloads kept between runs in volumes: cargo's registry, the Dart packages)
-    job plugins-linux linux_job plugins-linux ci/plugins.sh 12-15 "$plugins_image" \
-      -v "$name-ci-cargo:/opt/cargo/registry" -v "$name-ci-pub:/root/.pub-cache"
+    # (the downloads kept between runs in volumes: cargo's registry and git checkouts)
+    cargo_volumes=(-v "$name-ci-cargo:/opt/cargo/registry" -v "$name-ci-cargo-git:/opt/cargo/git")
+    job plugins-linux linux_job plugins-linux ci/plugins.sh 12-15 "$plugins_image" "${cargo_volumes[@]}" &
+    job app-linux linux_job app-linux ci/app.sh 20-23 "$plugins_image" "${cargo_volumes[@]}" &
+    wait
   ) &
 fi
-for j in test-windows plugins-windows; do
-  s=ci/test.sh
-  [ "$j" = test-windows ] || s=ci/plugins.sh
+for j in test-windows plugins-windows app-windows; do
+  case "$j" in test-windows) s=ci/test.sh ;; plugins-windows) s=ci/plugins.sh ;; *) s=ci/app.sh ;; esac
   if [ "$os" = windows ]; then
     job "$j" native_job "$j" "$s" &
   elif wants "$j"; then
@@ -167,6 +171,7 @@ for j in test-windows plugins-windows; do
 done
 job test-macos mac_job test-macos ci/test.sh &
 job plugins-macos mac_job plugins-macos ci/plugins.sh &
+job app-macos mac_job app-macos ci/app.sh &
 wait
 
 echo

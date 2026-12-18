@@ -1,0 +1,4 @@
+# SPDX-FileCopyrightText: 2026 Sorbet AI
+# SPDX-License-Identifier: Apache-2.0
+# (the screen's builders take the view, the window, the context, the colours and what they draw)
+too-many-arguments-threshold = 10

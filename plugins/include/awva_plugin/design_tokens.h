@@ -1,4 +1,4 @@
-// GENERATED from app/design/tokens.json by app/tool/gen_tokens.dart: do not edit.
+// GENERATED from app/design/tokens.json by app/awva-gen: do not edit.
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //

@@ -7,10 +7,11 @@
 # UndefinedBehaviorSanitizer (Linux, the soak too), and check the format (clang-format 15). The
 # engines in Rust (rust/, docs/rust.md) are built by CMake with the pinned toolchain
 # (rust/rust-toolchain.toml, which rustup installs); job "rust" checks them on their own (ci/rust.sh).
-# The plugins and the app (job "plugins", ci/plugins.sh; Windows x64, macOS universal, Linux x64)
-# run when a push changes them or what they are built from (job "changes", ci/changes.sh): their
-# proofs, app.<engine>.equals_plugin among them (each engine's app output against its CLAP's, bit for
-# bit), the validators, the app's tests, build and smoke run, the archives. A tag v<version> (the
+# The plugins (job "plugins", ci/plugins.sh) and the app (job "app", ci/app.sh; each on Windows x64,
+# macOS universal, Linux x64) run when a push changes them or what they are built from (job
+# "changes", ci/changes.sh): the plugins' proofs, app.<engine>.equals_plugin among them (each
+# engine's app output against its CLAP's, bit for bit), the validators, their archive; the app's UI
+# (Rust, GPUI) checked, its tests and screenshots, its bundle, a smoke run of it, its archive. A tag v<version> (the
 # version must be plugins/CMakeLists.txt's) publishes the plugins' archives as a GitHub release.
 # Plugin signing and notarization are written in but off: SIGNING below, 'true' once the secrets exist
 # (plugins/README.md, "Signing"; plugins/tools/sign.sh and notarize.sh name them).
@@ -108,12 +109,7 @@ jobs:
               libasound2-dev libgtk-3-dev liblzma-dev libxi-dev
           fi
           rustup toolchain install stable --profile minimal && rustup default stable # (clap-validator: Rust 1.95 or later)
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: 3.50.3 # (as ci/plugins.sh's FLUTTER_VERSION)
-          channel: stable
-          cache: true
-      - name: plugins and app
+      - name: plugins
         env:
           JOBS: 4
           MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
@@ -133,17 +129,54 @@ jobs:
             plugins/build/bench/
             plugins/build/validate/
             plugins/build/editor_shots/
-            app/test/goldens/
-            app/test/failures/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v6
+        with:
+          name: package-${{ matrix.platform }}
+          path: dist/awva-plugins-*.zip
+  app:
+    needs: changes
+    if: needs.changes.outputs.plugins == 'true' || startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            platform: windows-x64
+          - os: macos-15
+            platform: macos-universal
+          - os: ubuntu-24.04
+            platform: linux-x64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5 # (the submodules: ci/app.sh, through plugins/fetch_deps.sh)
+      - name: tools
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then command -v ninja || choco install ninja -y; fi
+          if [ "$RUNNER_OS" = macOS ]; then brew list ninja > /dev/null 2>&1 || brew install ninja; fi
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ninja-build clang pkg-config libx11-dev libcairo2-dev libfreetype-dev \
+              libasound2-dev liblzma-dev libxi-dev libfontconfig-dev libwayland-dev libxkbcommon-dev \
+              libxkbcommon-x11-dev libxcb1-dev libvulkan1 mesa-vulkan-drivers
+          fi
+      - name: app
+        env:
+          JOBS: 4
+        run: ci/app.sh
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: app-screens-${{ matrix.platform }}
+          path: app/target/screens/
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v6
         with:
           name: app-${{ matrix.platform }}
           path: dist/awva-app-*
-      - uses: actions/upload-artifact@v6
-        with:
-          name: package-${{ matrix.platform }}
-          path: dist/awva-plugins-*.zip
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: plugins
