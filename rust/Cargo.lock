@@ -28,6 +28,13 @@ name = "awva-dsp"
 version = "0.1.0"
 
 [[package]]
+name = "awva-ep"
+version = "0.1.0"
+dependencies = [
+ "awva-component",
+]
+
+[[package]]
 name = "awva-modal"
 version = "0.1.0"
 dependencies = [
@@ -47,6 +54,7 @@ version = "0.1.0"
 dependencies = [
  "awva-brass",
  "awva-clarinet",
+ "awva-ep",
  "awva-modal",
  "awva-reed",
  "awva-sine",

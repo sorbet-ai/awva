@@ -8,6 +8,7 @@
 
 pub use awva_brass;
 pub use awva_clarinet;
+pub use awva_ep;
 pub use awva_modal;
 pub use awva_reed;
 pub use awva_sine;
