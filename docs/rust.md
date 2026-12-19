@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Engines in Rust
 
-The engines are moving from C++ (`dsp/include/awva`) to Rust (`rust/`), one engine at a time: `sine`, `reed`, `modal`, `va`, `clarinet`, `brass` and `ep` so far. An engine in Rust is one `no_std` crate. It builds as an embedded host's board module and as the PC's component, behind the same C ABI (`component/include/nsc/nsc.h`, ABI 8). Hosts can't tell the two kinds apart: they load components.
+The engines are moving from C++ (`dsp/include/awva`) to Rust (`rust/`), one engine at a time: `sine`, `reed`, `modal`, `va`, `clarinet`, `brass`, `ep` and `accordion` so far. An engine in Rust is one `no_std` crate. It builds as an embedded host's board module and as the PC's component, behind the same C ABI (`component/include/nsc/nsc.h`, ABI 8). Hosts can't tell the two kinds apart: they load components.
 
 ## The workspace
 
@@ -57,6 +57,7 @@ Each Rust engine against the C++ engine it replaced:
 | clarinet | identical, 160 renders (0 dB, no sample different); also at 11025 to 192000 Hz (the oversampled model below 44.1 kHz) | 35,572 → 38,364 (B-flat, +7.8%; bass clarinet +7.9%) | 37,244 → 35,620 B | 660 → 776 B | `df2a83acdf2766a9`, `b3791cef95fcd41b` |
 | brass | identical, 720 renders (0 dB, no sample different) | 30,052 → 31,824 (harmon, +5.9%; every preset +4.0% to +5.9%) | 35,176 → 37,016 B | 516 → 592 B | `f1381b0b26062ec9` … `93f8d42c42d742fa` (presets 0 to 8) |
 | ep | identical, 1,120 renders (0 dB, no sample different) | 14,408 → 14,020 (the worst presets; every preset −4.6% to +4.6%: pianet 12,208 → 12,772) | 28,656 → 32,120 B | 396 → 528 B | `f1804558d91cd30e` … `594cc38fd6ee39b7` (presets 0 to 13) |
+| accordion | identical, 720 renders (0 dB, no sample different) | 32,564 → 34,280 (master, +5.3%; every preset +2.5% to +5.3%) | 28,472 → 27,796 B | 412 → 528 B | `ff119ddb99ca75cc` … `102909125dea9dc3` (presets 0 to 8) |
 
 - **One golden.** A Rust module's board render hashes the same as the PC's, and so the same as the C++ engine on the PC: one golden for the board and the PC. The C++ modules' board renders differ from the PC's, because GCC contracts multiply-adds there.
 - **Size against speed.** With `opt-level = "s"`, sine's image is 6,180 B, but it costs 15% more instructions, which is over the gate. So the crates build at `opt-level = 3`.

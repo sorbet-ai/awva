@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 Sorbet AI
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "awva-accordion"
+description = "free-reed accordion: registers, musette tuning, reed chambers, cassotto, a shared bellows (no_std)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# the board module: cargo rustc --crate-type staticlib --features module --target thumbv7em-none-eabi
+# (the firmware links it with its module.ld); the PC's: through awva-rs
+crate-type = ["rlib"]
+
+[features]
+# a board module: nsc_entry (the embedded component) and the panic handler (a trap)
+module = []
+# the PC's components: the full and the package profiles (MIDI side, preset files)
+pc = ["awva-component/pc"]
+# the parameters' words left out (NULL: an embedded host that shows none; awva's AWVA_PARAM_TEXT 0)
+no-param-text = ["awva-component/no-param-text"]
+
+[dependencies]
+awva-component = { path = "../../awva-component" }
+
+[dev-dependencies]
+awva-component = { path = "../../awva-component", features = ["pc", "check"] }

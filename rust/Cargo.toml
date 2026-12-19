@@ -12,7 +12,7 @@
 #                    into the component libraries, the SDK and the hosts)
 [workspace]
 resolver = "3"
-members = ["awva-dsp", "awva-component", "engines/brass", "engines/clarinet", "engines/ep", "engines/modal", "engines/reed", "engines/sine", "engines/va", "awva-rs"]
+members = ["awva-dsp", "awva-component", "engines/accordion", "engines/brass", "engines/clarinet", "engines/ep", "engines/modal", "engines/reed", "engines/sine", "engines/va", "awva-rs"]
 
 [workspace.package]
 version = "0.1.0"

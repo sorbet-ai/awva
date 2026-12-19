@@ -6,7 +6,7 @@
 
 **free-reed accordion: registers, musette tuning, reed chambers, cassotto, a shared bellows (9 presets)**
 
-Header `dsp/include/awva/voice_accordion.h`, traits `dsp/include/awva/engines/accordion.h`, component id `com.sorbet-ai.awva.accordion`.
+Crate `rust/engines/accordion` (Rust), component id `com.sorbet-ai.awva.accordion`.
 
 ## Inputs
 
@@ -98,7 +98,7 @@ Default: the value after `init()` (preset 0). The id is the component ABI's (FNV
 | channels | 1 (mono) |
 | CPU | 100 instructions a voice and frame (Cortex-M7 (FPv5-D16), gcc -O3, instructions counted under QEMU: 10 voices at 48 kHz, the engine's worst preset) |
 | tail | silent and idle within 1 s of the last release |
-| hot (the engine object) | 3.54688 KB (3632 bytes) (on a 64-bit host) |
+| hot (the engine object) | 4.42188 KB (4528 bytes) (on a 64-bit host) |
 | stream (StreamMemory) | none |
 | bulk (BulkMemory) | none |
 
