@@ -75,9 +75,10 @@ foreach(v IN LISTS AWVA_ENGINES)
 #include \"component_entry.h\"
 
 extern \"C\" const nsc_component awva_${v}_embedded;
+extern \"C\" const awva::dsp::Conformance awva_${v}_conformance;
 
 const awva::sdk::EngineEntry& awva_engine_${v}() {
-	return awva::sdk::entry_of_component<awva_${v}_embedded>(\"${AWVA_ENGINE_${v}_HEADER}\");
+	return awva::sdk::entry_of_component<awva_${v}_embedded, awva_${v}_conformance>(\"${AWVA_ENGINE_${v}_HEADER}\");
 }
 ")
   else()

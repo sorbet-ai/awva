@@ -17,7 +17,7 @@ ctest --test-dir build/sdk -L soak                     # the long soak (AWVA_SOA
 
 ## How a new engine opts in
 
-Add its traits header, `dsp/include/awva/engines/<name>.h`, and configure again. The build makes the engine's library, its contract program (`awva_engine_<name>_contract`) and its component library, and registers every check of both levels for it. The checks read what they need from the engine's `EngineInfo`:
+Add its traits header, `dsp/include/awva/engines/<name>.h`, or its crate, `rust/engines/<name>` ([rust.md](rust.md)), and configure again. The build makes the engine's library, its contract program (`awva_engine_<name>_contract`) and its component library, and registers every check of both levels for it. The checks read what they need from the engine's `EngineInfo`:
 
 - **its limits:** `tail_seconds` (how soon it is silent and idle after the last release) and `max_voices`;
 - **its inputs:** an input it declares must change its sound in some preset, and an input it doesn't declare must make no difference;
@@ -41,7 +41,13 @@ static constexpr Conformance conformance = {.tuning = {.cents = 8.0f}};
 static constexpr PresetTuning preset_tuning[] = {{"bell", {.cents = 2.0f, .partial = 1.0f, .why = "inharmonic: the prime is the note"}}};
 ```
 
-An engine whose `init()` writes every byte of its regions declares `init_writes_memory` (`engine.h`), and the memory check then proves it.
+An engine in Rust sets them in `Engine::CONFORMANCE` (`rust/awva-component` `conformance.rs`), the same fields:
+
+```rust
+const CONFORMANCE: Conformance = Conformance { rate_tolerances: &[RateTolerance { rate: 11025, cents: 39.0, may_not_sound: false, why: c"..." }], ..Conformance::DEFAULT };
+```
+
+An engine whose `init()` writes every byte of its regions declares `init_writes_memory` (`engine.h`), and the memory check then proves it. An engine in Rust declares `Engine::INIT_WRITES_MEMORY`, and its crate's test proves it (`awva_component::check::init_writes_memory`).
 
 ## Known failures
 

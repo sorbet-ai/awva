@@ -9,11 +9,14 @@
 #![no_std]
 
 pub mod abi;
+pub mod conformance;
 pub mod engine;
 #[rustfmt::skip]
 mod param_text;
 pub mod shim;
 
+#[cfg(feature = "check")]
+pub mod check;
 #[cfg(feature = "pc")]
 pub mod denormals;
 #[cfg(feature = "pc")]

@@ -3,6 +3,7 @@
 //! The voice engine contract (dsp/include/awva/engine.h VoiceEngine, adapter.h): what an engine in
 //! Rust gives the component. An engine is plain data that lives in the host's hot region; the
 //! component zeroes it and calls init() (nothing runs at startup, no constructor).
+use crate::conformance::Conformance;
 use awva_dsp::{BLOCK, InstrumentControls, MonoFamily, NoteControls, ParamDesc, write_param};
 use core::ffi::CStr;
 
@@ -56,6 +57,11 @@ pub unsafe trait Engine: Sized {
 	const PARAMS: &'static [ParamDesc];
 	/// the factory presets (none: an engine whose parameters are the sound)
 	const PRESETS: &'static [PresetInfo] = &[];
+	/// what the conformance checks allow it (docs/conformance.md; the defaults unless it says)
+	const CONFORMANCE: Conformance = Conformance::DEFAULT;
+	/// init() writes every byte of its regions (engine.h init_writes_memory): over memory another
+	/// engine used it starts as over zeros (awva_component::check proves it in the engine's tests)
+	const INIT_WRITES_MEMORY: bool = false;
 	/// its regions (engine.h Region): `()` for one it doesn't need
 	type Stream;
 	type Bulk;

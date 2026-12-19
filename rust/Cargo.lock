@@ -14,9 +14,17 @@ name = "awva-dsp"
 version = "0.1.0"
 
 [[package]]
+name = "awva-reed"
+version = "0.1.0"
+dependencies = [
+ "awva-component",
+]
+
+[[package]]
 name = "awva-rs"
 version = "0.1.0"
 dependencies = [
+ "awva-reed",
  "awva-sine",
 ]
 

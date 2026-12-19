@@ -6,7 +6,7 @@
 
 **single reed: clarinet to saxophone, one model, timbre morphs the bore**
 
-Header `dsp/include/awva/voice_reed.h`, traits `dsp/include/awva/engines/reed.h`, component id `com.sorbet-ai.awva.reed`.
+Crate `rust/engines/reed` (Rust), component id `com.sorbet-ai.awva.reed`.
 
 ## Inputs
 
@@ -45,7 +45,7 @@ Default: the value after `init()`. The id is the component ABI's (FNV-1a 32 of t
 | channels | 1 (mono) |
 | CPU | 62.5 instructions a voice and frame (Cortex-M7 (FPv5-D16), gcc -O3, instructions counted under QEMU: 10 voices at 48 kHz, the engine's worst preset) |
 | tail | silent and idle within 2 s of the last release |
-| hot (the engine object) | 1.90625 KB (1952 bytes) (on a 64-bit host) |
+| hot (the engine object) | 2.77344 KB (2840 bytes) (on a 64-bit host) |
 | stream (StreamMemory) | none |
 | bulk (BulkMemory) | 160 KB |
 

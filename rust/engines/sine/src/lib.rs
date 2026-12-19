@@ -306,6 +306,7 @@ awva_component::nsc_component!(Sine, awva_sine_embedded, awva_component::shim::N
 awva_component::nsc_component!(Sine, awva_sine_full, awva_component::shim::FullMidi);
 #[cfg(feature = "pc")]
 awva_component::nsc_component!(Sine, awva_sine_package, awva_component::shim::PackageMidi);
+awva_component::nsc_conformance!(Sine, awva_sine_conformance);
 
 /// A board module's one export: the embedded component (its section first in the image, module.ld)
 #[cfg(feature = "module")]

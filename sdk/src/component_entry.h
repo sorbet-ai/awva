@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
-// entry_of_component<c>(header): the EngineEntry of an engine that comes as a component (nsc.h) -
+// entry_of_component<c, k>(header): the EngineEntry of an engine that comes as a component (nsc.h) -
 // an engine in Rust (rust/engines/<name>, linked in through awva-rs) - for the generated
-// awva_engine_<name> libraries (sdk/CMakeLists.txt). It is the component's embedded profile (no
+// awva_engine_<name> libraries (sdk/CMakeLists.txt). k is what the conformance checks allow it
+// (engine.h Conformance: the crate's awva_<name>_conformance, rust/awva-component conformance.rs,
+// laid out as engine.h's), not part of the component ABI. It is the component's embedded profile (no
 // MIDI side: process_voices, load_values), so the SDK's hosts drive it as they drive an engine
 // compiled in: their own MIDI side, their own voices. It runs in the caller's floating-point mode
 // (NSC_MODE_KEEP_DENORMALS), as an engine compiled in does. param() is read-only: the value comes
@@ -10,6 +12,7 @@
 #ifndef AWVA_SDK_COMPONENT_ENTRY_H_
 #define AWVA_SDK_COMPONENT_ENTRY_H_
 
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <new>
@@ -27,7 +30,7 @@ struct ComponentInfo {
 	EngineInfo info;
 	std::vector<ParamDesc> params;
 	std::vector<dsp::PresetHeroes> preset_heroes;
-	explicit ComponentInfo(const nsc_component& c) {
+	ComponentInfo(const nsc_component& c, const dsp::Conformance& conformance) {
 		const nsc_desc& d = *c.desc;
 		const int np = d.num_params - 1; // (without the component's "output")
 		for (int i = 0; i < np; i++) {
@@ -55,7 +58,7 @@ struct ComponentInfo {
 		    .preset_heroes = preset_heroes.data(),
 		    .num_preset_heroes = static_cast<int>(preset_heroes.size()),
 		    .title = std::strcmp(d.name, d.id) != 0 ? d.name : nullptr,
-		    .conformance = {},
+		    .conformance = conformance,
 		    .min_rate = d.min_rate,
 		    .short_name = d.short_name,
 		    .led = d.colour,
@@ -86,12 +89,19 @@ struct ComponentBox {
 
 } // namespace detail
 
+// engine.h's layouts on a 64-bit PC, as rust/awva-component conformance.rs writes them (and asserts)
+constexpr bool pc64 = sizeof(void*) == 8;
+static_assert(!pc64 || (sizeof(dsp::Tuning) == 24 && sizeof(dsp::PresetTuning) == 32), "engine.h Tuning as conformance.rs lays it out");
+static_assert(!pc64 || (sizeof(dsp::RateTolerance) == 24 && offsetof(dsp::RateTolerance, why) == 16), "engine.h RateTolerance as conformance.rs");
+static_assert(!pc64 || (sizeof(dsp::Conformance) == 72 && offsetof(dsp::Conformance, rate_cents) == 24), "engine.h Conformance as conformance.rs");
+static_assert(!pc64 || offsetof(dsp::Conformance, num_rate_tolerances) == 64, "engine.h Conformance as conformance.rs lays it out");
+
 // the registry entry of component C (a constant table that lives as long as the program: an
-// engine in Rust's embedded profile, awva_<name>_embedded)
-template <const nsc_component& C> [[nodiscard]] const EngineEntry& entry_of_component(const char* header) {
+// engine in Rust's embedded profile, awva_<name>_embedded) and its conformance K
+template <const nsc_component& C, const dsp::Conformance& K> [[nodiscard]] const EngineEntry& entry_of_component(const char* header) {
 	static_assert(sizeof(nsc_voice) == sizeof(NoteControls) && sizeof(nsc_globals) == sizeof(InstrumentControls), "nsc_voice is NoteControls");
 	using Box = detail::ComponentBox;
-	static const detail::ComponentInfo info(C);
+	static const detail::ComponentInfo info(C, K);
 	static const int np = static_cast<int>(info.params.size());
 	static const EngineEntry entry = {
 	    &info.info,

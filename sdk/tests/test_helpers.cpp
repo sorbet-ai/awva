@@ -10,8 +10,8 @@
 #include "awva/engine_set.h"
 #include "awva/engines/bowed.h"
 #include "awva/engines/brass.h"
-#include "awva/engines/reed.h"
 #include "awva/engines/va.h"
+#include "awva/engines/wind.h"
 #include "awva/params.h"
 #include "awva/svf.h"
 
@@ -82,15 +82,15 @@ TEST_CASE("params: write_param clamps, rounds unless continuous, ignores NaN") {
 }
 
 TEST_CASE("engine_set: visit reaches each engine with its own type and memory") {
-	using Set = dsp::EngineSet<dsp::engines::va, dsp::engines::reed>;
+	using Set = dsp::EngineSet<dsp::engines::va, dsp::engines::wind>;
 	static_assert(Set::count == 2);
-	static Set::Hot s; // (the engine last initialised: reed)
+	static Set::Hot s; // (the engine last initialised: wind)
 	static Set::Stream f;
 	static Set::Bulk l;
 	for (int k = 0; k < Set::count; k++)
 		Set::visit(k, s, f, l, [](auto& e, auto& fast, auto& large, auto) { e.init(fast, large, 48000, 6); });
 	CHECK(std::strcmp(Set::info(0)->name, "va") == 0);
-	CHECK(std::strcmp(Set::info(1)->name, "reed") == 0);
+	CHECK(std::strcmp(Set::info(1)->name, "wind") == 0);
 	CHECK(Set::info(2) == nullptr);
 	int seen = 0;
 	Set::visit(1, s, [&seen](auto& e, auto i) {

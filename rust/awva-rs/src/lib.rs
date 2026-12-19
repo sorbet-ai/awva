@@ -6,6 +6,7 @@
 //! gives each component library its nsc_entry.
 #![no_std]
 
+pub use awva_reed;
 pub use awva_sine;
 
 /// A panic aborts the program (panic = "abort"; the engines have no panicking path in their calls)

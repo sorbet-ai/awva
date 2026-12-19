@@ -8,6 +8,10 @@
 //! a correctly rounded one in software otherwise, so every target computes the same value: the
 //! board's module and the PC's library give the same samples. Rust never contracts a multiply and
 //! an add into a fused one by itself; an engine asks for it with mul_add where it wants it.
+//!
+//! ARM is the board: a Cortex-M7 with FPv5 (rust/.cargo/config.toml's target-cpu). Its FPU's
+//! instructions are named by target_arch alone: stable Rust doesn't report ARM's FPU features to
+//! cfg (target_feature "vfp2" is never set), so a cfg on them would pick the software fallback.
 
 /// 2^p, for p >= 0 (and small negative p): the exponent bits of a float built directly, with a
 /// rational correction of the fraction. Paul Mineiro's "fastpow2" (fastapprox, BSD-3-Clause:
@@ -28,10 +32,51 @@ pub fn tan0(a: f32) -> f32 {
 	((0.2033 * sq + 0.31755) * sq + 1.0) * a
 }
 
+/// the larger of two numbers, the other one when one is a NaN (C's fmaxf, dspmath.h rmax): on the
+/// board one vmaxnm.f32. (f32::max is the same function, but LLVM expands it with NaN checks where
+/// it can't prove an operand isn't a signalling NaN, such as a loop's running peak.)
+#[inline(always)]
+pub fn fmax(a: f32, b: f32) -> f32 {
+	#[cfg(target_arch = "arm")]
+	{
+		let r: f32;
+		// SAFETY: one FPU instruction on registers
+		unsafe { core::arch::asm!("vmaxnm.f32 {0}, {1}, {2}", out(sreg) r, in(sreg) a, in(sreg) b, options(pure, nomem, nostack)) };
+		r
+	}
+	#[cfg(not(target_arch = "arm"))]
+	{
+		a.max(b)
+	}
+}
+
+/// the smaller of two numbers, the other one when one is a NaN (C's fminf, dspmath.h rmin): on the
+/// board one vminnm.f32
+#[inline(always)]
+pub fn fmin(a: f32, b: f32) -> f32 {
+	#[cfg(target_arch = "arm")]
+	{
+		let r: f32;
+		// SAFETY: one FPU instruction on registers
+		unsafe { core::arch::asm!("vminnm.f32 {0}, {1}, {2}", out(sreg) r, in(sreg) a, in(sreg) b, options(pure, nomem, nostack)) };
+		r
+	}
+	#[cfg(not(target_arch = "arm"))]
+	{
+		a.min(b)
+	}
+}
+
+/// x within [lo, hi]: fmin(fmax(x, lo), hi) (a NaN gives lo)
+#[inline(always)]
+pub fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
+	fmin(fmax(x, lo), hi)
+}
+
 /// the square root, correctly rounded (IEEE 754), in hardware
 #[inline(always)]
 pub fn sqrt(x: f32) -> f32 {
-	#[cfg(all(target_arch = "arm", target_feature = "vfp2"))]
+	#[cfg(target_arch = "arm")]
 	{
 		let r: f32;
 		// SAFETY: one FPU instruction on registers
@@ -51,7 +96,7 @@ pub fn sqrt(x: f32) -> f32 {
 		// SAFETY: SSE is part of x86-64
 		unsafe { _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x))) }
 	}
-	#[cfg(not(any(all(target_arch = "arm", target_feature = "vfp2"), target_arch = "aarch64", target_arch = "x86_64")))]
+	#[cfg(not(any(target_arch = "arm", target_arch = "aarch64", target_arch = "x86_64")))]
 	{
 		soft_sqrt(x)
 	}
@@ -60,7 +105,7 @@ pub fn sqrt(x: f32) -> f32 {
 /// a * b + c with one rounding (IEEE 754 fusedMultiplyAdd), in hardware where there is one
 #[inline(always)]
 pub fn mul_add(a: f32, b: f32, c: f32) -> f32 {
-	#[cfg(all(target_arch = "arm", target_feature = "vfp4"))]
+	#[cfg(target_arch = "arm")]
 	{
 		let mut acc = c;
 		// SAFETY: one FPU instruction on registers (vfma: acc += a * b, fused)
@@ -76,7 +121,7 @@ pub fn mul_add(a: f32, b: f32, c: f32) -> f32 {
 		};
 		r
 	}
-	#[cfg(not(any(all(target_arch = "arm", target_feature = "vfp4"), target_arch = "aarch64")))]
+	#[cfg(not(any(target_arch = "arm", target_arch = "aarch64")))]
 	{
 		soft_mul_add(a, b, c)
 	}
