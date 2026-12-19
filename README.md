@@ -14,8 +14,8 @@ Ways to host and play them:
 
 | | |
 |---|---|
-| `dsp/` | the engines, header only: the contract (`engine.h`), the shared helpers, the UMP profile and decoder, MIDI in, the voice allocator, mono (the player), the preset format (`preset.h`); `engines/<name>.h` traits, `effects/fx.h` |
-| `rust/` | the engines in Rust (`sine`, `reed`, `modal`, `va`, `clarinet`, `brass`, `ep`, `accordion` and `wind` so far), each one `no_std` crate built as a board module and as the PC's component: [docs/rust.md](docs/rust.md) |
+| `dsp/` | the engines, header only: the contract (`engine.h`), the shared helpers, the UMP profile and decoder, MIDI in, the voice allocator, mono (the player), the preset format (`preset.h`), `effects/fx.h`; the engines themselves are Rust (`rust/`) |
+| `rust/` | the engines in Rust (`sine`, `reed`, `modal`, `va`, `clarinet`, `brass`, `ep`, `accordion`, `wind` and `bowed`), each one `no_std` crate built as a board module and as the PC's component: [docs/rust.md](docs/rust.md) |
 | `sdk/` | one library per engine, the contract suite, the renderer (`awva_render`), the docs generator (`awva_docs`), the shell, MIDI files |
 | `presets/` | the factory presets, one file each: `<engine>/NN-<name>.preset.json` (below) |
 | `docs/` | the engines' reference pages and how they work, and playing them with MIDI 2.0 and MPE: [docs/README.md](docs/README.md) |
@@ -70,7 +70,7 @@ A preset is one JSON file, `awva-preset/1` (`dsp/include/awva/preset.h`): the en
 
 A preset survives an engine's versions by name, with no migration code. A value out of range is clamped, a name the engine no longer has is skipped, and a parameter the preset doesn't name gets its default; each is reported. Another engine's preset is refused.
 
-The factory presets are the files in `presets/`, and nothing else: each engine reads its files at compile time (`dsp/include/awva/presets/<engine>.inc`, their texts). A file that lacks a parameter or has one out of range doesn't compile. To change one, edit the file, then run `cmake -P tools/presets_inc.cmake`; the test `presets_inc` fails if that was forgotten. The contract proves that each file, loaded by name, plays bit for bit as the engine's preset.
+The factory presets are the files in `presets/`, and nothing else: each engine reads its files at compile time (`rust/engines/<engine>/src/presets.rs`, their texts). A file that lacks a parameter or has one out of range doesn't compile. To change one, edit the file, then run `cmake -P tools/presets_inc.cmake`; the test `presets_inc` fails if that was forgotten. The contract proves that each file, loaded by name, plays bit for bit as the engine's preset.
 
 The golden renders (`sdk/tests/goldens/renders.txt`, the tests `golden.*`) hash every engine and preset on the scripted performances and on the MIDI phrases (`sdk/tests/goldens/*.ump`: MPE, MIDI 2.0 and a controller's own sensors), and every engine on the phrases in mono and at a control rate of 500 Hz too: a change of any engine's output, or of the MIDI mapping, fails them. After an intended change, `tools/goldens/update.sh <build dir>` rewrites the file, and `awva_render --compare <old.f32>` says by how much the sound moved.
 

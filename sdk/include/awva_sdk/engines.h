@@ -23,7 +23,7 @@ using dsp::NoteControls;
 // one engine (sdk/src/engine_entry.h makes it from the engine's type)
 struct EngineEntry {
 	const EngineInfo* info;
-	const char* header; // the engine's own header in dsp/include/awva, e.g. "voice_va.h"
+	const char* header; // where the engine is: its crate, e.g. "rust/engines/va" (a C++ engine: its header)
 	void* (*create)();  // a zero-filled engine and its memory
 	void (*destroy)(void*);
 	void (*init)(void*, int sample_rate, int voices);

@@ -7,6 +7,7 @@
 #![no_std]
 
 pub use awva_accordion;
+pub use awva_bowed;
 pub use awva_brass;
 pub use awva_clarinet;
 pub use awva_ep;

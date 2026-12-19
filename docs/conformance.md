@@ -17,7 +17,7 @@ ctest --test-dir build/sdk -L soak                     # the long soak (AWVA_SOA
 
 ## How a new engine opts in
 
-Add its traits header, `dsp/include/awva/engines/<name>.h`, or its crate, `rust/engines/<name>` ([rust.md](rust.md)), and configure again. The build makes the engine's library, its contract program (`awva_engine_<name>_contract`) and its component library, and registers every check of both levels for it. The checks read what they need from the engine's `EngineInfo`:
+Add its crate, `rust/engines/<name>` ([rust.md](rust.md)), and configure again. (A project's own engine in C++, as an embedded host builds one with awva's contract, `engine.h`, takes its traits header the same way: its `AWVA_ENGINE_<name>_TRAITS`.) The build makes the engine's library, its contract program (`awva_engine_<name>_contract`) and its component library, and registers every check of both levels for it. The checks read what they need from the engine's `EngineInfo`:
 
 - **its limits:** `tail_seconds` (how soon it is silent and idle after the last release) and `max_voices`;
 - **its inputs:** an input it declares must change its sound in some preset, and an input it doesn't declare must make no difference;
@@ -65,7 +65,7 @@ A check that an engine fails today is listed in `sdk/tests/known_failures.cmake`
 
 ## The engine contract (`contract.<engine>.*`)
 
-Each engine's voices are a build parameter (`AWVA_VOICES_<ENGINE>`: its arrays sized by it; the default is its own, 10 or 16). The suite runs at 10 voices, and again on the engine built and played with 16 (`contract16.<engine>.*`).
+The suite runs at 10 voices, and again at 16 (`contract16.<engine>.*`): at as many as the engine has (`max_voices`), its arrays' size.
 
 | check | what it guarantees |
 |---|---|

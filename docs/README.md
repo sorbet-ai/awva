@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # awva documentation
 
-awva's engines are per-note sound engines: each note gets a pitch and its own continuous controls (pressure, the pressure's rate, a per-note timbre: MIDI 2.0's Registered Per-Note Controller 74, MPE's CC74), and the engine gets global inputs: the sustain pedal and, from a host with a motion sensor, the instrument's motion. They are header-only C++ (`dsp/include/awva/`), the same code on an embedded device and on a PC.
+awva's engines are per-note sound engines: each note gets a pitch and its own continuous controls (pressure, the pressure's rate, a per-note timbre: MIDI 2.0's Registered Per-Note Controller 74, MPE's CC74), and the engine gets global inputs: the sustain pedal and, from a host with a motion sensor, the instrument's motion. They are Rust (`rust/engines/`, [rust.md](rust.md)), one `no_std` crate each: the same code, and the same samples, on an embedded device and on a PC.
 
 - **[Playing with MIDI 2.0 and MPE](midi.md):** how MIDI 2.0, MPE and plain MIDI 1.0 reach the engines' controls.
 - **The engine contract:** `dsp/include/awva/engine.h` (the `VoiceEngine` concept, `EngineInfo`, the memory regions). The SDK's contract suite (`sdk/tests/contract.cpp`) checks every engine against it.

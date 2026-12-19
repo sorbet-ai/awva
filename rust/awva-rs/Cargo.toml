@@ -14,6 +14,7 @@ test = false
 
 [dependencies]
 awva-accordion = { path = "../engines/accordion", features = ["pc"] }
+awva-bowed = { path = "../engines/bowed", features = ["pc"] }
 awva-brass = { path = "../engines/brass", features = ["pc"] }
 awva-clarinet = { path = "../engines/clarinet", features = ["pc"] }
 awva-ep = { path = "../engines/ep", features = ["pc"] }

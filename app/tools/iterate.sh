@@ -87,8 +87,8 @@ git -C "$awva" cat-file -e "$base^{commit}" 2> /dev/null || die "this checkout d
 git -C "$awva" merge-base --is-ancestor "$base" HEAD || die "this checkout isn't on $short or after it (the app plays packages built on it)"
 git -C "$awva" diff --quiet "$base" -- component/include/nsc/nsc.h || die "nsc.h differs from $short's: not a package this app loads"
 
-# the engine: one of the app's awva's (as its dsp/CMakeLists.txt lists them: include/awva/engines/*.h)
-known="$(git -C "$awva" ls-tree --name-only "$base" dsp/include/awva/engines/ | sed -n 's#^.*/\([a-z_0-9]*\)\.h$#\1#p' | tr '\n' ' ')"
+# the engine: one of the app's awva's (as its dsp/CMakeLists.txt lists them: rust/engines/<name>)
+known="$(git -C "$awva" ls-tree --name-only "$base" rust/engines/ | sed -n 's#^rust/engines/\([a-z_0-9]*\)$#\1#p' | tr '\n' ' ')"
 case " $known" in
 *" $engine "*) ;;
 *) die "$engine isn't an engine of awva $short ($known)" ;;
@@ -115,7 +115,7 @@ if [ "$presets_only" = 1 ]; then
   "$py" "$(native "$packer")" package "$(native "$work/p.awvapkg")" --engine "$engine" --label "$label" --presets "$(native "$awva/presets/$engine")" > /dev/null
   cp "$work/p.awvapkg" "$tmp"
 else
-  # the presets into the engine (presets/*.preset.json -> dsp/include/awva/presets/*.inc), then the
+  # the presets into the engine (presets/*.preset.json -> rust/engines/*/src/presets.rs), then the
   # component library: awva's sdk build, with the toolchain the app's built-ins are built with
   run() {
     if [ "$os" = windows ]; then

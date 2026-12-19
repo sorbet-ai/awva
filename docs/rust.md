@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Engines in Rust
 
-The engines are moving from C++ (`dsp/include/awva`) to Rust (`rust/`), one engine at a time: `sine`, `reed`, `modal`, `va`, `clarinet`, `brass`, `ep`, `accordion` and `wind` so far. An engine in Rust is one `no_std` crate. It builds as an embedded host's board module and as the PC's component, behind the same C ABI (`component/include/nsc/nsc.h`, ABI 8). Hosts can't tell the two kinds apart: they load components.
+The engines are Rust (`rust/`): sine, reed, modal, va, clarinet, brass, ep, accordion, wind and bowed, each moved from its C++ (`dsp/include/awva/voice_<name>.h`) one at a time with the same arithmetic. The C++ contract (`engine.h`, `adapter.h`, `nsc/shim.h`) stays for an embedded host's own engine (the firmware's strisy), and the tests check it on engines of their own (`sdk/tests/test_engines.h`). An engine in Rust is one `no_std` crate. It builds as an embedded host's board module and as the PC's component, behind the same C ABI (`component/include/nsc/nsc.h`, ABI 8). Hosts can't tell the two kinds apart: they load components.
 
 ## The workspace
 
@@ -59,6 +59,7 @@ Each Rust engine against the C++ engine it replaced:
 | ep | identical, 1,120 renders (0 dB, no sample different) | 14,408 → 14,020 (the worst presets; every preset −4.6% to +4.6%: pianet 12,208 → 12,772) | 28,656 → 32,120 B | 396 → 528 B | `f1804558d91cd30e` … `594cc38fd6ee39b7` (presets 0 to 13) |
 | accordion | identical, 720 renders (0 dB, no sample different) | 32,564 → 34,280 (master, +5.3%; every preset +2.5% to +5.3%) | 28,472 → 27,796 B | 412 → 528 B | `ff119ddb99ca75cc` … `102909125dea9dc3` (presets 0 to 8) |
 | wind | identical, 720 renders (0 dB, no sample different) | 17,420 → 19,068 (bass clarinet, +9.5%; every preset +3.6% to +9.5%) | 30,928 → 30,900 B | 600 → 492 B | `631946d8f5c05644` … `5a604fb7842a24ee` (presets 0 to 8) |
+| bowed | identical, 720 renders (0 dB, no sample different) | 25,752 → 27,572 (pizzicato, +7.1%; every preset +6.4% to +7.1%) | 27,576 → 30,432 B | 404 → 536 B | `c907e7fbadea7326` … `3aa431a81dfd59d7` (presets 0 to 8) |
 
 - **One golden.** A Rust module's board render hashes the same as the PC's, and so the same as the C++ engine on the PC: one golden for the board and the PC. The C++ modules' board renders differ from the PC's, because GCC contracts multiply-adds there.
 - **Size against speed.** With `opt-level = "s"`, sine's image is 6,180 B, but it costs 15% more instructions, which is over the gate. So the crates build at `opt-level = 3`.

@@ -4,8 +4,9 @@
 #
 # Job "test" (Linux: GCC; macOS: universal, arm64 + x86_64; Windows: clang): the SDK and the
 # components built, their tests (not the soak: ctest -L soak), the examples (-V: their hashes in
-# the log, to compare across OSes), then the factory presets' and the parameters' text .inc files
-# (and docs/icons.md) written again on this OS: the same bytes as in the repository.
+# the log, to compare across OSes), then the factory presets and the parameters' text (the engines'
+# presets.rs and param_text.rs, the component's .inc, docs/icons.md) written again on this OS: the
+# same bytes as in the repository.
 # Usage: ci/test.sh        JOBS: the build's parallel jobs (default: the CPU count)
 # shellcheck source=ci/lib.sh
 . "$(dirname "$0")/lib.sh"
@@ -30,4 +31,4 @@ ctest --test-dir build/sdk --output-on-failure -j 4 -LE "example|soak"
 ctest --test-dir build/sdk --output-on-failure -L example -V
 cmake -P tools/presets_inc.cmake
 cmake -P tools/param_text.cmake
-git diff --exit-code -- dsp/include/awva/presets dsp/include/awva/param_text docs/icons.md rust/engines
+git diff --exit-code -- dsp/include/awva/param_text docs/icons.md rust/engines
