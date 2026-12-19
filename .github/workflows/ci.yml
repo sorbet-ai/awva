@@ -16,8 +16,14 @@
 # Plugin signing and notarization are written in but off: SIGNING below, 'true' once the secrets exist
 # (plugins/README.md, "Signing"; plugins/tools/sign.sh and notarize.sh name them).
 name: ci
-on: [push] # every branch is in this repository, so a pull request shows its branch's push run
-concurrency: # a newer push to a branch cancels the run it supersedes (main's runs all finish)
+# Runs on a push to main, a tag v*, and a pull request (its branch's pushes run as the pull request:
+# a branch without one runs nothing, so no work in progress mails a failed or cancelled run).
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+concurrency: # a newer push to a pull request cancels the run it supersedes (main's runs all finish)
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 permissions:
