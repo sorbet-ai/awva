@@ -88,8 +88,8 @@ draws those two without it.
   `assets/icons`, `docs/icons.md`: a concept, or a concept with a modifier mark over a knockout of the
   background): 14 px under a knob, 16 px in a row, in the name's colour (text2), 1.5 lines on the
   24 grid with round ends and joins. `awva-gen` turns awva's SVGs (`assets/icons`) into the
-  app's `awva-app/src/param_icons.rs` and the editor's `plugins/include/awva_plugin/param_icons.h` (a test
-  fails if either is stale), so both draw the same shapes. An engine without its text shows no icon.
+  app's `awva-app/src/param_icons.rs` and the editor's `plugins/awva-plugin/src/editor/param_icons.rs` (a
+  test fails if either is stale), so both draw the same shapes. An engine without its text shows no icon.
 - **Parameter tooltip**: resting 350 ms on a knob, a switch or a row's name shows the parameter's
   label (`small`, 600) and its hover text (`small`) under it: bg1, hairline, shadow, radiusSmall,
   at most 300 px wide; it goes when the pointer leaves or presses.
@@ -183,15 +183,17 @@ Its preset picker, heroes, "Every parameter", theme and footer (CPU, voices) are
 
 ## 6. The plugin editor
 
-The plugins' editor (`plugins/src/editor/`) is drawn natively to this document, not with the app's
-GPUI, which can't draw into a window a host gives it: Direct2D and DirectWrite in a child window on
-Windows, Core Graphics and Core Text in an NSView on macOS, the same layout and painting code on
-both (`editor.cpp`, through a small canvas). Each binary registers its own window class (Windows) or
-makes its own view class at run time (macOS), so any number of awva plugins share a host safely.
+The plugins' editor (`plugins/awva-plugin/src/editor/`) is drawn to this document in Rust, not with
+the app's GPUI, which can't draw into a window a host gives it: a baseview child window of the
+host's (an HWND, an NSView, an X11 window), painted on the CPU with tiny-skia, its type set from DM
+Sans by rustybuzz; one layout and painting code (`editor/mod.rs`, through a small canvas) and the
+same pixels on every OS. Each window has its own class, so any number of awva plugins share a host
+safely.
 
 The tokens of section 2 have one source, `design/tokens.json`: `cargo run -p awva-gen` (in app/)
-writes the app's `awva-app/src/tokens.rs` and the editor's `include/awva_plugin/design_tokens.h`
-from it, and a test fails if either is stale. The editor embeds DM Sans and the logo, so it looks
+writes the app's `awva-app/src/tokens.rs` and the editor's `plugins/awva-plugin/src/editor/tokens.rs`
+from it (and the plugins' test hosts' `plugins/tests/design_tokens.h`), and a test fails if any is
+stale. The editor embeds DM Sans and the logo, so it looks
 the same in every host and installs nothing.
 
 | plugin editor | light | dark |

@@ -26,8 +26,14 @@ the release archive's licenses/ directory):
   (github.com/sorbet-ai/miniaudio), Copyright 2025 David Reid, public domain or MIT No Attribution.
   On Windows the app ships Microsoft's Windows MIDI Services SDK (Windows.Devices.Midi2.dll, .pri),
   Copyright (c) Microsoft Corporation, MIT.
-- On Linux the binaries link the system's libX11 (MIT), cairo (LGPL-2.1 or MPL-1.1) and FreeType
-  (FreeType License or GPL-2.0) dynamically; none of them is in the archive.
+- The plugins' Rust crates (plugins/Cargo.lock: clack, baseview, softbuffer, tiny-skia, rustybuzz,
+  ttf-parser, png and their dependencies), each under its own permissive licence (MIT, Apache-2.0,
+  BSD-2-Clause, BSD-3-Clause, Zlib, ISC, Unicode-3.0): licenses/rust/ has each crate's licence
+  files, and CRATES.md lists them with their licences.
+- DM Sans (the plugins' editor's font, in the binaries: app/assets/fonts), Copyright 2014 The DM
+  Sans Project Authors, SIL Open Font License 1.1 (licenses/DMSans-OFL.txt).
+- On Linux the plugins load the system's libX11, libX11-xcb, libxcb and xkbcommon (MIT) at run
+  time; none of them is in the archive.
 
 None of the binaries contains GPL code.
 

@@ -3,6 +3,7 @@
 # The engines in Rust for CMake (docs/rust.md). Included by dsp/CMakeLists.txt; gives
 #   AWVA_RUST_DIR        this workspace
 #   AWVA_RUST_ENGINES    the engines: every rust/engines/<name>/Cargo.toml
+#   awva_rust_version()  the version the components report (AWVA_VERSION, else git's)
 #   awva_rust_library()  the target awva_rs: every engine for this PC in one static library
 #                        (cargo build -p awva-rs), built at every build (cargo itself skips what is
 #                        up to date). Its symbols: awva_<name>_full, awva_<name>_package and
@@ -50,18 +51,8 @@ function(awva_rust_triples out)
   set(${out} "${r}" PARENT_SCOPE)
 endfunction()
 
-function(awva_rust_library)
-  if(TARGET awva_rs)
-    return()
-  endif()
-  if(NOT AWVA_CARGO)
-    find_program(AWVA_CARGO cargo HINTS "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin")
-  endif()
-  if(NOT AWVA_CARGO)
-    message(FATAL_ERROR "no cargo: the engines in Rust need it (rustup.rs; AWVA_CARGO=<path>)")
-  endif()
-  set(AWVA_CARGO_JOBS 4 CACHE STRING "cargo's parallel jobs")
-  # the version the components report: the C++ components' (component/CMakeLists.txt), else git's
+# the version the components report: the C++ components' (component/CMakeLists.txt), else git's
+function(awva_rust_version out)
   set(ver "${AWVA_VERSION}")
   if(NOT ver)
     find_package(Git QUIET)
@@ -73,6 +64,21 @@ function(awva_rust_library)
   if(NOT ver)
     set(ver unknown)
   endif()
+  set(${out} "${ver}" PARENT_SCOPE)
+endfunction()
+
+function(awva_rust_library)
+  if(TARGET awva_rs)
+    return()
+  endif()
+  if(NOT AWVA_CARGO)
+    find_program(AWVA_CARGO cargo HINTS "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin")
+  endif()
+  if(NOT AWVA_CARGO)
+    message(FATAL_ERROR "no cargo: the engines in Rust need it (rustup.rs; AWVA_CARGO=<path>)")
+  endif()
+  set(AWVA_CARGO_JOBS 4 CACHE STRING "cargo's parallel jobs")
+  awva_rust_version(ver)
   awva_rust_triples(triples)
   # the pinned toolchain (rust-toolchain.toml) and this build's targets, installed when missing
   find_program(AWVA_RUSTUP rustup HINTS "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin")

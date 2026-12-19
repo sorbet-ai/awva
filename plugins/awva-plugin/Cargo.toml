@@ -1,0 +1,93 @@
+# SPDX-FileCopyrightText: 2026 Sorbet AI
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "awva-plugin"
+description = "the awva plugins: any awva engine component as a CLAP instrument, with its editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+test = true
+
+[dependencies]
+awva-component = { path = "../../rust/awva-component" }
+clack-plugin = "=0.2.0"
+clack-extensions = { version = "=0.2.0", features = ["clack-plugin", "audio-ports", "clap-wrapper", "gui", "note-ports", "params", "preset-discovery", "raw-window-handle_06", "state", "tail", "voice-info"] }
+baseview = "=0.4.2"
+softbuffer = { version = "=0.4.8", default-features = false, features = ["x11", "x11-dlopen"] }
+tiny-skia = { version = "=0.12.0", default-features = false, features = ["std", "simd", "png-format"] }
+rustybuzz = "=0.20.1"
+clap-sys = "=0.5.0"
+keyboard-types = { version = "0.8.3", default-features = false }
+raw-window-handle = "0.6.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Registry", "Win32_Foundation"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSAppearance", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString"] }
+
+# every engine, for its plugin (an example below) and editor_shot
+[dev-dependencies]
+awva-accordion = { path = "../../rust/engines/accordion", features = ["pc"] }
+awva-bowed = { path = "../../rust/engines/bowed", features = ["pc"] }
+awva-brass = { path = "../../rust/engines/brass", features = ["pc"] }
+awva-clarinet = { path = "../../rust/engines/clarinet", features = ["pc"] }
+awva-ep = { path = "../../rust/engines/ep", features = ["pc"] }
+awva-modal = { path = "../../rust/engines/modal", features = ["pc"] }
+awva-reed = { path = "../../rust/engines/reed", features = ["pc"] }
+awva-sine = { path = "../../rust/engines/sine", features = ["pc"] }
+awva-va = { path = "../../rust/engines/va", features = ["pc"] }
+awva-wind = { path = "../../rust/engines/wind", features = ["pc"] }
+
+# each engine's plugin: a static library with its clap_entry (CMakeLists.txt links it as the CLAP,
+# the VST3 and the AU). A new engine is one more here and in engines/.
+[[example]]
+name = "awva_plugin_accordion"
+path = "engines/accordion.rs"
+crate-type = ["staticlib"]
+[[example]]
+name = "awva_plugin_bowed"
+path = "engines/bowed.rs"
+crate-type = ["staticlib"]
+[[example]]
+name = "awva_plugin_brass"
+path = "engines/brass.rs"
+crate-type = ["staticlib"]
+[[example]]
+name = "awva_plugin_clarinet"
+path = "engines/clarinet.rs"
+crate-type = ["staticlib"]
+[[example]]
+name = "awva_plugin_ep"
+path = "engines/ep.rs"
+crate-type = ["staticlib"]
+[[example]]
+name = "awva_plugin_modal"
+path = "engines/modal.rs"
+crate-type = ["staticlib"]
+[[example]]
+name = "awva_plugin_reed"
+path = "engines/reed.rs"
+crate-type = ["staticlib"]
+[[example]]
+name = "awva_plugin_sine"
+path = "engines/sine.rs"
+crate-type = ["staticlib"]
+[[example]]
+name = "awva_plugin_va"
+path = "engines/va.rs"
+crate-type = ["staticlib"]
+[[example]]
+name = "awva_plugin_wind"
+path = "engines/wind.rs"
+crate-type = ["staticlib"]
+
+# the editor rendered offscreen to PNGs, every view in both themes (ctest plugin.editor_shot.<engine>)
+[[example]]
+name = "editor_shot"
+path = "engines/editor_shot.rs"

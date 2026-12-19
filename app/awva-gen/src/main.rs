@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // One source for the app's look and the plugins' editor's, so the two never drift:
-//   the design tokens (app/design/tokens.json)  -> app/awva-app/src/tokens.rs and
-//                                                  plugins/include/awva_plugin/design_tokens.h
+//   the design tokens (app/design/tokens.json)  -> app/awva-app/src/tokens.rs,
+//                                                  plugins/awva-plugin/src/editor/tokens.rs and
+//                                                  plugins/tests/design_tokens.h (the test hosts')
 //   the parameters' icons (assets/icons/*.svg)  -> app/awva-app/src/param_icons.rs and
-//                                                  plugins/include/awva_plugin/param_icons.h
+//                                                  plugins/awva-plugin/src/editor/param_icons.rs
 //
-//   cargo run -p awva-gen          (in app/: writes the four files)
+//   cargo run -p awva-gen          (in app/: writes the five files)
 //   cargo test -p awva-gen         (checks they are current)
 //
 // Each icon becomes a list of shapes on its 24 x 24 grid, drawn with round caps and joins at a
@@ -34,9 +35,10 @@ pub fn outputs() -> Vec<(&'static str, String)> {
 	let i = icons::read(&root().join("assets/icons"));
 	vec![
 		("app/awva-app/src/tokens.rs", tokens::rust(&t)),
-		("plugins/include/awva_plugin/design_tokens.h", tokens::cpp(&t)),
+		("plugins/awva-plugin/src/editor/tokens.rs", tokens::plugin_rust(&t)),
+		("plugins/tests/design_tokens.h", tokens::cpp(&t)),
 		("app/awva-app/src/param_icons.rs", icons::rust(&i)),
-		("plugins/include/awva_plugin/param_icons.h", icons::cpp(&i)),
+		("plugins/awva-plugin/src/editor/param_icons.rs", icons::rust(&i)),
 	]
 }
 

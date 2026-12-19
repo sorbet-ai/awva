@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # The Linux jobs "plugins" and "app" of .github/workflows/ci.yml on a PC (ci/local.sh): the
-# ubuntu-24.04 runner's OS with what those jobs install (their apt packages: the app's GPUI needs
+# ubuntu-24.04 runner's OS with what those jobs install (their apt packages: the plugins' editor
+# loads libX11, libxcb and xkbcommon at run time; the app's GPUI needs
 # Fontconfig, Wayland, xkbcommon, XCB and Vulkan, and Mesa's software Vulkan draws its screenshots;
 # CMake as on the runner image; the Rust of rust/rust-toolchain.toml), so ci/plugins.sh and
 # ci/app.sh run here as they do there.
@@ -15,7 +16,8 @@ ARG RUST_VERSION=1.100.1
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       build-essential ca-certificates clang curl file git ninja-build pkg-config python3 unzip xz-utils \
-      libx11-dev libcairo2-dev libfreetype-dev xvfb xauth libasound2-dev libgtk-3-dev liblzma-dev libxi-dev \
+      libx11-dev libx11-xcb1 libxkbcommon-x11-0 libcairo2-dev libfreetype-dev xvfb xauth libasound2-dev libgtk-3-dev \
+      liblzma-dev libxi-dev \
       libstdc++-14-dev \
       libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libvulkan1 mesa-vulkan-drivers \
  && rm -rf /var/lib/apt/lists/*

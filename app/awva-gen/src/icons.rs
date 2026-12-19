@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The parameters' icons (assets/icons/*.svg) as shapes on their 24 grid (main.rs says how they
-// are encoded), for the app's Rust and the plugins' editor's C++.
+// are encoded), for the app's Rust and the plugins' editor's.
 use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::fmt::Write as _;
@@ -308,11 +308,6 @@ fn dashed(l: &[[f64; 2]], pattern: &[f64]) -> Vec<Vec<[f64; 2]>> {
 	out
 }
 
-/// a number as the C++ header writes it
-fn cf(v: f64) -> String {
-	if v == v.round() { format!("{v:.0}.0f") } else { format!("{v}f") }
-}
-
 pub fn rust(icons: &Icons) -> String {
 	let mut b = String::new();
 	b += "// GENERATED from assets/icons/*.svg by app/awva-gen: do not edit.\n";
@@ -327,32 +322,5 @@ pub fn rust(icons: &Icons) -> String {
 		writeln!(b, "    ({name:?}, &[{}]),", v.join(", ")).unwrap();
 	}
 	b += "];\n";
-	b
-}
-
-pub fn cpp(icons: &Icons) -> String {
-	let mut b = String::new();
-	b += "// GENERATED from assets/icons/*.svg by app/awva-gen: do not edit.\n";
-	b += "// SPDX-FileCopyrightText: 2026 Sorbet AI\n";
-	b += "// SPDX-License-Identifier: Apache-2.0\n";
-	b += "//\n";
-	b += "// The parameters' icons as shapes on their 24 grid: 0 n points.. a polyline, 1 cx cy r a circle,\n";
-	b += "// 2 cx cy r a disc (round caps and joins, lines 1.5 grid units wide).\n";
-	b += "#pragma once\n\n#include <cstring>\n\nnamespace awva_icons {\n\n";
-	b += "struct Icon {\n\tconst char* name;\n\tconst float* shapes;\n\tint count;\n};\n\n";
-	for (k, (_, s)) in icons.iter().enumerate() {
-		let v: Vec<String> = s.iter().map(|v| cf(*v)).collect();
-		writeln!(b, "inline constexpr float kShapes{k}[] = {{{}}};", v.join(", ")).unwrap();
-	}
-	b += "\ninline constexpr Icon kIcons[] = {\n";
-	for (k, (name, s)) in icons.iter().enumerate() {
-		writeln!(b, "\t{{\"{name}\", kShapes{k}, {}}},", s.len()).unwrap();
-	}
-	b += "};\n\n";
-	b += "// an icon by its name (\"level\", \"mod-pedal\"); nullptr if there is none\n";
-	b += "inline const Icon* find(const char* name, size_t len) {\n";
-	b += "\tfor (const Icon& i : kIcons)\n";
-	b += "\t\tif (std::strlen(i.name) == len && std::strncmp(i.name, name, len) == 0) return &i;\n";
-	b += "\treturn nullptr;\n}\n\n} // namespace awva_icons\n";
 	b
 }

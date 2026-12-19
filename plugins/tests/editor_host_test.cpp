@@ -4,10 +4,11 @@
 // The editor as a host sees it:
 //   editor_host_test PLUGIN.clap
 // The CLAP gui extension: the API, the size, resizing to the minimum. On Windows the editor goes
-// into a hidden window and a knob is dragged with the mouse (window messages): the next process()
-// must give the host a gesture begin, the value and a gesture end for that parameter, and the
-// plugin must have the new value. On Linux (an X server, e.g. Xvfb) the editor goes into the host's
-// window, made on the host's own X connection, which stays open for the whole run as a host's does.
+// into a hidden window and a knob is dragged with the mouse (window messages: the pointer moves onto
+// it, presses, drags, lets go): the next process() must give the host a gesture begin, the value and
+// a gesture end for that parameter, and the plugin must have the new value. On Linux (an X server,
+// e.g. Xvfb) the editor goes into the host's window, made on the host's own X connection, which stays
+// open for the whole run as a host's does.
 // On macOS: create and destroy (no window). Opens no audio device.
 #if defined(_WIN32) && !defined(NOMINMAX)
 #define NOMINMAX
@@ -27,7 +28,7 @@
 #include <dlfcn.h>
 #endif
 
-#include "awva_plugin/design_tokens.h"
+#include "design_tokens.h"
 
 #if !defined(_WIN32) && !defined(__APPLE__)
 #include <X11/Xlib.h>
@@ -148,9 +149,12 @@ int main(int argc, char** argv) {
 	HWND parent = CreateWindowExW(0, L"STATIC", L"host", WS_OVERLAPPEDWINDOW, 0, 0, 900, 600, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
 	clap_window win = {CLAP_WINDOW_API_WIN32, {}};
 	win.win32 = parent;
-	check(gui->set_parent(p, &win) && gui->show(p), "attached to the host's window");
+	check(gui->set_parent(p, &win), "attached to the host's window");
 	HWND child = FindWindowExW(parent, nullptr, nullptr, nullptr);
 	check(child != nullptr, "the editor's window is the host window's child");
+	// (shown from the start: a host may never call show())
+	check(child && (GetWindowLongW(child, GWL_STYLE) & WS_VISIBLE), "the editor's window shows once attached");
+	check(gui->show(p), "shown");
 	if (child) {
 		// the first hero knob: the layout of editor.cpp at 760 points wide (the body's column, the
 		// sound's name and summary, then the knobs)
@@ -165,7 +169,8 @@ int main(int argc, char** argv) {
 			params->get_info(p, i, &info);
 			params->get_value(p, info.id, &before[i]);
 		}
-		SendMessageW(child, WM_PAINT, 0, 0); // (a host shows it before anyone clicks: the layout is the paint's)
+		SendMessageW(child, WM_PAINT, 0, 0); // (a host shows it before anyone clicks)
+		SendMessageW(child, WM_MOUSEMOVE, 0, MAKELPARAM(x, y)); // (the pointer comes to the knob, then presses)
 		SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
 		SendMessageW(child, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(x, y - 60));
 		SendMessageW(child, WM_LBUTTONUP, 0, MAKELPARAM(x, y - 60));

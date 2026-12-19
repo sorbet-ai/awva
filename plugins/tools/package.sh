@@ -5,7 +5,8 @@
 # The release archive of this platform's build: dist/awva-plugins-<version>-<platform>.zip (dist/ at
 # the repository's root), with
 #   CLAP/awva_<engine>.clap   VST3/awva_<engine>.vst3   AU/awva_<engine>.component (macOS)
-#   LICENSE NOTICE README.md
+#   LICENSE NOTICE README.md, and licenses/: every licence the binaries are under, the Rust crates'
+#   in licenses/rust/ (tools/rust_licenses.py)
 # (macOS: ditto, which keeps the bundles' signatures as they are.) Prints the archive's path.
 # Usage: tools/package.sh PLATFORM      (e.g. windows-x64, macos-universal)
 set -euo pipefail
@@ -39,6 +40,9 @@ sed -n '1,/\*\//p' "$W/libs/fmt/fmt/format.h" > "$L/fmt-LICENSE.txt"
 cp "$D/vst3sdk-3.8.0/LICENSE.txt" "$L/vst3sdk-LICENSE.txt"
 cp "$W/libs/psl/README.md" "$L/presonus-plugin-extensions-README.md" # (public domain)
 if [ "$(uname -s)" = Darwin ]; then cp "$D/AudioUnitSDK-1.1.0/LICENSE.txt" "$L/AudioUnitSDK-LICENSE.txt"; fi
+cp "$ROOT/app/assets/fonts/DMSans-OFL.txt" "$L/DMSans-OFL.txt" # (the editor's font, in the binaries)
+# the Rust crates the plugins are built from: licenses/rust/ (CRATES.md lists them)
+"$(command -v python3 || command -v python)" -I "$HERE/tools/rust_licenses.py" "$L"
 if [ "$(uname -s)" = Darwin ]; then
   (cd "$ROOT/dist" && ditto -c -k --keepParent "$name" "$name.zip")
 else

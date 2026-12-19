@@ -6,7 +6,7 @@
   - CLAP on Windows, macOS and Linux;
   - VST3 on Windows, macOS and Linux;
   - AUv2 on macOS.
-- **Platforms:** Windows x64; macOS 11 or later, universal (arm64 and x86_64); Linux x64 (built and tested on Ubuntu 24.04; it needs libX11, cairo and FreeType, which every desktop has).
+- **Platforms:** Windows x64; macOS 11 or later, universal (arm64 and x86_64); Linux x64 (built and tested on Ubuntu 24.04; the editor loads libX11, libxcb and xkbcommon at run time, which every X11 desktop has).
 - **Input:** per-note expression in every format, by each format's own events (see [Expressive input](#expressive-input)):
   - CLAP: notes with per-note pressure, tuning and brightness expressions; MIDI 2.0 (UMP, the preferred dialect); MIDI 1.0 and MPE;
   - VST3: notes with poly pressure and the tuning and brightness note expressions; MPE through the MIDI controllers of all 16 channels;
@@ -14,17 +14,17 @@
 
   A note plays on its own MIDI channel, with its own id, so any number of notes can overlap. The engine's voice allocator takes over the oldest voice when it runs out. Each CLAP note gets one NOTE_END, when the engine hands the note back.
 - **Output:** stereo; a mono engine is on both channels.
-- **Editor:** the awva app's screen, drawn natively (Direct2D and DirectWrite on Windows, Core
-  Graphics and Core Text on macOS, an X11 window drawn with cairo and FreeType on Linux, run by the
-  host's event loop: CLAP posix-fd-support and timer-support) to `../app/DESIGN.md`: the presets, the hero knobs, every
-  parameter, mono, light and dark. Its changes reach the host as CLAP gestures and values (so a
-  DAW records them as automation), through the VST3's and the AU's views as well (clap-wrapper).
-  The design tokens are generated with the app's from one file (`../app/design/tokens.json` ->
-  `include/awva_plugin/design_tokens.h`); the font (DM Sans, OFL) and the logo are in the binary,
-  and nothing is installed. The theme follows the OS unless chosen in the editor (on Linux the
+- **Editor:** the awva app's screen, to `../app/DESIGN.md`: the presets, the hero knobs, every
+  parameter, mono, light and dark. It is a child window of the host's (baseview: an HWND on Windows,
+  an NSView on macOS, an X11 window on Linux, on a thread of its own there), painted on the CPU
+  with tiny-skia, its type set from DM Sans by rustybuzz, the same pixels on every OS. Its changes
+  reach the host as CLAP gestures and values (so a DAW records them as automation), through the
+  VST3's and the AU's views as well (clap-wrapper). The design tokens are generated with the app's
+  from one file (`../app/design/tokens.json` -> `awva-plugin/src/editor/tokens.rs`); the font
+  (DM Sans, OFL) and the logo are in the binary, and nothing is installed. The theme follows the OS unless chosen in the editor (on Linux the
   OS's is taken as light), for every awva plugin (`<app data>/awva/plugin-editor.json`;
   Linux: `~/.config/awva/plugin-editor.json`). `ctest -R editor_shot` renders it offscreen in both
-  themes (`build/editor_shots/`).
+  themes (`build/editor_shots/`: awva-plugin's example `editor_shot`).
 - **Presets:** each engine's factory presets, in their order, in every format:
   - CLAP: preset-discovery, with the factory presets as the plugin's location, and preset-load;
   - VST3: the plugin's preset list, the program list of its root unit;
@@ -33,7 +33,7 @@
   A preset file (`awva-preset/1`, `.preset.json`, as in awva's `presets/`) loads through CLAP preset-load from its path.
 - **State:** a project saves the sound as an `awva-preset/1` file, and a project restores it exactly. It also stores the output level, mono and the factory preset the sound started from (see below).
 
-All the plugins come from one generic source, `src/plugin*.cpp` (its parts: `src/plugin.h`), which sees only CLAP and awva's engine component ABI (`nsc/nsc.h`). Each engine's component is linked in, built by awva's `awva_add_component(<target> <engine> STATIC)`. The plugin takes everything it shows from the component's descriptor: the name, summary, parameters, factory presets, voices and tail. clap-wrapper makes the VST3 and the AU from the same code.
+All the plugins come from one generic plugin in Rust, `awva-plugin/` (its parts: `awva-plugin/src/lib.rs`), which sees only CLAP (through clack) and awva's engine component ABI (`nsc.h`, as `../rust/awva-component`'s types). Each engine's plugin is a static library of it with that engine's component (`awva-plugin/engines/<engine>.rs`, an example of the crate: `awva_plugin::export!`), and CMake links it as the CLAP, and through clap-wrapper as the VST3 and the AU. The plugin takes everything it shows from the component's descriptor: the name, summary, parameters, factory presets, voices and tail.
 
 ## The standalone app
 
@@ -96,10 +96,10 @@ A state from another engine, or text that isn't a preset, is refused.
 
 ## Building
 
-You need CMake 3.25 or later, Ninja, Python 3, git and, for the validators, Rust 1.95 or later, plus one of:
+You need CMake 3.25 or later, Ninja, Python 3, git and rustup (the plugins' Rust is pinned by `rust-toolchain.toml`, which rustup installs; the validators need Rust 1.95 or later), plus one of:
 - **Windows:** Visual Studio 2022 (its libraries) and LLVM clang.
-- **macOS:** Xcode and Homebrew's cmake and ninja.
-- **Linux:** clang, pkg-config and the X11, cairo and FreeType headers (Ubuntu: `ninja-build clang pkg-config libx11-dev libcairo2-dev libfreetype-dev`; `xvfb` to run the proofs and pluginval without a display).
+- **macOS:** Xcode's command line tools and Homebrew's cmake and ninja.
+- **Linux:** clang, pkg-config and the X11 headers (Ubuntu: `ninja-build clang pkg-config libx11-dev`, and at run time `libx11-xcb1 libxkbcommon-x11-0`; `xvfb` to run the proofs and pluginval without a display).
 
 From the repository's root (a clone of github.com/sorbet-ai/awva):
 
@@ -112,7 +112,7 @@ plugins/tools/package.sh windows-x64   # or macos-universal, linux-x64: dist/awv
 
 `ci/plugins.sh` runs all of it as CI does, the app's build, tests and smoke run too.
 
-**The engines** are this repository's (`dsp/`, `sdk/`, `component/`, `presets/`): an engine change is in the plugins' and the app's next build, and the same commit's CI proves them against it (the proofs below, and `app.<engine>.equals_plugin`). There is no pin to bump.
+**The engines** are this repository's (`rust/`, `sdk/`, `component/`, `presets/`): an engine change is in the plugins' and the app's next build, and the same commit's CI proves them against it (the proofs below, and `app.<engine>.equals_plugin`). There is no pin to bump.
 
 **Dependencies:** `fetch_deps.sh` puts each one in its own directory under `plugins/deps/`. Each is checked against a pinned commit or SHA-256. clap-wrapper and clap-validator are git submodules under `plugins/third_party/`, pinned to commits of Sorbet AI's forks ([docs/forked_dependencies.md](docs/forked_dependencies.md)); so is the app's ioquay (`app/core/third_party/ioquay`). They are `update = none` in `.gitmodules`, so a project that takes awva as a submodule (a firmware, recursively) never fetches them: `fetch_deps.sh` checks them out (`git submodule update --init --checkout`) and builds clap-validator from its source.
 
@@ -205,7 +205,7 @@ The last run gave the same result on Windows, macOS and Linux (pluginval and the
 
 | engine | clap-validator (fork of 0.4.1), every test | pluginval 1.0.4, strictness 10 (VST3) | auval -strict (AU) |
 |---|---|---|---|
-| all 9 engines | pass | pass | pass |
+| all 10 engines | pass | pass | pass (0 warnings) |
 
 clap-validator runs all its tests, the preset-discovery ones included. It is built from Sorbet AI's fork, and clap-wrapper is a fork too: [docs/forked_dependencies.md](docs/forked_dependencies.md) lists their changes. The plugins refuse sample rates outside the engines' own range (`min_rate` .. `max_rate`, 11.025 to 192 kHz), as CLAP allows; the validator skips those rates, and the info proof checks the range.
 
@@ -252,6 +252,8 @@ Each archive holds the licence texts in `licenses/`.
 | awva (engines, component, SDK) | this repository | every binary | Apache-2.0; includes fastapprox's fastpow2 (BSD-3-Clause) and Faust fast.lib coefficients (Apache-2.0) |
 | CLAP SDK | 1.2.10 | every binary (headers) | MIT |
 | clap-wrapper (with fmt and the PreSonus extensions header) | Sorbet AI's fork of 0.17.0 (`third_party/clap-wrapper`) | VST3, AU | MIT (fmt: MIT; PreSonus header: public domain) |
+| the plugin's Rust crates: clack (CLAP), baseview (the editor's window), softbuffer, tiny-skia, rustybuzz and ttf-parser, png, and theirs | `Cargo.lock` | every binary | MIT, Apache-2.0, BSD-2/3-Clause, Zlib, ISC, Unicode-3.0 (each crate's: the archive's `licenses/rust/CRATES.md`) |
+| DM Sans (the editor's font) | `../app/assets/fonts` | every binary | OFL-1.1 |
 | VST3 SDK (base, pluginterfaces, public.sdk) | 3.8.0 (build 66) | VST3 | MIT |
 | AudioUnitSDK | 1.1.0 | AU | Apache-2.0 |
 | doctest | awva's `third_party/doctest` | tests only | MIT |

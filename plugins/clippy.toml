@@ -1,0 +1,4 @@
+# SPDX-FileCopyrightText: 2026 Sorbet AI
+# SPDX-License-Identifier: Apache-2.0
+# (the editor's canvas draws an arc from its centre, radius, start, sweep, colour and width)
+too-many-arguments-threshold = 10

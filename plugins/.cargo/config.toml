@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: 2026 Sorbet AI
+# SPDX-License-Identifier: Apache-2.0
+# Windows: the static C runtime, as the plugins' C++ (clap-wrapper's) is built with
+# (CMakeLists.txt: CMAKE_MSVC_RUNTIME_LIBRARY): one runtime in each plugin
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -1,0 +1,7 @@
+/* SPDX-FileCopyrightText: 2026 Sorbet AI
+ * SPDX-License-Identifier: Apache-2.0
+ * A plugin module on Linux exports clap_entry alone, and a VST3 its own entry points (clap-wrapper) */
+{
+  global: clap_entry; GetPluginFactory; ModuleEntry; ModuleExit;
+  local: *;
+};

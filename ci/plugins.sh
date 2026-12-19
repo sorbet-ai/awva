@@ -6,12 +6,14 @@
 # engines, and the app's core against them (the app's UI, bundle and archive: job "app", ci/app.sh).
 #   1. The dependencies and the validators (plugins/fetch_deps.sh --validators: the submodules, the
 #      SDKs, clap-validator built from its fork's source, pluginval).
-#   2. Every engine as CLAP, VST3 and (macOS) AU, and the app's core (plugins/build.sh build).
-#   3. The bit-identity proofs (ctest -L plugin), the CPU load and latency table with its check
-#      (awva_bench), and the app's core checks (ctest -L app: app.<engine>.equals_plugin, every
-#      engine's output against its CLAP's, bit for bit).
-#   4. clap-validator and pluginval (strictness 10) on the plugins, on macOS auval -strict.
-#   5. With SIGNING=true the plugins signed (plugins/tools/sign.sh), the release archive
+#   2. The plugin in Rust (plugins/awva-plugin, the pinned Rust of plugins/rust-toolchain.toml):
+#      rustfmt, clippy, its tests.
+#   3. Every engine as CLAP, VST3 and (macOS) AU, and the app's core (plugins/build.sh build).
+#   4. The bit-identity proofs (ctest -L plugin; the editor's screenshots and host test among them),
+#      the CPU load and latency table with its check (awva_bench), and the app's core checks (ctest
+#      -L app: app.<engine>.equals_plugin, every engine's output against its CLAP's, bit for bit).
+#   5. clap-validator and pluginval (strictness 10) on the plugins, on macOS auval -strict.
+#   6. With SIGNING=true the plugins signed (plugins/tools/sign.sh), the release archive
 #      (plugins/tools/package.sh: dist/awva-plugins-<version>-<platform>.zip), on macOS notarized.
 # Outputs: plugins/build/{bench,validate,editor_shots}/, dist/.
 # Linux runs the tests that open windows under one Xvfb.
@@ -22,15 +24,15 @@ root="$PWD"
 xvfb=()
 case "$(uname -s)" in
 MINGW* | MSYS* | CYGWIN*)
-  need cmake ctest ninja clang git python cargo
+  need cmake ctest ninja clang git python cargo rustup
   platform=windows-x64
   ;;
 Darwin)
-  need cmake ctest ninja git python3 cargo lipo ditto codesign
+  need cmake ctest ninja git python3 cargo rustup lipo ditto codesign
   platform=macos-universal
   ;;
 *)
-  need cmake ctest ninja clang clang++ git python3 cargo xvfb-run pkg-config
+  need cmake ctest ninja clang clang++ git python3 cargo rustup xvfb-run pkg-config
   platform=linux-x64
   export CC=clang CXX=clang++
   # one Xvfb for the parallel tests. -noreset: by default Xvfb resets when its last client leaves
@@ -46,6 +48,17 @@ mkdir -p "$root/dist"
 
 echo "::group::dependencies"
 plugins/fetch_deps.sh --validators
+echo "::endgroup::"
+
+echo "::group::the plugin in Rust (rustfmt, clippy, its tests)"
+(
+  cd plugins
+  rustup toolchain install # (the pinned one, plugins/rust-toolchain.toml)
+  cargo --version
+  cargo fmt --check
+  cargo clippy --workspace --all-targets --locked -j "$jobs" -- -D warnings
+  cargo test --workspace --locked -j "$jobs"
+)
 echo "::endgroup::"
 
 echo "::group::build"

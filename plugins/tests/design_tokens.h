@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //
-// The awva design tokens (app/DESIGN.md) for the plugins' editor; the app's theme has the same.
+// The awva design tokens (app/DESIGN.md) for the plugins' test hosts (tests/editor_host_test.cpp: the
+// editor's size and layout); the editor (awva-plugin/src/editor/tokens.rs) and the app have the same.
 #pragma once
 
 #include <cstdint>

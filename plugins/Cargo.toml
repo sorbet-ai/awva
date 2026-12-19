@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 Sorbet AI
+# SPDX-License-Identifier: Apache-2.0
+#
+# The plugins in Rust (README.md):
+#   awva-plugin   the generic plugin (CLAP, through clack) and its editor (baseview, tiny-skia), on
+#                 any engine's component (nsc.h, ../rust/awva-component); each engine's plugin is one
+#                 of its examples, a static library (awva-plugin/engines/<engine>.rs) that
+#                 CMakeLists.txt links as the CLAP, and through clap-wrapper as the VST3 and the AU
+[workspace]
+resolver = "3"
+members = ["awva-plugin"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# one profile for the plugins' libraries (CMakeLists.txt links them): the engines' own
+# (../rust/Cargo.toml). The link-time optimisation leaves in each engine's static library only what
+# its clap_entry reaches, so the library is a fifth of its size and links fast (Rust's float
+# arithmetic is the same at any optimisation: the proofs hold the output bit for bit)
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 16
+panic = "abort"
+debug = false
+incremental = false
+
+[profile.dev]
+panic = "abort"

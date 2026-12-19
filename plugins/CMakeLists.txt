@@ -3,12 +3,13 @@
 #
 # The awva plugins: every awva engine component (awva/component, nsc.h) as a CLAP, and through
 # clap-wrapper (Sorbet AI's fork, the submodule third_party/clap-wrapper: docs/forked_dependencies.md)
-# as a VST3 (Windows, macOS) and an AUv2 (macOS), all from the one generic source
-# (src/plugin*.cpp, which see only nsc.h and CLAP), on the engines of this repository (its dsp/, sdk/,
-# component/ and presets/): an engine change is in the plugins' next build.
+# as a VST3 (Windows, macOS, Linux) and an AUv2 (macOS), all from the one generic plugin in Rust
+# (awva-plugin/, this directory's Cargo workspace: clack for CLAP, its editor on baseview and
+# tiny-skia), on the engines of this repository (its rust/, sdk/, component/ and presets/): an engine
+# change is in the plugins' next build.
 #
-#   awva_<engine>_impl     the generic plugin, with clap_entry, on the engine's component
-#                          (awva_<engine>_component: awva_add_component)
+#   awva_plugin_cargo      cargo: each engine's plugin as a static library with its clap_entry
+#                          (awva-plugin's example awva_plugin_<engine>), and editor_shot
 #   awva_<engine>_clap     awva_<engine>.clap
 #   awva_<engine>_vst3     awva_<engine>.vst3
 #   awva_<engine>_auv2     awva_<engine>.component (macOS)
@@ -18,7 +19,9 @@
 #                          UMP and MIDI 1.0 bit for bit against the engine's component library, CLAP notes,
 #                          20 overlapping CLAP notes (one NOTE_END each, per-note brightness), a MIDI
 #                          file bit for bit against awva_render --midi, the expressive performances
-#                          through each format's own events bit for bit against awva_render --ump
+#                          through each format's own events bit for bit against awva_render --ump;
+#                          awva-plugin's own tests (cargo test); the editor's screenshots and its
+#                          host test
 #   awva_bench             the CPU load and latency table of every engine and format (tools/bench.sh)
 cmake_minimum_required(VERSION 3.25)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>") # one runtime with clap-wrapper's
@@ -76,38 +79,93 @@ set(CLAP_WRAPPER_DONT_ADD_TARGETS TRUE)
 set(CLAP_WRAPPER_DOWNLOAD_DEPENDENCIES FALSE)
 add_subdirectory("${CLAP_WRAPPER_DIR}" clap-wrapper)
 
-# --- the editor (src/editor): the awva app's screen drawn natively, its design tokens generated from
-# ../app/design/tokens.json (include/awva_plugin/design_tokens.h); the font and the logo compiled in -------
-set(AWVA_EDITOR_ASSETS "${CMAKE_CURRENT_BINARY_DIR}/editor_assets.cpp")
-add_custom_command(OUTPUT "${AWVA_EDITOR_ASSETS}"
-  COMMAND "${CMAKE_COMMAND}" "-DFONT=${AWVA_DIR}/app/assets/fonts/DMSans.ttf" "-DLOGO=${CMAKE_CURRENT_SOURCE_DIR}/src/editor/logo.png"
-    "-DOUT=${AWVA_EDITOR_ASSETS}" -P "${CMAKE_CURRENT_SOURCE_DIR}/src/editor/embed.cmake"
-  DEPENDS "${AWVA_DIR}/app/assets/fonts/DMSans.ttf" src/editor/logo.png src/editor/embed.cmake VERBATIM)
-set(AWVA_EDITOR_SOURCES src/editor/editor.cpp "${AWVA_EDITOR_ASSETS}")
-if(WIN32)
-  list(APPEND AWVA_EDITOR_SOURCES src/editor/editor_win.cpp)
-  set(AWVA_EDITOR_LIBS d2d1 dwrite windowscodecs ole32)
-elseif(APPLE)
-  list(APPEND AWVA_EDITOR_SOURCES src/editor/editor_mac.mm)
-  set_source_files_properties(src/editor/editor_mac.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
-  set(AWVA_EDITOR_LIBS "-framework Cocoa" "-framework CoreText" "-framework CoreGraphics" "-framework ImageIO")
-else() # Linux: X11, cairo, FreeType
-  find_package(PkgConfig REQUIRED)
-  pkg_check_modules(AWVA_X11 REQUIRED IMPORTED_TARGET x11 cairo freetype2)
-  list(APPEND AWVA_EDITOR_SOURCES src/editor/editor_x11.cpp)
-  set(AWVA_EDITOR_LIBS PkgConfig::AWVA_X11)
+# --- the plugin in Rust (awva-plugin): every engine's static library, built by cargo -----------------------
+# (the pinned Rust of rust-toolchain.toml; the build's target: this PC's, both of a macOS universal
+# build, joined by lipo; the components' version, as awva_rust_library's: AWVA_VERSION)
+awva_rust_triples(_triples)
+awva_rust_version(_awva_version)
+find_program(AWVA_CARGO cargo HINTS "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin")
+find_program(AWVA_RUSTUP rustup HINTS "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin")
+if(NOT AWVA_CARGO)
+  message(FATAL_ERROR "no cargo: the plugins are Rust (rustup.rs)")
 endif()
-
-# --- the generic plugin: CLAP and nsc.h only, compiled once --------------------------------------------
-add_library(awva_plugin_core OBJECT src/plugin.cpp src/plugin_events.cpp src/plugin_state.cpp src/plugin_audio.cpp
-  src/plugin_editor.cpp src/plugin_ports.cpp ${AWVA_EDITOR_SOURCES})
-# (only clap_entry leaves the module: the parts' names are the module's own)
-set_target_properties(awva_plugin_core PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
-target_link_libraries(awva_plugin_core PUBLIC ${AWVA_EDITOR_LIBS}) # (Linux: its headers too)
-target_include_directories(awva_plugin_core PUBLIC "${CLAP_SDK_ROOT}/include" "${AWVA_DIR}/component/include" include src
-  "${CLAP_WRAPPER_DIR}/include") # (clapwrapper/auv2.h: the AU codes; clapwrapper/vst3.h)
-target_compile_options(awva_plugin_core PRIVATE -Wall -Wextra -ffp-contract=off)
-target_compile_definitions(awva_plugin_core PRIVATE $<$<PLATFORM_ID:Windows>:_CRT_SECURE_NO_WARNINGS>)
+if(AWVA_RUSTUP)
+  execute_process(COMMAND "${AWVA_RUSTUP}" toolchain install WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" OUTPUT_QUIET ERROR_QUIET)
+  execute_process(COMMAND "${AWVA_RUSTUP}" target add ${_triples} WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    RESULT_VARIABLE _rc OUTPUT_QUIET ERROR_VARIABLE _err)
+  if(NOT _rc EQUAL 0)
+    message(FATAL_ERROR "rustup target add ${_triples}: ${_err}")
+  endif()
+endif()
+# the engines awva-plugin has a plugin for (its examples awva_plugin_<engine>): every engine of awva's
+file(STRINGS awva-plugin/Cargo.toml _ex REGEX "^name = \"awva_plugin_")
+set(AWVA_PLUGIN_RUST "")
+foreach(_l IN LISTS _ex)
+  string(REGEX REPLACE "^name = \"awva_plugin_([a-z0-9_]+)\".*" "\\1" _e "${_l}")
+  list(APPEND AWVA_PLUGIN_RUST ${_e})
+endforeach()
+set(_ptdir "${CMAKE_BINARY_DIR}/cargo-plugins")
+if(WIN32)
+  set(_lib_pre "")
+  set(_lib_suf ".lib")
+  set(_exe ".exe")
+else()
+  set(_lib_pre "lib")
+  set(_lib_suf ".a")
+  set(_exe "")
+endif()
+set(_env "AWVA_VERSION=${_awva_version}")
+if(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
+  list(APPEND _env "MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+endif()
+set(AWVA_CARGO_JOBS 4 CACHE STRING "cargo's parallel jobs")
+set(_cargo_cmds "")
+set(_cargo_out "")
+foreach(_t IN LISTS _triples)
+  list(APPEND _cargo_cmds COMMAND "${CMAKE_COMMAND}" -E env ${_env} "${AWVA_CARGO}" build --quiet --release --locked -p awva-plugin
+    --examples --target ${_t} --target-dir "${_ptdir}" -j ${AWVA_CARGO_JOBS})
+endforeach()
+list(GET _triples 0 _t0)
+set(AWVA_EDITOR_SHOT "${_ptdir}/${_t0}/release/examples/editor_shot${_exe}")
+list(APPEND _cargo_out "${AWVA_EDITOR_SHOT}")
+foreach(v IN LISTS AWVA_PLUGIN_RUST)
+  set(_n "${_lib_pre}awva_plugin_${v}${_lib_suf}")
+  set(_libs "")
+  foreach(_t IN LISTS _triples)
+    list(APPEND _libs "${_ptdir}/${_t}/release/examples/${_n}")
+  endforeach()
+  list(LENGTH _libs _nl)
+  if(_nl GREATER 1)
+    set(AWVA_PLUGIN_LIB_${v} "${_ptdir}/universal/${_n}")
+    list(APPEND _cargo_cmds COMMAND "${CMAKE_COMMAND}" -E make_directory "${_ptdir}/universal"
+      COMMAND lipo -create ${_libs} -output "${AWVA_PLUGIN_LIB_${v}}")
+  else()
+    set(AWVA_PLUGIN_LIB_${v} "${_libs}")
+  endif()
+  list(APPEND _cargo_out "${AWVA_PLUGIN_LIB_${v}}")
+endforeach()
+# (every build: cargo knows what changed)
+add_custom_target(awva_plugin_cargo ${_cargo_cmds} BYPRODUCTS ${_cargo_out} WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  COMMENT "cargo: the plugins in Rust (awva-plugin, ${_triples})" VERBATIM)
+# what a Rust static library links (Rust's std; the editor's window and drawing) and how a module keeps
+# and exports its clap_entry (the host's, and clap-wrapper's VST3 and AU find it in their own module)
+if(WIN32)
+  set(AWVA_PLUGIN_SYSLIBS kernel32 ntdll userenv ws2_32 dbghelp synchronization)
+  set(_keep "LINKER:/INCLUDE:clap_entry" "LINKER:/EXPORT:clap_entry")
+elseif(APPLE)
+  set(AWVA_PLUGIN_SYSLIBS "-framework CoreFoundation" "-framework Foundation" "-framework AppKit" "-framework CoreGraphics"
+    "-framework QuartzCore" objc iconv)
+  set(_keep "LINKER:-u,_clap_entry")
+else()
+  find_package(Threads REQUIRED)
+  set(AWVA_PLUGIN_SYSLIBS Threads::Threads ${CMAKE_DL_LIBS} m rt)
+  set(_keep "LINKER:-u,clap_entry")
+endif()
+# the generated source of a plugin module (its code is the Rust library's)
+set(_module_src "${CMAKE_CURRENT_BINARY_DIR}/plugin_module.c")
+file(CONFIGURE OUTPUT "${_module_src}" CONTENT "/* generated by CMakeLists.txt: a plugin module's code is its Rust static library's (awva-plugin) */
+typedef int awva_plugin_module; /* (a translation unit has a declaration: ISO C, and clap-wrapper's -Wpedantic) */
+")
 
 # --- one plugin per engine -----------------------------------------------------------------------------
 set(_codes "")
@@ -126,16 +184,18 @@ foreach(v IN LISTS AWVA_ENGINES) # (every engine of awva: a new one is a plugin 
   list(APPEND _codes ${_code})
   set(AWVA_AU_SUBTYPE_${v} ${_code})
 
-  # the engine's component (awva_add_component: the entry, the shim, the MIDI side, the declared
-  # defaults, with awva's flags), linked in under the generic plugin
-  awva_add_component(awva_${v}_component ${v} STATIC)
-  add_library(awva_${v}_impl STATIC $<TARGET_OBJECTS:awva_plugin_core>)
-  target_link_libraries(awva_${v}_impl PUBLIC awva_${v}_component ${AWVA_EDITOR_LIBS})
-  target_include_directories(awva_${v}_impl PUBLIC "${CLAP_SDK_ROOT}/include")
+  # the engine's plugin: awva-plugin's static library for it, with its clap_entry
+  if(NOT v IN_LIST AWVA_PLUGIN_RUST)
+    message(FATAL_ERROR "the engine ${v} has no plugin: add it to awva-plugin/Cargo.toml (an example awva_plugin_${v}, its engine a dev-dependency) and awva-plugin/engines/${v}.rs")
+  endif()
+  add_library(awva_${v}_impl INTERFACE)
+  target_link_libraries(awva_${v}_impl INTERFACE "${AWVA_PLUGIN_LIB_${v}}" ${AWVA_PLUGIN_SYSLIBS})
+  target_link_options(awva_${v}_impl INTERFACE ${_keep})
 
-  # the CLAP: the implementation whole (clap_entry is what the host looks for)
-  add_library(awva_${v}_clap MODULE src/clap_module.cpp)
+  # the CLAP: the library whole (clap_entry is what the host looks for)
+  add_library(awva_${v}_clap MODULE "${_module_src}")
   target_link_libraries(awva_${v}_clap PRIVATE awva_${v}_impl)
+  add_dependencies(awva_${v}_clap awva_plugin_cargo)
   if(APPLE)
     set_target_properties(awva_${v}_clap PROPERTIES OUTPUT_NAME awva_${v} BUNDLE TRUE BUNDLE_EXTENSION clap
       MACOSX_BUNDLE_GUI_IDENTIFIER com.sorbet-ai.awva.${v} MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
@@ -143,20 +203,28 @@ foreach(v IN LISTS AWVA_ENGINES) # (every engine of awva: a new one is a plugin 
     target_link_options(awva_${v}_clap PRIVATE -Wl,-exported_symbol,_clap_entry)
   else()
     set_target_properties(awva_${v}_clap PROPERTIES OUTPUT_NAME awva_${v} PREFIX "" SUFFIX ".clap")
+    if(NOT WIN32) # (Linux: clap_entry alone leaves the module)
+      target_link_options(awva_${v}_clap PRIVATE "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/clap.version")
+    endif()
   endif()
 
   # the VST3 and the AUv2: clap-wrapper around the same implementation, linked in
-  add_library(awva_${v}_vst3 MODULE src/clap_module.cpp)
+  add_library(awva_${v}_vst3 MODULE "${_module_src}")
   target_link_libraries(awva_${v}_vst3 PRIVATE awva_${v}_impl)
+  add_dependencies(awva_${v}_vst3 awva_plugin_cargo)
   # (in the build directory; on Windows the VST3 folder bundle, awva_<engine>.vst3/Contents/x86_64-win/)
+  if(NOT WIN32 AND NOT APPLE)
+    target_link_options(awva_${v}_vst3 PRIVATE "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/clap.version")
+  endif()
   target_add_vst3_wrapper(TARGET awva_${v}_vst3 OUTPUT_NAME "awva_${v}" ASSET_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
     SUPPORTS_ALL_NOTE_EXPRESSIONS TRUE BUNDLE_IDENTIFIER com.sorbet-ai.awva.${v}.vst3 BUNDLE_VERSION ${PROJECT_VERSION})
   list(APPEND AWVA_PLUGIN_BUNDLES awva_${v}_clap awva_${v}_vst3)
   if(APPLE)
-    add_library(awva_${v}_auv2 MODULE src/clap_module.cpp)
+    add_library(awva_${v}_auv2 MODULE "${_module_src}")
     target_link_libraries(awva_${v}_auv2 PRIVATE awva_${v}_impl)
+    add_dependencies(awva_${v}_auv2 awva_plugin_cargo)
     # its description from the built CLAP (the AU's name, description and version are the CLAP
-    # descriptor's, so the component's; the codes from plugin.cpp's AU info factory); its bundle
+    # descriptor's, so the component's; the codes from awva-plugin's AU info factory); its bundle
     # awva_<engine>.component
     target_add_auv2_wrapper(TARGET awva_${v}_auv2 OUTPUT_NAME "awva_${v}" CLAP_TARGET_FOR_CONFIG awva_${v}_clap
       BUNDLE_IDENTIFIER com.sorbet-ai.awva.${v}.component BUNDLE_VERSION ${PROJECT_VERSION}
@@ -191,26 +259,25 @@ add_dependencies(clap_host_test awva_render nsc_components make_test_midi make_e
 include("${AWVA_DIR}/sdk/tests/known_failures.cmake")
 add_custom_target(awva_plugin_conformance ALL)
 add_dependencies(awva_plugin_conformance awva_conformance)
-# editor_shot: the editor rendered offscreen, both themes (the screenshots; ctest plugin.editor_shot)
-add_executable(editor_shot tests/editor_shot.cpp ${AWVA_EDITOR_SOURCES})
-target_include_directories(editor_shot PRIVATE "${AWVA_DIR}/component/include" include src)
-target_link_libraries(editor_shot PRIVATE ${AWVA_EDITOR_LIBS} ${CMAKE_DL_LIBS})
-target_compile_definitions(editor_shot PRIVATE $<$<PLATFORM_ID:Windows>:_CRT_SECURE_NO_WARNINGS UNICODE _UNICODE>)
-add_dependencies(editor_shot nsc_components)
+# editor_shot: the editor rendered offscreen, every view in both themes (the screenshots; ctest
+# plugin.editor_shot.<engine>: awva-plugin's example, cargo builds it)
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/editor_shots")
 foreach(v IN ITEMS bowed va)
   if(v IN_LIST AWVA_ENGINES)
-    add_test(NAME plugin.editor_shot.${v} COMMAND editor_shot "$<TARGET_FILE:nsc_${v}>" "${CMAKE_BINARY_DIR}/editor_shots")
+    add_test(NAME plugin.editor_shot.${v} COMMAND "${AWVA_EDITOR_SHOT}" ${v} "${CMAKE_BINARY_DIR}/editor_shots")
     set_tests_properties(plugin.editor_shot.${v} PROPERTIES LABELS plugin)
   endif()
 endforeach()
 
 # editor_host_test: the editor through the CLAP gui extension, as a host uses it (Windows: a knob dragged
 # in a hidden window must reach the host as a gesture and values)
+# (the editor's size and layout: tests/design_tokens.h, generated with the editor's tokens)
 add_executable(editor_host_test tests/editor_host_test.cpp)
-target_include_directories(editor_host_test PRIVATE "${CLAP_SDK_ROOT}/include" include)
+target_include_directories(editor_host_test PRIVATE "${CLAP_SDK_ROOT}/include" tests)
 target_link_libraries(editor_host_test PRIVATE ${CMAKE_DL_LIBS})
 if(NOT WIN32 AND NOT APPLE) # Linux: the host's own X connection and window
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(AWVA_X11 REQUIRED IMPORTED_TARGET x11)
   target_link_libraries(editor_host_test PRIVATE PkgConfig::AWVA_X11)
 endif()
 foreach(v IN ITEMS bowed va)
