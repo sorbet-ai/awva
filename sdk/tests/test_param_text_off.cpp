@@ -1,13 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
-// A build without the parameters' text (AWVA_PARAM_TEXT 0, an embedded host's): the engines'
-// tables compile with label, hover and icon NULL, in the same layout. Its own program: the engines
-// here must not meet the same engines built with their text (awva_param_text_off, sdk/CMakeLists.txt:
-// with the SDK tests' doctest main, tests/main.cpp).
+// A build without the parameters' text (AWVA_PARAM_TEXT 0, an embedded host's): an engine's table
+// in C++ (the tests' own: test_engines.h) compiles with label, hover and icon NULL, in the same
+// layout. Its own program: the engine here must not meet the same engine built with its text
+// (awva_param_text_off, sdk/CMakeLists.txt: with the SDK tests' doctest main, tests/main.cpp). (An
+// engine in Rust leaves its words out with its crate's feature no-param-text.)
 #define AWVA_PARAM_TEXT 0
-#include "awva/voice_accordion.h"
-#include "awva/voice_bowed.h"
-#include "awva/voice_wind.h"
+#include "test_engines.h"
 
 #include "doctest/doctest.h"
 
@@ -28,7 +27,5 @@ template <class E> static void check_no_text() {
 }
 
 TEST_CASE("AWVA_PARAM_TEXT 0: no label, hover or icon, every parameter still there") {
-	check_no_text<accordion::Engine>();
-	check_no_text<bowed::Engine>();
-	check_no_text<wind::Engine>();
+	check_no_text<awva_test_engines::Plain>();
 }

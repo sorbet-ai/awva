@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "awva-brass"
+version = "0.1.0"
+dependencies = [
+ "awva-component",
+]
+
+[[package]]
 name = "awva-clarinet"
 version = "0.1.0"
 dependencies = [
@@ -38,6 +45,7 @@ dependencies = [
 name = "awva-rs"
 version = "0.1.0"
 dependencies = [
+ "awva-brass",
  "awva-clarinet",
  "awva-modal",
  "awva-reed",

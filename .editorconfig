@@ -32,7 +32,7 @@ indent_style = tab
 trim_trailing_whitespace = false
 
 # committed with CRLF line endings (see .gitattributes): keep them
-[dsp/include/awva/{voice_brass.h,voice_ep.h,voice_wind.h,voice_wind_tune.h}]
+[dsp/include/awva/{voice_ep.h,voice_wind.h,voice_wind_tune.h}]
 end_of_line = crlf
 
 # third party code keeps its own style

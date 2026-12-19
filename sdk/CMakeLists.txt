@@ -366,14 +366,6 @@ target_include_directories(awva_param_text_off PRIVATE "${AWVA_DOCTEST_DIR}")
 target_link_libraries(awva_param_text_off PRIVATE awva_dsp)
 doctest_discover_tests(awva_param_text_off TEST_PREFIX "param_text_off." PROPERTIES LABELS unit)
 
-# the brass engine never takes the square root of a negative number or a NaN (its roots' arguments
-# seen through AWVA_SQRT_CHECK), its output finite, over the pressure range: its own program, the
-# engine built with the check (tests/test_sqrt_check.cpp)
-add_executable(awva_sqrt_check tests/main.cpp tests/test_sqrt_check.cpp)
-target_include_directories(awva_sqrt_check PRIVATE "${AWVA_DOCTEST_DIR}")
-target_link_libraries(awva_sqrt_check PRIVATE awva_sdk_options)
-doctest_discover_tests(awva_sqrt_check TEST_PREFIX "sqrt_check." PROPERTIES LABELS unit)
-
 # the factory presets compiled in are the files: dsp/include/awva/presets/*.inc up to date
 add_test(NAME presets_inc COMMAND "${CMAKE_COMMAND}" -DCHECK=ON -P "${CMAKE_CURRENT_SOURCE_DIR}/../tools/presets_inc.cmake")
 set_tests_properties(presets_inc PROPERTIES LABELS unit)

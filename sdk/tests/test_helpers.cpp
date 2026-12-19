@@ -8,12 +8,9 @@
 #include "doctest/doctest.h"
 #include "awva/dspmath.h"
 #include "awva/engine_set.h"
-#include "awva/engines/bowed.h"
-#include "awva/engines/brass.h"
-#include "awva/engines/ep.h"
-#include "awva/engines/wind.h"
 #include "awva/params.h"
 #include "awva/svf.h"
+#include "test_engines.h"
 
 namespace dsp = awva;
 
@@ -82,15 +79,15 @@ TEST_CASE("params: write_param clamps, rounds unless continuous, ignores NaN") {
 }
 
 TEST_CASE("engine_set: visit reaches each engine with its own type and memory") {
-	using Set = dsp::EngineSet<dsp::engines::ep, dsp::engines::wind>;
+	using Set = dsp::EngineSet<dsp::engines::test_plain, dsp::engines::test_wide>;
 	static_assert(Set::count == 2);
-	static Set::Hot s; // (the engine last initialised: wind)
+	static Set::Hot s; // (the engine last initialised: test_wide)
 	static Set::Stream f;
 	static Set::Bulk l;
 	for (int k = 0; k < Set::count; k++)
 		Set::visit(k, s, f, l, [](auto& e, auto& fast, auto& large, auto) { e.init(fast, large, 48000, 6); });
-	CHECK(std::strcmp(Set::info(0)->name, "ep") == 0);
-	CHECK(std::strcmp(Set::info(1)->name, "wind") == 0);
+	CHECK(std::strcmp(Set::info(0)->name, "test_plain") == 0);
+	CHECK(std::strcmp(Set::info(1)->name, "test_wide") == 0);
 	CHECK(Set::info(2) == nullptr);
 	int seen = 0;
 	Set::visit(1, s, [&seen](auto& e, auto i) {
@@ -103,21 +100,21 @@ TEST_CASE("engine_set: visit reaches each engine with its own type and memory") 
 }
 
 namespace {
-// brass without its init_writes_memory: the arena's zeroing path (every engine with regions
+// test_wide without its init_writes_memory: the arena's zeroing path (every engine with regions
 // says its init writes them, and the engine_set test proves it)
-struct brass_zeroed : dsp::engines::brass {
+struct wide_zeroed : dsp::engines::test_wide {
 	static constexpr bool init_writes_memory = false;
 };
 } // namespace
 
 TEST_CASE("engine_set: one arena per class (the objects, each region), the largest engine's, and start gives the new engine its power-on state") {
-	using B = brass_zeroed;
-	using T = dsp::engines::bowed;
-	using Set = dsp::EngineSet<B, T, dsp::engines::ep>;
+	using B = wide_zeroed;
+	using T = dsp::engines::test_both;
+	using Set = dsp::EngineSet<B, T, dsp::engines::test_plain>;
 	static_assert(Set::Stream::size == std::max(sizeof(B::StreamMemory), sizeof(T::StreamMemory)));
 	static_assert(Set::Bulk::size == std::max(sizeof(B::BulkMemory), sizeof(T::BulkMemory)));
 	static_assert(Set::Stream::size < sizeof(B::StreamMemory) + sizeof(T::StreamMemory), "shared, not added up");
-	static_assert(Set::Hot::size == std::max({sizeof(B), sizeof(T), sizeof(dsp::engines::ep)}), "one engine object, the largest");
+	static_assert(Set::Hot::size == std::max({sizeof(B), sizeof(T), sizeof(dsp::engines::test_plain)}), "one engine object, the largest");
 	static_assert(!dsp::init_writes_memory<B> && dsp::init_writes_memory<T>);
 	// the fit check: an arena smaller than a region doesn't hold it
 	static_assert(!dsp::Arena<8, 4>::holds<B::BulkMemory>());
@@ -136,7 +133,7 @@ TEST_CASE("engine_set: one arena per class (the objects, each region), the large
 			if (b[i] != 0) return false;
 		return true;
 	};
-	for (int k : {1, 0}) { // bowed (both regions, init writes them), then brass over it (zeroed)
+	for (int k : {1, 0}) { // test_both (init writes its regions), then test_wide over it (zeroed)
 		CAPTURE(k);
 		bool before_init = false, object_zeroed = false;
 		size_t fast_n = 0, large_n = 0;

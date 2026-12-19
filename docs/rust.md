@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Engines in Rust
 
-The engines are moving from C++ (`dsp/include/awva`) to Rust (`rust/`), one engine at a time: `sine`, `reed`, `modal`, `va` and `clarinet` so far. An engine in Rust is one `no_std` crate. It builds as an embedded host's board module and as the PC's component, behind the same C ABI (`component/include/nsc/nsc.h`, ABI 8). Hosts can't tell the two kinds apart: they load components.
+The engines are moving from C++ (`dsp/include/awva`) to Rust (`rust/`), one engine at a time: `sine`, `reed`, `modal`, `va`, `clarinet` and `brass` so far. An engine in Rust is one `no_std` crate. It builds as an embedded host's board module and as the PC's component, behind the same C ABI (`component/include/nsc/nsc.h`, ABI 8). Hosts can't tell the two kinds apart: they load components.
 
 ## The workspace
 
@@ -55,7 +55,9 @@ Each Rust engine against the C++ engine it replaced:
 | modal | identical, 480 renders (0 dB, no sample different) | 19,404 → 19,812 (bell, +2.1%; every preset +0.1% to +2.1%) | 24,436 → 25,280 B | 316 → 504 B | `0f9dbf4c302413a7` … `0fc1c7dde97ed5ff` (presets 0 to 5) |
 | va | identical, 640 renders (0 dB, no sample different) | 23,876 → 24,248 (pad and strings, +1.6%; every preset +1.6% to +2.6%) | 26,204 → 26,612 B | 564 → 672 B | `5e7f7ec62e06c369` … `dd9e14b11b0f7e7c` (presets 0 to 7) |
 | clarinet | identical, 160 renders (0 dB, no sample different); also at 11025 to 192000 Hz (the oversampled model below 44.1 kHz) | 35,572 → 38,364 (B-flat, +7.8%; bass clarinet +7.9%) | 37,244 → 35,620 B | 660 → 776 B | `df2a83acdf2766a9`, `b3791cef95fcd41b` |
+| brass | identical, 720 renders (0 dB, no sample different) | 30,052 → 31,824 (harmon, +5.9%; every preset +4.0% to +5.9%) | 35,176 → 37,016 B | 516 → 592 B | `f1381b0b26062ec9` … `93f8d42c42d742fa` (presets 0 to 8) |
 
 - **One golden.** A Rust module's board render hashes the same as the PC's, and so the same as the C++ engine on the PC: one golden for the board and the PC. The C++ modules' board renders differ from the PC's, because GCC contracts multiply-adds there.
 - **Size against speed.** With `opt-level = "s"`, sine's image is 6,180 B, but it costs 15% more instructions, which is over the gate. So the crates build at `opt-level = 3`.
 - **The board's square root and min/max** (found while porting reed). Stable Rust doesn't report ARM's FPU features to `cfg`. So `math::sqrt` ran the software fallback on the board until it chose the instruction by `target_arch` alone. reed measured +47% against the C++ with the fallback, +13% with `vsqrt` and `f32::max`, and +5.8% with `math::fmax`/`fmin`.
+- **Delay lines without masks** (found while porting brass). A delay line read through a mask costs its index arithmetic on every read. brass's bore has six reads and two writes a sample: masked everywhere it measured +12% to +14% against the C++. The C++ has a fast path for the blocks in which no read wraps around the buffer's end (most blocks): plain slots from per-block offsets. The Rust has it too (`get_unchecked`, the block's bounds checked once before the loop; the tests' debug builds check every slot against the masked index), and measures +4.0% to +5.9%.

@@ -13,6 +13,7 @@ crate-type = ["staticlib"]
 test = false
 
 [dependencies]
+awva-brass = { path = "../engines/brass", features = ["pc"] }
 awva-clarinet = { path = "../engines/clarinet", features = ["pc"] }
 awva-modal = { path = "../engines/modal", features = ["pc"] }
 awva-reed = { path = "../engines/reed", features = ["pc"] }

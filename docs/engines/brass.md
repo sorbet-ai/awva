@@ -6,7 +6,7 @@
 
 **brass: a lip source and a physical bore, bell, mutes (9 presets)**
 
-Header `dsp/include/awva/voice_brass.h`, traits `dsp/include/awva/engines/brass.h`, component id `com.sorbet-ai.awva.brass`.
+Crate `rust/engines/brass` (Rust), component id `com.sorbet-ai.awva.brass`.
 
 ## Inputs
 
@@ -107,7 +107,7 @@ Default: the value after `init()` (preset 0). The id is the component ABI's (FNV
 | channels | 1 (mono) |
 | CPU | 93.75 instructions a voice and frame (Cortex-M7 (FPv5-D16), gcc -O3, instructions counted under QEMU: 10 voices at 48 kHz, the engine's worst preset) |
 | tail | silent and idle within 2 s of the last release |
-| hot (the engine object) | 9.76562 KB (10000 bytes) (on a 64-bit host) |
+| hot (the engine object) | 10.6328 KB (10888 bytes) (on a 64-bit host) |
 | stream (StreamMemory) | none |
 | bulk (BulkMemory) | 80 KB |
 
