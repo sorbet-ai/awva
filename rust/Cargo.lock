@@ -67,6 +67,7 @@ dependencies = [
  "awva-reed",
  "awva-sine",
  "awva-va",
+ "awva-wind",
 ]
 
 [[package]]
@@ -78,6 +79,13 @@ dependencies = [
 
 [[package]]
 name = "awva-va"
+version = "0.1.0"
+dependencies = [
+ "awva-component",
+]
+
+[[package]]
+name = "awva-wind"
 version = "0.1.0"
 dependencies = [
  "awva-component",

@@ -14,6 +14,7 @@ pub use awva_modal;
 pub use awva_reed;
 pub use awva_sine;
 pub use awva_va;
+pub use awva_wind;
 
 /// A panic aborts the program (panic = "abort"; the engines have no panicking path in their calls)
 #[panic_handler]

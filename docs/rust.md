@@ -2,13 +2,13 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Engines in Rust
 
-The engines are moving from C++ (`dsp/include/awva`) to Rust (`rust/`), one engine at a time: `sine`, `reed`, `modal`, `va`, `clarinet`, `brass`, `ep` and `accordion` so far. An engine in Rust is one `no_std` crate. It builds as an embedded host's board module and as the PC's component, behind the same C ABI (`component/include/nsc/nsc.h`, ABI 8). Hosts can't tell the two kinds apart: they load components.
+The engines are moving from C++ (`dsp/include/awva`) to Rust (`rust/`), one engine at a time: `sine`, `reed`, `modal`, `va`, `clarinet`, `brass`, `ep`, `accordion` and `wind` so far. An engine in Rust is one `no_std` crate. It builds as an embedded host's board module and as the PC's component, behind the same C ABI (`component/include/nsc/nsc.h`, ABI 8). Hosts can't tell the two kinds apart: they load components.
 
 ## The workspace
 
 | crate | what |
 |---|---|
-| `rust/awva-dsp` | what every engine shares: a voice's and the instrument's controls (`controls.h`), parameters and their write rule (`params.h`), `fastpow2`/`tan0` (`dspmath.h`), the state-variable filter (`svf.h`). It also has `sqrt`, `mul_add`, `fmax`, `fmin` and `clamp`. On the Cortex-M7 these are `vsqrt.f32`, `vfma.f32`, `vmaxnm.f32` and `vminnm.f32`; on AArch64 `fsqrt`/`fmadd`, on x86-64 `sqrtss`. Where there is no instruction they are correctly rounded in software, so every target computes the same value. |
+| `rust/awva-dsp` | what every engine shares: a voice's and the instrument's controls (`controls.h`), parameters and their write rule (`params.h`), `fastpow2`/`tan0` (`dspmath.h`), the state-variable filter (`svf.h`), a bore's note glide (`note_glide.h`). It also has `sqrt`, `mul_add`, `fmax`, `fmin` and `clamp`. On the Cortex-M7 these are `vsqrt.f32`, `vfma.f32`, `vmaxnm.f32` and `vminnm.f32`; on AArch64 `fsqrt`/`fmadd`, on x86-64 `sqrtss`. Where there is no instruction they are correctly rounded in software, so every target computes the same value. |
 | `rust/awva-component` | an engine as an `nsc_component` (the Rust side of `nsc/shim.h`). The `Engine` trait is what an engine gives; `nsc_tables!` and `nsc_component!` make its constant tables. Without the feature `pc` it is the embedded profile: `process_voices` and `load_values`, no MIDI side, no preset files. With `pc` it adds the MIDI side and the preset files. The MIDI side is a port of `ump.h`, `voice_allocator.h`, `mono.h`, `step_pow.h`, `note_mapper.h` and `timed_midi.h`; the preset files are a port of `preset.h`. Both are bit for bit the C++ (`component.UMP in through the component's own MIDI side…` checks it). `factory` reads an engine's factory presets from their files at compile time (`preset.h` `factory`); `conformance` is what the conformance checks allow an engine (`engine.h` `Conformance`); `check` (feature `check`, tests only) holds the checks an engine's crate runs on itself. |
 | `rust/engines/<name>` | one engine (`awva-<name>`). The feature `module` gives a board module: `nsc_entry` and a panic handler that traps. |
 | `rust/awva-rs` | every engine for the PC in one static library, so a program that links several has one copy of `core` |
@@ -58,6 +58,7 @@ Each Rust engine against the C++ engine it replaced:
 | brass | identical, 720 renders (0 dB, no sample different) | 30,052 → 31,824 (harmon, +5.9%; every preset +4.0% to +5.9%) | 35,176 → 37,016 B | 516 → 592 B | `f1381b0b26062ec9` … `93f8d42c42d742fa` (presets 0 to 8) |
 | ep | identical, 1,120 renders (0 dB, no sample different) | 14,408 → 14,020 (the worst presets; every preset −4.6% to +4.6%: pianet 12,208 → 12,772) | 28,656 → 32,120 B | 396 → 528 B | `f1804558d91cd30e` … `594cc38fd6ee39b7` (presets 0 to 13) |
 | accordion | identical, 720 renders (0 dB, no sample different) | 32,564 → 34,280 (master, +5.3%; every preset +2.5% to +5.3%) | 28,472 → 27,796 B | 412 → 528 B | `ff119ddb99ca75cc` … `102909125dea9dc3` (presets 0 to 8) |
+| wind | identical, 720 renders (0 dB, no sample different) | 17,420 → 19,068 (bass clarinet, +9.5%; every preset +3.6% to +9.5%) | 30,928 → 30,900 B | 600 → 492 B | `631946d8f5c05644` … `5a604fb7842a24ee` (presets 0 to 8) |
 
 - **One golden.** A Rust module's board render hashes the same as the PC's, and so the same as the C++ engine on the PC: one golden for the board and the PC. The C++ modules' board renders differ from the PC's, because GCC contracts multiply-adds there.
 - **Size against speed.** With `opt-level = "s"`, sine's image is 6,180 B, but it costs 15% more instructions, which is over the gate. So the crates build at `opt-level = 3`.

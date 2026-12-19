@@ -6,7 +6,7 @@
 
 **woodwinds: reed and jet driven bores, cylindrical and conical (9 presets)**
 
-Header `dsp/include/awva/voice_wind.h`, traits `dsp/include/awva/engines/wind.h`, component id `com.sorbet-ai.awva.wind`.
+Crate `rust/engines/wind` (Rust), component id `com.sorbet-ai.awva.wind`.
 
 ## Inputs
 
@@ -93,7 +93,7 @@ Default: the value after `init()` (preset 0). The id is the component ABI's (FNV
 | channels | 1 (mono) |
 | CPU | 62.5 instructions a voice and frame (Cortex-M7 (FPv5-D16), gcc -O3, instructions counted under QEMU: 10 voices at 48 kHz, the engine's worst preset) |
 | tail | silent and idle within 2 s of the last release |
-| hot (the engine object) | 2.875 KB (2944 bytes) (on a 64-bit host) |
+| hot (the engine object) | 3.74219 KB (3832 bytes) (on a 64-bit host) |
 | stream (StreamMemory) | none |
 | bulk (BulkMemory) | 120 KB |
 

@@ -21,3 +21,4 @@ awva-modal = { path = "../engines/modal", features = ["pc"] }
 awva-reed = { path = "../engines/reed", features = ["pc"] }
 awva-sine = { path = "../engines/sine", features = ["pc"] }
 awva-va = { path = "../engines/va", features = ["pc"] }
+awva-wind = { path = "../engines/wind", features = ["pc"] }
