@@ -6,7 +6,7 @@
 
 **tuned percussion: banks of damped resonators, struck or rubbed (6 presets)**
 
-Header `dsp/include/awva/voice_modal.h`, traits `dsp/include/awva/engines/modal.h`, component id `com.sorbet-ai.awva.modal`.
+Crate `rust/engines/modal` (Rust), component id `com.sorbet-ai.awva.modal`.
 
 ## Inputs
 
@@ -75,7 +75,7 @@ Default: the value after `init()` (preset 0). The id is the component ABI's (FNV
 | channels | 1 (mono) |
 | CPU | 62.5 instructions a voice and frame (Cortex-M7 (FPv5-D16), gcc -O3, instructions counted under QEMU: 10 voices at 48 kHz, the engine's worst preset) |
 | tail | silent and idle within 5 s of the last release |
-| hot (the engine object) | 5.13281 KB (5256 bytes) (on a 64-bit host) |
+| hot (the engine object) | 6 KB (on a 64-bit host) |
 | stream (StreamMemory) | none |
 | bulk (BulkMemory) | none |
 

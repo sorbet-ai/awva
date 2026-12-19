@@ -11,6 +11,7 @@
 pub mod abi;
 pub mod conformance;
 pub mod engine;
+pub mod factory;
 #[rustfmt::skip]
 mod param_text;
 pub mod shim;

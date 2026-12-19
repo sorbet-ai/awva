@@ -13,5 +13,6 @@ crate-type = ["staticlib"]
 test = false
 
 [dependencies]
+awva-modal = { path = "../engines/modal", features = ["pc"] }
 awva-reed = { path = "../engines/reed", features = ["pc"] }
 awva-sine = { path = "../engines/sine", features = ["pc"] }

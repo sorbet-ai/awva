@@ -6,7 +6,7 @@
 // with the SDK tests' doctest main, tests/main.cpp).
 #define AWVA_PARAM_TEXT 0
 #include "awva/voice_accordion.h"
-#include "awva/voice_modal.h"
+#include "awva/voice_bowed.h"
 #include "awva/voice_wind.h"
 
 #include "doctest/doctest.h"
@@ -29,6 +29,6 @@ template <class E> static void check_no_text() {
 
 TEST_CASE("AWVA_PARAM_TEXT 0: no label, hover or icon, every parameter still there") {
 	check_no_text<accordion::Engine>();
-	check_no_text<modal::Engine>();
+	check_no_text<bowed::Engine>();
 	check_no_text<wind::Engine>();
 }

@@ -30,4 +30,4 @@ ctest --test-dir build/sdk --output-on-failure -j 4 -LE "example|soak"
 ctest --test-dir build/sdk --output-on-failure -L example -V
 cmake -P tools/presets_inc.cmake
 cmake -P tools/param_text.cmake
-git diff --exit-code -- dsp/include/awva/presets dsp/include/awva/param_text docs/icons.md
+git diff --exit-code -- dsp/include/awva/presets dsp/include/awva/param_text docs/icons.md rust/engines
