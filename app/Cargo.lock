@@ -552,13 +552,24 @@ dependencies = [
 name = "awva-app"
 version = "0.2.0"
 dependencies = [
+ "awva-core",
  "gpui",
  "gpui_platform",
  "image",
- "libloading",
  "serde",
  "serde_json",
  "winresource",
+]
+
+[[package]]
+name = "awva-core"
+version = "0.2.0"
+dependencies = [
+ "clap-sys",
+ "ioquay-sys",
+ "libloading",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -901,6 +912,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "clap-sys"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a76abbdb2907f6fd97fb6bc0b7be96b77d328f2dd9669d1075cc03369ed22154"
+
+[[package]]
 name = "clap_builder"
 version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -915,6 +932,15 @@ name = "clap_lex"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
+
+[[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "cmov"
@@ -2821,6 +2847,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5e1441be27a32db5bbd5cc938e6f105fb6b3b89a00b89640c85faed43d1287fe"
 dependencies = [
  "rustversion",
+]
+
+[[package]]
+name = "ioquay-sys"
+version = "0.2.0"
+dependencies = [
+ "cmake",
 ]
 
 [[package]]

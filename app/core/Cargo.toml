@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 Sorbet AI
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "awva-core"
+description = "the awva app's core: the engines and packages, the sound, MIDI in, audio out, the safety chain, the settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[lib]
+path = "src/lib.rs"
+
+# the core without the UI: list, check, smoke (the null sink), render, devices
+[[bin]]
+name = "awva_app_cli"
+path = "src/bin/awva_app_cli.rs"
+
+# the app plays what the plugin plays: render_equal PLUGIN.clap COMPONENT_LIB (the plugins' build's
+# ctest app.<engine>.equals_plugin)
+[[bin]]
+name = "render_equal"
+path = "src/bin/render_equal.rs"
+
+[dependencies]
+ioquay-sys = { path = "ioquay-sys" }
+libloading.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+clap-sys.workspace = true

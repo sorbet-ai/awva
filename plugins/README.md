@@ -38,9 +38,10 @@ All the plugins come from one generic plugin in Rust, `awva-plugin/` (its parts:
 ## The standalone app
 
 `../app/` is awva as an instrument of its own, for Windows and macOS: an engine and preset picker, the
-hero knobs, MIDI 2.0, MPE and MIDI 1.0 in, and audio out behind a safety chain. Its core is C++
-built here with the plugins (so it plays what they play: `ctest -L app` checks each engine's output
-against its CLAP's, bit for bit), and its UI is Rust on GPUI (`app/awva-app`). It also plays engine packages from a
+hero knobs, MIDI 2.0, MPE and MIDI 1.0 in, and audio out behind a safety chain. It is Rust: its
+core (`app/core`) and its UI on GPUI (`app/awva-app`). Its built-in engines are built here with the
+plugins, and so are its checks against them (it plays what they play: `ctest -L app` checks each
+engine's output against its CLAP's, bit for bit). It also plays engine packages from a
 folder, so new builds of an engine can be played without rebuilding anything. See
 [app/README.md](../app/README.md) and [app/DESIGN.md](../app/DESIGN.md).
 

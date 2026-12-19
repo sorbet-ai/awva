@@ -4,19 +4,21 @@ The awva engines as an instrument of their own, for Windows and macOS: pick an e
 preset, shape it with its hero knobs, play it from any MIDI 2.0, MPE or MIDI 1.0 controller. The
 same design is what the plugins show in a DAW, drawn natively (`DESIGN.md`).
 
-- **`core/`**: the engine, MIDI, audio and safety, in C++ (`core/include/awva_app/awva_app.h`, a C
-  ABI). It is built by the plugins' build (`plugins/`), with their toolchain and this repository's
-  engines, so the app plays what the plugins play: `ctest -L app` checks every engine's output against its CLAP's,
-  bit for bit.
+- **`core/`**: the engine hosting, packages, presets, MIDI in, audio out, the safety chain and the
+  settings, in Rust (the crate `awva-core`), and `awva_app_cli`. It loads the engines through their C
+  ABI (`component/include/nsc/nsc.h`, ABI 8), and drives them exactly as the plugins do, so the app
+  plays what the plugins play: `ctest -L app` (the plugins' build) checks every engine's output
+  against its CLAP's, bit for bit. Audio and MIDI are ioquay's (C, `core/third_party/ioquay`),
+  through `core/ioquay-sys`.
 - **`awva-app/`**: the UI, in Rust on [GPUI](https://github.com/zed-industries/gpui) (pinned by
-  commit in `Cargo.toml`). It calls the core through its C ABI (the library beside it) and holds no
-  logic: what it shows comes from the core, and what the user does goes to the core.
+  commit in `Cargo.toml`). It calls the core directly and holds no logic: what it shows comes from
+  the core, and what the user does goes to the core.
 - **`awva-gen/`**: the design tokens (`design/tokens.json`) and the parameters' icons
   (`../assets/icons`) as the app's Rust and the plugins' editor's C++, from their one source.
 
 ## What it does
 
-- **Engines:** the built-in engines (awva's component libraries, beside the core), and your own
+- **Engines:** the built-in engines (awva's component libraries, beside the app), and your own
   engine packages from a folder (below), listed by their labels.
 - **Presets:** the engine's factory presets, and a package's preset files.
 - **The heroes:** the preset's hero parameters (else the engine's) as knobs; every parameter on
@@ -100,7 +102,7 @@ The app reads them from:
 
 - `label`: the name the app lists it by. The engine's title and version come from its image.
 - `awva`: the awva commit the images are built on. It must be the commit this app is built from
-  (the checkout's, at the core's configure); a package built on any other is refused without
+  (the checkout's, when the core is built); a package built on any other is refused without
   loading it, as "built for a
   different awva".
 - `images`: the targets in it. An empty list makes a **presets-only** package: new presets for the
@@ -164,51 +166,58 @@ Smoke runs on someone's machine use `--no-audio --no-midi --hidden`.
 
 ## Building
 
-The core first, with the plugins (from the repository's root):
+The built-in engines first, with the plugins (from the repository's root; they are awva's package
+libraries, built with the plugins' toolchain):
 
 ```
-plugins/fetch_deps.sh
-plugins/build.sh build                         # plugins/build/app: the core, the built-in engines, awva_app_cli
-ctest --test-dir plugins/build -L app          # the core's checks, a smoke run, the app against each plugin
+plugins/fetch_deps.sh                          # the submodules (ioquay among them) and the SDKs
+plugins/build.sh build                         # plugins/build/app: the built-in engines, awva_app_cli, render_equal
+ctest --test-dir plugins/build -L app          # a smoke run, the app against each plugin
 ```
 
-(`plugins/build.sh app` builds the core, the built-in engines and the CLI alone, without the plugins.)
-Then the app (Rust: the toolchain of `rust-toolchain.toml`, which rustup installs; macOS needs only
-the Command Line Tools, no Xcode), which takes the core from `plugins/build/app`:
+(`plugins/build.sh app` builds the built-in engines and the core's executables alone, without the
+plugins.) Then the app (Rust: the toolchain of `rust-toolchain.toml`, which rustup installs; macOS
+needs only the Command Line Tools, no Xcode; CMake, which builds ioquay), whose tests take the
+built-in engines from `plugins/build/app/engines` (`AWVA_BUILTIN` another folder):
 
 ```
 cd app
-cargo test --workspace --release       # the generated files, the core through its C ABI, the screen
-cargo build --release                  # target/release/awva (run it with --core <the core library>)
+cargo test --workspace --release       # the core's checks, the generated files, the screen
+cargo build --release                  # target/release/awva and awva_app_cli (put engines/ beside them)
 tools/package.sh windows-x64           # app/build/awva/ and dist/awva-app-<version>-windows-x64.zip
 tools/package.sh macos-universal       # app/build/awva.app (from target/universal/awva: ci/app.sh
                                        # builds both architectures and joins them)
 ```
 
 `cargo test -p awva-app --test core -- --ignored write_fixtures` writes the screenshots' data
-(`awva-app/fixtures`) from the real core. `ci/app.sh` is the whole job: the core, the checks and
-tests, the bundle, a smoke run of it.
+(`awva-app/fixtures`) from the real core. `ci/app.sh` is the whole job: the built-in engines, the
+checks and tests, the bundle, a smoke run of it.
 
-The bundle: Windows and Linux one folder (the app, the core, `awva_app_cli`, `engines/`); macOS
-`awva.app` (`Contents/MacOS/awva` and `awva_app_cli`, `Contents/Frameworks/libawva_app_core.dylib`,
-`Contents/Resources/engines/`), universal, ad-hoc signed.
+The bundle: Windows and Linux one folder (the app, `awva_app_cli`, `engines/`; Windows also the
+Windows MIDI Services SDK's DLL and .pri); macOS `awva.app` (`Contents/MacOS/awva` and
+`awva_app_cli`, `Contents/Resources/engines/`), universal, ad-hoc signed. The core is inside the
+app and the CLI.
 
 ## Tests
 
-- `ctest -L app` (C++):
-  - `app.core`: the safety chain (bit-transparent below the ceiling, the true-peak ceiling, the
-    fault mute, the start), the packages (each rule above), the C ABI, an MPE setup surviving an
-    engine switch, MIDI 1.0 to UMP;
+- `ctest -L app` (the plugins' build):
   - `app.smoke`: the live path (MIDI rings, timestamps, the null sink, the probe tap) with an MPE
-    controller's stream sent in real time;
-  - `app.<engine>.equals_plugin`: an MPE controller's stream (MIDI 1.0) and a MIDI 2.0 stream, the
-    default sound and a factory preset, 48 and 44.1 kHz, host blocks of 512 and random sizes: the
-    app's engine output equals the engine's CLAP plugin's, bit for bit, and so does the whole
-    output through the safety chain at 0 dB wherever the plugin stays under the limiter's ceiling.
+    controller's stream sent in real time (`awva_app_cli smoke`);
+  - `app.<engine>.equals_plugin` (`render_equal`): an MPE controller's stream (MIDI 1.0) and a MIDI
+    2.0 stream, the default sound and a factory preset, 48 and 44.1 kHz, host blocks of 512 and
+    random sizes: the app's engine output equals the engine's CLAP plugin's, bit for bit, and so does
+    the whole output through the safety chain at 0 dB wherever the plugin stays under the limiter's
+    ceiling.
 - `cargo test` (Rust, in `app/`):
+  - `awva-core` (`core/tests/core_checks.rs` and its units): the safety chain (bit-transparent below
+    the ceiling, the true-peak ceiling, the fault mute, the start), the packages (each rule above,
+    one written and one removed while the core runs), an MPE setup surviving an engine switch, a
+    MIDI burst spread over the engine's steps, MIDI 1.0 to UMP, ioquay's self-test, exclusive mode's
+    volume, a Bluetooth endpoint's buffer, the output chosen (a fake output list);
+  - `ioquay-sys`: its structures' layouts are the library's;
   - `awva-gen`: the generated tokens and icons are current (the app's and the editor's);
-  - `tests/core.rs`: the UI's side of the core against the real core library (null sink, a fake
-    output list, no MIDI);
+  - `tests/core.rs`: the UI's side of the core against the real core (null sink, a fake output
+    list, no MIDI);
   - `tests/screens.rs`: the screen against a fixed core (`src/fake.rs`, the real core's catalog and
     sounds), drawn by the OS's own renderer without a window (Direct3D 11, Metal, wgpu): the
     screenshots in both themes against their goldens (`tests/goldens/<os>/`;

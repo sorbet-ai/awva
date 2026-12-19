@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // A fixed core for the screen's tests and screenshots: the catalog and sounds the real core gave
-// (fixtures/, written by `awva --write-fixtures`), a package or two, two MIDI ports, an output. The
-// state is shared, so a test can change it under the screen (a port unplugged) and read what the
-// screen asked of it (calls).
+// (fixtures/, written by tests/core.rs's write_fixtures), a package or two, two MIDI ports, an
+// output. The state is shared, so a test can change it under the screen (a port unplugged) and read
+// what the screen asked of it (calls).
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -187,6 +187,7 @@ impl Backend for FakeBackend {
 			bus: s.bus.clone(),
 			chosen: s.chosen.clone(),
 			notice: s.notice.clone(),
+			..Default::default()
 		}
 	}
 	fn audio_restart(&mut self) -> bool {
@@ -223,6 +224,7 @@ impl Backend for FakeBackend {
 			total_ms: 10.2,
 			glitches: 0,
 			recoveries: 0,
+			..Default::default()
 		}
 	}
 	fn setting(&mut self, key: &str) -> String {

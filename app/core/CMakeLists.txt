@@ -1,58 +1,23 @@
 # SPDX-FileCopyrightText: 2026 Sorbet AI
 # SPDX-License-Identifier: Apache-2.0
 #
-# The awva app's core (awva_app.h), built by the plugins' build (the same toolchain and awva), so the
-# app plays what the plugins play:
-#   awva_app_core          the shared library the app's UI loads (app/awva-app: its C ABI)
+# The awva app's core is Rust: the crate awva-core (this folder; Cargo.toml), in the app's cargo
+# workspace (../Cargo.toml). The plugins' build (the same toolchain and awva) makes what the app's
+# checks need from it, so the app plays what the plugins play:
 #   app/engines/<id>.*     the built-in engines: awva's package libraries (package_lib_<id>: the board's
-#                          MIDI table sizes, the PC image a package carries), beside the core
-#   awva_app_cli           the core without the UI: list, smoke (the null sink), render
-#   ctest -L app           the core's checks, the smoke run, and the app's output against each plugin's
-# audio and MIDI: ioquay (third_party/ioquay, Sorbet AI's native audio and MIDI library, a submodule
-# pinned by commit; IOQ_DIR another checkout of it), static, inside the core
-set(IOQ_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ioquay" CACHE PATH "ioquay's source")
-set(IOQ_SHARED OFF CACHE BOOL "" FORCE)
-set(IOQ_CHECK OFF CACHE BOOL "" FORCE)
-add_subdirectory("${IOQ_DIR}" ioquay EXCLUDE_FROM_ALL)
-set(_src src/app.cpp src/catalog.cpp src/platform.cpp src/audio_ioquay.cpp src/midi_ioquay.cpp src/audio_query.cpp)
-list(APPEND _src src/app_sound.cpp src/app_io.cpp src/app_render.cpp src/offline.cpp) # (the core's parts: app_core.h)
-add_library(awva_app_objects OBJECT ${_src})
-target_include_directories(awva_app_objects PUBLIC include src "${AWVA_DIR}/component/include")
-target_link_libraries(awva_app_objects PUBLIC ioquay_static)
-# (C++17: std::filesystem's u8path/u8string as std::string)
-set_target_properties(awva_app_objects PROPERTIES CXX_STANDARD 17 CXX_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON)
-target_compile_options(awva_app_objects PRIVATE -Wall -Wextra -ffp-contract=off)
-target_compile_definitions(awva_app_objects PUBLIC "AWVA_APP_AWVA_COMMIT=\"${AWVA_COMMIT_FULL}\""
-  $<$<PLATFORM_ID:Windows>:_CRT_SECURE_NO_WARNINGS UNICODE _UNICODE>)
-if(WIN32)
-  set(_libs ioquay_static shell32)
-elseif(APPLE)
-  set(_libs ioquay_static "-framework CoreFoundation" ${CMAKE_DL_LIBS})
-else()
-  find_package(Threads REQUIRED)
-  set(_libs ioquay_static Threads::Threads ${CMAKE_DL_LIBS})
-endif()
-
+#                          MIDI table sizes, the PC image a package carries), beside the app
+#   app/awva_app_cli, app/render_equal   the core's CLI and the app-against-plugin check (cargo build
+#                          -p awva-core, with the app's pinned Rust: ../rust-toolchain.toml; this PC's
+#                          processor only)
+#   ctest -L app           app.<engine>.equals_plugin: every engine's output in the app's core against
+#                          its CLAP's, bit for bit; app.smoke: the live path on the null sink
+# Targets: awva_app (all of it), awva_app_cli (the same: the CLI with the engines it lists).
+#   AWVA_CARGO        cargo (default: found on the PATH, then ~/.cargo/bin)
+#   AWVA_CARGO_JOBS   cargo's parallel jobs (default 4)
 set(AWVA_APP_OUT "${CMAKE_BINARY_DIR}/app")
-add_library(awva_app_core SHARED $<TARGET_OBJECTS:awva_app_objects>)
-target_link_libraries(awva_app_core PRIVATE ${_libs})
-set_target_properties(awva_app_core PROPERTIES PREFIX "" OUTPUT_NAME awva_app_core
-  RUNTIME_OUTPUT_DIRECTORY "${AWVA_APP_OUT}" LIBRARY_OUTPUT_DIRECTORY "${AWVA_APP_OUT}")
-if(APPLE)
-  set_target_properties(awva_app_core PROPERTIES PREFIX "lib" INSTALL_NAME_DIR "@rpath" BUILD_WITH_INSTALL_NAME_DIR TRUE)
-elseif(NOT WIN32)
-  set_target_properties(awva_app_core PROPERTIES PREFIX "lib")
-endif()
-if(IOQ_MIDI2_FILES) # (MIDI 2.0 on Windows: the SDK's DLL and .pri beside the core, for the app and the tests)
-  add_custom_command(TARGET awva_app_core POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${IOQ_MIDI2_FILES} "${AWVA_APP_OUT}/")
-endif()
-add_library(awva_app_static STATIC $<TARGET_OBJECTS:awva_app_objects>)
-target_include_directories(awva_app_static PUBLIC include src "${AWVA_DIR}/component/include")
-target_link_libraries(awva_app_static PUBLIC ${_libs})
-target_compile_definitions(awva_app_static PUBLIC "AWVA_APP_AWVA_COMMIT=\"${AWVA_COMMIT_FULL}\"")
 
 # the built-in engines: every awva engine's package library (awva's awva_add_package_library: the
-# board's MIDI table sizes, the one PC image every host loads, as in a package), beside the core
+# board's MIDI table sizes, the one PC image every host loads, as in a package)
 set(_copies "")
 set(_libs_built "")
 foreach(v IN LISTS AWVA_ENGINES)
@@ -64,36 +29,35 @@ foreach(v IN LISTS AWVA_ENGINES)
 endforeach()
 add_custom_target(awva_app_engines ALL COMMAND "${CMAKE_COMMAND}" -E make_directory "${AWVA_APP_OUT}/engines" ${_copies} VERBATIM)
 add_dependencies(awva_app_engines ${_libs_built})
-add_custom_target(awva_app ALL DEPENDS awva_app_core awva_app_engines)
 
-add_executable(awva_app_cli tools/awva_app_cli.cpp)
-target_link_libraries(awva_app_cli PRIVATE awva_app_static)
-set_target_properties(awva_app_cli PROPERTIES CXX_STANDARD 17 RUNTIME_OUTPUT_DIRECTORY "${AWVA_APP_OUT}")
-add_dependencies(awva_app_cli awva_app_engines)
+# the core's executables, by cargo (it skips what is up to date), into app/
+if(NOT AWVA_CARGO)
+  find_program(AWVA_CARGO cargo HINTS "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin")
+endif()
+if(NOT AWVA_CARGO)
+  message(FATAL_ERROR "no cargo: the app's core is Rust (rustup.rs; AWVA_CARGO=<path>)")
+endif()
+set(AWVA_CARGO_JOBS 4 CACHE STRING "cargo's parallel jobs")
+set(_cargo_out "${CMAKE_CURRENT_SOURCE_DIR}/../target/release")
+set(_exe "${CMAKE_EXECUTABLE_SUFFIX}")
+add_custom_target(awva_app_rust ALL
+  COMMAND "${AWVA_CARGO}" build --release --locked -p awva-core --bins -j ${AWVA_CARGO_JOBS}
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${AWVA_APP_OUT}"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_cargo_out}/awva_app_cli${_exe}" "${_cargo_out}/render_equal${_exe}" "${AWVA_APP_OUT}/"
+  BYPRODUCTS "${AWVA_APP_OUT}/awva_app_cli${_exe}" "${AWVA_APP_OUT}/render_equal${_exe}"
+  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.." USES_TERMINAL VERBATIM)
+add_custom_target(awva_app ALL DEPENDS awva_app_engines awva_app_rust)
+add_custom_target(awva_app_cli DEPENDS awva_app_engines awva_app_rust)
 
-add_executable(app_tests tests/app_tests.cpp)
-target_link_libraries(app_tests PRIVATE awva_app_static)
-set_target_properties(app_tests PROPERTIES CXX_STANDARD 17)
-target_compile_definitions(app_tests PRIVATE $<$<PLATFORM_ID:Windows>:_CRT_SECURE_NO_WARNINGS>)
-add_dependencies(app_tests awva_app_engines)
-
-add_executable(render_equal tests/render_equal.cpp)
-target_include_directories(render_equal PRIVATE "${CLAP_SDK_ROOT}/include")
-target_link_libraries(render_equal PRIVATE awva_app_static)
-set_target_properties(render_equal PROPERTIES CXX_STANDARD 17)
-target_compile_definitions(render_equal PRIVATE $<$<PLATFORM_ID:Windows>:_CRT_SECURE_NO_WARNINGS>)
-
-add_test(NAME app.core COMMAND app_tests "${AWVA_APP_OUT}/engines" "${CMAKE_CURRENT_BINARY_DIR}/scratch")
-add_test(NAME app.smoke COMMAND awva_app_cli smoke --engine builtin:va --seconds 3 --probe "${CMAKE_CURRENT_BINARY_DIR}/smoke.wav"
+add_test(NAME app.smoke COMMAND "${AWVA_APP_OUT}/awva_app_cli${_exe}" smoke --engine builtin:va --seconds 3 --probe "${CMAKE_CURRENT_BINARY_DIR}/smoke.wav"
   --builtin "${AWVA_APP_OUT}/engines" --engines "${CMAKE_CURRENT_BINARY_DIR}/no-packages")
-set_tests_properties(app.core app.smoke PROPERTIES LABELS app)
+set_tests_properties(app.smoke PROPERTIES LABELS app)
 foreach(v IN LISTS AWVA_ENGINES)
-  add_dependencies(render_equal awva_${v}_clap)
   if(APPLE)
     set(_clap "$<TARGET_BUNDLE_DIR:awva_${v}_clap>")
   else()
     set(_clap "$<TARGET_FILE:awva_${v}_clap>")
   endif()
-  add_test(NAME app.${v}.equals_plugin COMMAND render_equal "${_clap}" "$<TARGET_FILE:package_lib_${v}>")
+  add_test(NAME app.${v}.equals_plugin COMMAND "${AWVA_APP_OUT}/render_equal${_exe}" "${_clap}" "$<TARGET_FILE:package_lib_${v}>")
   set_tests_properties(app.${v}.equals_plugin PROPERTIES LABELS app)
 endforeach()

@@ -10,8 +10,9 @@
 # The plugins (job "plugins", ci/plugins.sh) and the app (job "app", ci/app.sh; each on Windows x64,
 # macOS universal, Linux x64) run when a push changes them or what they are built from (job
 # "changes", ci/changes.sh): the plugins' proofs, app.<engine>.equals_plugin among them (each
-# engine's app output against its CLAP's, bit for bit), the validators, their archive; the app's UI
-# (Rust, GPUI) checked, its tests and screenshots, its bundle, a smoke run of it, its archive. A tag v<version> (the
+# engine's app output against its CLAP's, bit for bit), the validators, their archive; the app (Rust:
+# its core and its UI on GPUI) checked, its tests and screenshots, its bundle, a smoke run of it, its
+# archive. A tag v<version> (the
 # version must be plugins/CMakeLists.txt's) publishes the plugins' archives as a GitHub release.
 # Plugin signing and notarization are written in but off: SIGNING below, 'true' once the secrets exist
 # (plugins/README.md, "Signing"; plugins/tools/sign.sh and notarize.sh name them).

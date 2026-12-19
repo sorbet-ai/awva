@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //
-// awva, the standalone instrument: the UI (GPUI) over the core's C ABI (app/core, awva_app.h). The
+// awva, the standalone instrument: the UI (GPUI) over the core (app/core, the crate awva-core). The
 // UI holds no logic: what it shows comes from the core, and what the user does goes to the core.
-//   core.rs        the core through its C ABI ([`core::Backend`]; [`fake`] a fixed one for the tests)
+//   core.rs        the core as the screen sees it ([`core::Backend`]; [`fake`] a fixed one for the tests)
 //   controller.rs  what the screen shows, read from the core
 //   screen/        the one screen: header (the window's bar), the sound, footer, settings
 //   theme.rs       the design tokens (DESIGN.md; tokens.rs generated from design/tokens.json)

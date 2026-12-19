@@ -24,7 +24,7 @@ Ways to host and play them:
 | `tools/goldens/` | the golden renders' MIDI phrases (`make_phrases.py`) and their update (`update.sh`) |
 | `third_party/doctest` | the test framework |
 | `plugins/` | the CLAP, VST3 and AU plugins: their source, proofs, validators and dependency scripts ([plugins/README.md](plugins/README.md)) |
-| `app/` | the standalone app: its C++ core (`app/core/`) and its UI in Rust (`app/awva-app/`) ([app/README.md](app/README.md), [app/DESIGN.md](app/DESIGN.md)) |
+| `app/` | the standalone app, in Rust: its core (`app/core/`) and its UI (`app/awva-app/`) ([app/README.md](app/README.md), [app/DESIGN.md](app/DESIGN.md)) |
 | `ci/` | the CI jobs, one script each, as GitHub runs them and as `ci/local.sh` runs them on a PC (below) |
 
 **The component (ABI 8).** `component/include/nsc/nsc.h` is a C ABI that loads one engine from its own shared library. It takes UMP in, at integer frames, in calls of any frame count. Parameters have stable ids, declared defaults and, for people, a label, a hover text and an icon (`docs/icons.md`); an `output` level follows the engine's own. Notes carry host ids, handed back by `ended()`. The descriptor gives a title, a short name, a colour, the heroes, the presets and the sample rates (11025 .. 192000). `awva_add_component()` builds an engine as a component library inside another project. See `component/README.md`, and `docs/writing_a_host.md` for a host: a plugin or an embedded instrument.

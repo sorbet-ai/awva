@@ -1,0 +1,257 @@
+// SPDX-FileCopyrightText: 2026 Sorbet AI
+// SPDX-License-Identifier: Apache-2.0
+//
+// What the core tells the UI: the catalog, the sound, the MIDI ports, the audio output, the delay,
+// the status. Plain values; serde for the CLI's JSON (awva_app_cli list) and the screenshots'
+// fixtures (app/awva-app/fixtures).
+use serde::{Deserialize, Serialize};
+
+/// an engine of the catalog: a built-in or a package
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct EngineInfo {
+	/// "builtin:<file>" or "package:<file name without .awvapkg>"
+	pub key: String,
+	/// "built in", or the package's label
+	pub label: String,
+	/// the file or folder it came from
+	pub source: String,
+	pub builtin: bool,
+	pub id: String,
+	pub title: String,
+	pub version: String,
+	pub summary: String,
+	/// "#rrggbb" ("" none)
+	pub colour: String,
+	pub ok: bool,
+	/// why it was refused
+	pub error: String,
+	/// presets of a package that were refused (another engine's), and why
+	pub refused: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ParamInfo {
+	pub name: String,
+	pub group: String,
+	pub min: f64,
+	pub max: f64,
+	/// 0 continuous, 1 steps, 2 toggle
+	pub kind: i32,
+	pub def: f64,
+	pub value: f64,
+	/// for people (the engine's ParamDesc): a label, what it does, its icon ("concept+modifier");
+	/// empty from an engine built without its text
+	pub label: String,
+	pub hover: String,
+	pub icon: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PresetInfo {
+	pub name: String,
+	pub factory: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SoundEngine {
+	pub key: String,
+	pub label: String,
+	pub id: String,
+	pub title: String,
+	pub version: String,
+	pub summary: String,
+	pub builtin: bool,
+}
+
+/// the sound playing: its engine, presets, heroes (parameter indices) and parameters
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Sound {
+	pub engine: SoundEngine,
+	pub presets: Vec<PresetInfo>,
+	/// the preset chosen, -1 none
+	pub preset: i32,
+	pub heroes: Vec<usize>,
+	pub params: Vec<ParamInfo>,
+	pub mono: bool,
+}
+
+impl Sound {
+	pub fn preset_name(&self) -> &str {
+		usize::try_from(self.preset).ok().and_then(|i| self.presets.get(i)).map_or("Custom", |p| p.name.as_str())
+	}
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct MidiPortInfo {
+	pub name: String,
+	pub enabled: bool,
+	/// "open", "closed", "busy", "failed"
+	pub state: String,
+	pub message: String,
+}
+
+/// the audio output
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AudioInfo {
+	pub backend: String,
+	pub device: String,
+	/// "off", "running", "null", "failed"
+	pub state: String,
+	pub message: String,
+	pub rate: i64,
+	pub buffer: i64,
+	/// what plays ("shared", "exclusive", "null") and what was asked for
+	pub mode: String,
+	pub wanted: String,
+	/// the exclusive buffer asked for (0 the device's smallest)
+	pub frames: i64,
+	pub exclusive_available: bool,
+	/// exclusive: the Windows volume the app applies (linear); -1 none
+	pub volume: f64,
+	/// the endpoint's bus ("bluetooth", "usb", "other")
+	pub bus: String,
+	/// the exclusive buffer a Bluetooth endpoint sustains (frames; -1 shared only; 0 none)
+	pub learned: i64,
+	/// the output asked for ("" the system's default); missing: it isn't there (the default plays);
+	/// notice: the line that says so
+	pub chosen: String,
+	pub missing: bool,
+	pub notice: String,
+}
+
+impl Default for AudioInfo {
+	fn default() -> Self {
+		Self {
+			backend: String::new(),
+			device: String::new(),
+			state: "off".into(),
+			message: String::new(),
+			rate: 0,
+			buffer: 0,
+			mode: "shared".into(),
+			wanted: "shared".into(),
+			frames: 128,
+			exclusive_available: false,
+			volume: -1.0,
+			bus: "other".into(),
+			learned: 0,
+			chosen: String::new(),
+			missing: false,
+			notice: String::new(),
+		}
+	}
+}
+
+/// an output endpoint, read without opening one
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct OutputDeviceInfo {
+	pub id: String,
+	pub name: String,
+	/// "bluetooth", "usb", "other"
+	pub bus: String,
+	#[serde(rename = "default")]
+	pub is_default: bool,
+}
+
+/// the delay from a key to the output, part by part (each figure measured or as the driver reports
+/// it); the MIDI figures over the messages since the last call
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct LatencyInfo {
+	pub mode: String,
+	pub rate: i64,
+	pub period_frames: i64,
+	pub period_ms: f64,
+	pub buffer_frames: i64,
+	pub buffer_ms: f64,
+	pub queued_frames: i64,
+	pub queued_ms: f64,
+	pub stream_ms: f64,
+	pub block_frames: i64,
+	pub block_ms: f64,
+	pub step_ms: f64,
+	pub midi_count: i64,
+	pub midi_min_ms: f64,
+	pub midi_mean_ms: f64,
+	pub midi_max_ms: f64,
+	pub total_ms: f64,
+	pub volume: f64,
+	/// glitches the audio thread saw (late wake-ups, slow renders, stalls) and the streams it opened
+	/// again by itself
+	pub glitches: i64,
+	pub recoveries: i64,
+}
+
+impl Default for LatencyInfo {
+	fn default() -> Self {
+		Self {
+			mode: String::new(),
+			rate: 0,
+			period_frames: 0,
+			period_ms: 0.0,
+			buffer_frames: 0,
+			buffer_ms: 0.0,
+			queued_frames: 0,
+			queued_ms: 0.0,
+			stream_ms: -1.0,
+			block_frames: 32,
+			block_ms: 0.0,
+			step_ms: 0.0,
+			midi_count: 0,
+			midi_min_ms: 0.0,
+			midi_mean_ms: 0.0,
+			midi_max_ms: 0.0,
+			total_ms: 0.0,
+			volume: -1.0,
+			glitches: 0,
+			recoveries: 0,
+		}
+	}
+}
+
+/// audio states
+pub const AUDIO_OFF: i32 = 0;
+pub const AUDIO_RUNNING: i32 = 1;
+pub const AUDIO_NULL: i32 = 2;
+pub const AUDIO_FAILED: i32 = 3;
+
+/// the figures any thread may read
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Status {
+	/// the output's peaks since the last call, 0 .. 1 (post safety)
+	pub peak_l: f32,
+	pub peak_r: f32,
+	/// the limiter's largest gain reduction since the last call, dB (>= 0)
+	pub reduction_db: f32,
+	/// the master level now
+	pub master_db: f32,
+	/// render time / buffer time, the last second's peak, 0 .. 1+
+	pub cpu: f32,
+	/// the engine's active voices
+	pub voices: i32,
+	/// AUDIO_*
+	pub audio_state: i32,
+	pub sample_rate: i32,
+	pub buffer_frames: i32,
+	/// MIDI messages received, ever
+	pub midi_events: u32,
+	/// changes when the sound's values changed (a preset, a load): read them again
+	pub generation: u32,
+	/// buffers the audio thread was late for
+	pub xruns: u32,
+	/// blocks muted for a broken engine output (non-finite, or past the awva contract's bound): the
+	/// engine was reset
+	pub faults: u32,
+	/// 1: the package's engine broke the bound and is stopped (choose another)
+	pub engine_stopped: i32,
+	/// changes when the engines were scanned again (a package came or went): read the catalog again
+	pub catalog: u32,
+}

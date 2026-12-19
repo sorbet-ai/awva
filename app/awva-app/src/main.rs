@@ -8,7 +8,6 @@
 //   --engines-dir DIR    the packages folder (default: %APPDATA%\awva\engines,
 //                        ~/Library/Application Support/awva/engines)
 //   --probe-wav FILE     every output sample, after the safety chain, also into FILE (float WAV)
-//   --core FILE          the core library (default: beside the app)
 //   --exit-after S       quit after S seconds, with a status line (smoke runs)
 // AWVA_TIMING=1: the time to the first frame on stderr.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -17,7 +16,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use awva_app::controller::Controller;
-use awva_app::core::FfiCore;
+use awva_app::core::{Core, Options};
 use awva_app::screen::{self, Chrome, Screen};
 use gpui::{App, AppContext, Entity, QuitMode, WindowingRequest};
 
@@ -27,7 +26,6 @@ struct Args {
 	hidden: bool,
 	engines_dir: Option<String>,
 	probe_wav: Option<String>,
-	core: Option<PathBuf>,
 	exit_after: Option<f64>,
 }
 
@@ -40,7 +38,6 @@ fn args() -> Args {
 		hidden: a.iter().any(|x| x == "--hidden"),
 		engines_dir: value("--engines-dir"),
 		probe_wav: value("--probe-wav"),
-		core: value("--core").map(PathBuf::from),
 		exit_after: value("--exit-after").and_then(|s| s.parse().ok()),
 	}
 }
@@ -70,21 +67,14 @@ fn main() {
 	let t0 = Instant::now();
 	attach_console();
 	let a = args();
-	let mut options = serde_json::Map::new();
-	if a.no_audio {
-		options.insert("no_audio".into(), true.into());
-	}
-	if a.no_midi {
-		options.insert("midi".into(), false.into());
-	}
-	if let Some(d) = &a.engines_dir {
-		options.insert("engines_dir".into(), d.clone().into());
-	}
-	if let Some(p) = &a.probe_wav {
-		options.insert("probe_wav".into(), p.clone().into());
-	}
-	let path = a.core.clone().unwrap_or_else(FfiCore::default_path);
-	let core = match FfiCore::start(&path, &serde_json::Value::Object(options)) {
+	let options = Options {
+		no_audio: a.no_audio,
+		no_midi: a.no_midi,
+		engines_dir: a.engines_dir.as_ref().map(PathBuf::from),
+		probe_wav: a.probe_wav.as_ref().map(PathBuf::from),
+		..Default::default()
+	};
+	let core = match Core::start(&options) {
 		Ok(c) => c,
 		Err(e) => {
 			eprintln!("awva: {e}");

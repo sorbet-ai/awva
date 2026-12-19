@@ -1,13 +1,16 @@
 # SPDX-FileCopyrightText: 2026 Sorbet AI
 # SPDX-License-Identifier: Apache-2.0
 #
-# The awva app's UI, in Rust on GPUI (README.md), over the core's C ABI (core/, awva_app.h):
-#   awva-app   the app (the binary `awva`): the window, the screen, the core through its C ABI
-#   awva-gen   the design tokens (design/tokens.json) and the parameters' icons (../assets/icons)
-#              as the app's Rust and the plugins' editor's C++: one source for both
+# The awva app in Rust (README.md):
+#   awva-app     the app (the binary `awva`): the window, the screen, over the core
+#   awva-core    the core (core/): the engines and packages, the sound, MIDI in, audio out, the
+#                safety chain, the settings; awva_app_cli
+#   ioquay-sys   ioquay (core/third_party/ioquay, C: the audio and MIDI) built and declared
+#   awva-gen     the design tokens (design/tokens.json) and the parameters' icons (../assets/icons)
+#                as the app's Rust and the plugins' editor's C++: one source for both
 [workspace]
 resolver = "3"
-members = ["awva-app", "awva-gen"]
+members = ["awva-app", "awva-gen", "core", "core/ioquay-sys"]
 
 [workspace.package]
 version = "0.2.0"
@@ -24,6 +27,8 @@ gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "edf25d5
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libloading = "0.8"
+cmake = "0.1"
+clap-sys = "0.5"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [profile.release]

@@ -31,7 +31,7 @@ constexpr int SR = 48000, NV = 10;
 constexpr double BOUND = 8.0, PEAK_DB = 0.1, RMS_DB = 0.5;
 
 // the true peak: the samples and three interpolated points between each two (the app's 4x
-// interpolator, app/core safety.h: a Kaiser-windowed sinc, 8 taps a phase)
+// interpolator, app/core/src/safety.rs: a Kaiser-windowed sinc, 8 taps a phase)
 double true_peak(const std::vector<float>& x) {
 	static constexpr float fir[3][8] = {
 	    {-0.0094f, 0.0418f, -0.1308f, 0.9067f, 0.2363f, -0.0644f, 0.0186f, -0.0040f},
