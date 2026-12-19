@@ -8,9 +8,11 @@
 
 pub mod controls;
 pub mod math;
+pub mod note_glide;
 pub mod params;
 pub mod svf;
 
 pub use controls::*;
+pub use note_glide::NoteGlide;
 pub use params::*;
 pub use svf::*;

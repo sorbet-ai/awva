@@ -6,7 +6,7 @@
 
 **physical clarinets: a single reed on a cylindrical bore with register hole and tone-hole lattice, fitted to recordings (2 presets)**
 
-Header `dsp/include/awva/voice_clarinet.h`, traits `dsp/include/awva/engines/clarinet.h`, component id `com.sorbet-ai.awva.clarinet`.
+Crate `rust/engines/clarinet` (Rust), component id `com.sorbet-ai.awva.clarinet`.
 
 ## Inputs
 
@@ -93,7 +93,7 @@ Default: the value after `init()` (preset 0). The id is the component ABI's (FNV
 | channels | 1 (mono) |
 | CPU | 131.25 instructions a voice and frame (Cortex-M7 (FPv5-D16), gcc -O3, instructions counted under QEMU: 10 voices at 48 kHz, the engine's worst preset) |
 | tail | silent and idle within 2 s of the last release |
-| hot (the engine object) | 4.25781 KB (4360 bytes) (on a 64-bit host) |
+| hot (the engine object) | 5.11719 KB (5240 bytes) (on a 64-bit host) |
 | stream (StreamMemory) | none |
 | bulk (BulkMemory) | 100 KB |
 
