@@ -4,7 +4,7 @@
     "label": "built in",
     "id": "va",
     "title": "Virtual Analog",
-    "version": "ff09ba9",
+    "version": "7a8e2e4",
     "summary": "virtual analog: saw/pulse/sub oscillators, sync, ladder-style filter, envelopes (8 presets)",
     "builtin": true
   },
