@@ -382,7 +382,7 @@ set_tests_properties(presets_inc PROPERTIES LABELS unit)
 add_test(NAME awva_render.log_names_engine_preset_performance
   COMMAND awva_render --engine va --preset pad --seconds 0.5)
 set_tests_properties(awva_render.log_names_engine_preset_performance PROPERTIES LABELS unit
-  PASS_REGULAR_EXPRESSION "engine va \\(voice_va.h\\), preset [0-9]+ \"pad\".*input scripted performance \"default\" \\([^\n]*performance.h \\([0-9]+ bytes, fnv [0-9a-f]+\\)\\) \\[the default input")
+  PASS_REGULAR_EXPRESSION "engine va \\(rust/engines/va\\), preset [0-9]+ \"pad\".*input scripted performance \"default\" \\([^\n]*performance.h \\([0-9]+ bytes, fnv [0-9a-f]+\\)\\) \\[the default input")
 add_test(NAME awva_render.log_names_ftz COMMAND awva_render --engine accordion --ftz --seconds 0.5)
 set_tests_properties(awva_render.log_names_ftz PROPERTIES LABELS unit PASS_REGULAR_EXPRESSION "48000 Hz, subnormals flushed")
 foreach(t IN ITEMS "unknown_engine;--engine nosuch" "unknown_preset;--engine va --preset nosuch"

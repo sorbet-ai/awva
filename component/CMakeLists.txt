@@ -261,9 +261,9 @@ if(EXISTS "${AWVA_DOCTEST_DIR}/doctest/doctest.h")
     "AWVA_PHRASES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../sdk/tests/goldens\"" "AWVA_PRESETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../presets\"")
   add_dependencies(nsc_component_tests nsc_components nsc_embedded_components)
   target_compile_definitions(nsc_component_tests PRIVATE "NSC_EMBEDDED_DIR=\"${CMAKE_CURRENT_BINARY_DIR}/embedded\"")
-  # the packages the tests read (tests/test_package.cpp): sine's, with its presets, and a
-  # presets-only one for the bowed
-  if(Python3_Interpreter_FOUND)
+  # the packages the tests read (tests/test_package.cpp): va's, with its presets, and a
+  # presets-only one for the bowed (a project that builds awva without va's library has neither)
+  if(Python3_Interpreter_FOUND AND TARGET package_lib_va)
     set(_tp "${CMAKE_CURRENT_BINARY_DIR}/test_packages")
     awva_add_package(test_package_va package_lib_va va "${_tp}/va.awvapkg" LABEL "va, a test package")
     add_custom_command(OUTPUT "${_tp}/bowed_presets.awvapkg"

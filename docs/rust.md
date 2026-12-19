@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Engines in Rust
 
-The engines are moving from C++ (`dsp/include/awva`) to Rust (`rust/`), one engine at a time: `sine`, `reed` and `modal` so far. An engine in Rust is one `no_std` crate. It builds as an embedded host's board module and as the PC's component, behind the same C ABI (`component/include/nsc/nsc.h`, ABI 8). Hosts can't tell the two kinds apart: they load components.
+The engines are moving from C++ (`dsp/include/awva`) to Rust (`rust/`), one engine at a time: `sine`, `reed`, `modal` and `va` so far. An engine in Rust is one `no_std` crate. It builds as an embedded host's board module and as the PC's component, behind the same C ABI (`component/include/nsc/nsc.h`, ABI 8). Hosts can't tell the two kinds apart: they load components.
 
 ## The workspace
 
@@ -53,6 +53,7 @@ Each Rust engine against the C++ engine it replaced:
 | sine | identical (0 dB, no sample different) | 4,900 → 4,788 (−2.3%) | 6,632 → 9,572 B | 116 → 224 B | `4be67babb559c48d` |
 | reed | identical (0 dB, no sample different) | 20,520 → 21,716 (+5.8%) | 9,044 → 11,084 B | 276 → 416 B | `6a4019d024a53b13` |
 | modal | identical, 480 renders (0 dB, no sample different) | 19,404 → 19,812 (bell, +2.1%; every preset +0.1% to +2.1%) | 24,436 → 25,280 B | 316 → 504 B | `0f9dbf4c302413a7` … `0fc1c7dde97ed5ff` (presets 0 to 5) |
+| va | identical, 640 renders (0 dB, no sample different) | 23,876 → 24,248 (pad and strings, +1.6%; every preset +1.6% to +2.6%) | 26,204 → 26,612 B | 564 → 672 B | `5e7f7ec62e06c369` … `dd9e14b11b0f7e7c` (presets 0 to 7) |
 
 - **One golden.** A Rust module's board render hashes the same as the PC's, and so the same as the C++ engine on the PC: one golden for the board and the PC. The C++ modules' board renders differ from the PC's, because GCC contracts multiply-adds there.
 - **Size against speed.** With `opt-level = "s"`, sine's image is 6,180 B, but it costs 15% more instructions, which is over the gate. So the crates build at `opt-level = 3`.

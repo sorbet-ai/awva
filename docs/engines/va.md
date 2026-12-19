@@ -6,7 +6,7 @@
 
 **virtual analog: saw/pulse/sub oscillators, sync, ladder-style filter, envelopes (8 presets)**
 
-Header `dsp/include/awva/voice_va.h`, traits `dsp/include/awva/engines/va.h`, component id `com.sorbet-ai.awva.va`.
+Crate `rust/engines/va` (Rust), component id `com.sorbet-ai.awva.va`.
 
 ## Inputs
 
@@ -112,7 +112,7 @@ Default: the value after `init()` (preset 0). The id is the component ABI's (FNV
 | channels | 1 (mono) |
 | CPU | 75 instructions a voice and frame (Cortex-M7 (FPv5-D16), gcc -O3, instructions counted under QEMU: 10 voices at 48 kHz, the engine's worst preset) |
 | tail | silent and idle within 15 s of the last release |
-| hot (the engine object) | 4.10938 KB (4208 bytes) (on a 64-bit host) |
+| hot (the engine object) | 4.98438 KB (5104 bytes) (on a 64-bit host) |
 | stream (StreamMemory) | none |
 | bulk (BulkMemory) | none |
 

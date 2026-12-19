@@ -34,10 +34,18 @@ dependencies = [
  "awva-modal",
  "awva-reed",
  "awva-sine",
+ "awva-va",
 ]
 
 [[package]]
 name = "awva-sine"
+version = "0.1.0"
+dependencies = [
+ "awva-component",
+]
+
+[[package]]
+name = "awva-va"
 version = "0.1.0"
 dependencies = [
  "awva-component",
