@@ -219,7 +219,8 @@ impl Parser<'_> {
 			p.i > b
 		};
 		self.eat("-");
-		if !digits(self) {
+		let int = self.i;
+		if !digits(self) || (self.s[int] == b'0' && self.i - int > 1) {
 			return Err(self.err("not a number"));
 		}
 		if self.eat(".") && !digits(self) {
@@ -262,10 +263,14 @@ impl Parser<'_> {
 						b'r' => '\r',
 						b't' => '\t',
 						b'u' => {
+							// (a high surrogate and its low one: one character; either alone is none)
 							let mut u = self.hex4()?;
 							if (0xd800..0xdc00).contains(&u) && self.eat("\\u") {
 								let lo = self.hex4()?;
-								u = 0x10000 + ((u - 0xd800) << 10) + (lo.wrapping_sub(0xdc00) & 0x3ff);
+								if !(0xdc00..0xe000).contains(&lo) {
+									return Err(self.err("a bad \\u escape"));
+								}
+								u = 0x10000 + ((u - 0xd800) << 10) + (lo - 0xdc00);
 							}
 							char::from_u32(u).ok_or_else(|| self.err("a bad \\u escape"))?
 						}
@@ -297,5 +302,19 @@ mod tests {
 		assert!(parse("{\"a\": 1,}").is_err());
 		assert!(parse("[1] 2").is_err());
 		assert!(parse("01x").is_err());
+	}
+
+	#[test]
+	fn a_surrogate_pair_is_whole_and_a_number_has_no_leading_zero() {
+		assert_eq!(parse(r#""\ud83d\ude00""#), Ok(Value::str("\u{1f600}")));
+		assert!(parse(r#""\ud83d\u0041""#).is_err(), "a high surrogate before a character that isn't a low one");
+		assert!(parse(r#""\ud83d""#).is_err(), "a high surrogate alone");
+		assert!(parse(r#""\ude00""#).is_err(), "a low surrogate alone");
+		for n in ["0", "-0", "0.5", "10", "-0e1"] {
+			assert_eq!(parse(n), Ok(Value::Num(n.into())), "{n}");
+		}
+		for n in ["01", "-01", "00", "1.", "-", ".5"] {
+			assert!(parse(n).is_err(), "{n}");
+		}
 	}
 }
