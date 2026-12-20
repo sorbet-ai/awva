@@ -21,6 +21,7 @@
 //   - the engine at the rate its stream opened at (outputs at their rates): its pitch; a switch to
 //     another rate while it plays, a note at once; a rate it doesn't take refused, the sound playing
 //     on; no restart counted as an xrun
+//   - the controller's MPE setup kept over a Panic and a rate change
 // The core is one per process: the checks that start it run in order, in one test.
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -634,7 +635,8 @@ fn sounds_at_once(core: &mut Core) -> bool {
 /// output at its rate): a held A4 measures 440 Hz at the stream's rate; another output at another
 /// rate chosen while it plays: the engine set to it, a note sounding at once; one at a rate the
 /// engine doesn't take: refused, the output's state says why, the sound playing on without a
-/// device; the restarts (each output taking 50 ms to open) counted as no xrun
+/// device; the restarts (each output taking 100 ms to open) counted as no xrun (periods of 1024
+/// frames: over twice a timer's granularity)
 fn rate_checks(builtin: &Path, scratch: &Path) {
 	let list = serde_json::json!([
 		{"id": "spk", "name": "Speakers", "bus": "other", "rate": 44100},
@@ -645,7 +647,7 @@ fn rate_checks(builtin: &Path, scratch: &Path) {
 	let o = |probe: bool| {
 		let mut o = serde_json::json!({
 			"no_audio": true, "midi": false, "settings": "", "builtin_dir": builtin, "engines_dir": scratch.join("none"), "simulate_devices": list,
-			"simulate_open_ms": 50,
+			"simulate_open_ms": 100, "null_period": 1024,
 		});
 		if probe {
 			o["probe_wav"] = wav.to_string_lossy().into_owned().into();
@@ -697,6 +699,34 @@ fn rate_checks(builtin: &Path, scratch: &Path) {
 	core.stop();
 }
 
+/// the controller's MPE setup outlives a reset and a rate change: a bend range of 12 sent once,
+/// then a Panic, or a switch to an output at another rate; a full bend up on A3 is then A4 (with the
+/// default range, 48, it would be four octaves up)
+fn setup_kept_checks(builtin: &Path, scratch: &Path) {
+	let wav = scratch.join("setup.wav");
+	for (what, then) in [("a Panic", None), ("a rate change", Some("dac"))] {
+		let mut core = start(serde_json::json!({
+			"no_audio": true, "midi": false, "settings": "", "builtin_dir": builtin, "engines_dir": scratch.join("none"), "probe_wav": wav,
+			"simulate_devices": [{"id": "spk", "name": "Speakers", "bus": "other", "rate": 48000}, {"id": "dac", "name": "DAC", "bus": "usb", "rate": 44100}],
+		}));
+		core.select_engine("builtin:sine").expect("sine plays");
+		core.set_fx(fx::named("bypass").expect("bypass"), 1.0).expect("the effects bypassed");
+		// (member channel 2: RPN 0, the bend range, 12 semitones; the RPN closed)
+		core.ump(&[0x20b1_6500, 0x20b1_6400, 0x20b1_060c, 0x20b1_657f, 0x20b1_647f]);
+		std::thread::sleep(Duration::from_millis(50));
+		match then {
+			None => core.panic().expect("all notes off"),
+			Some(id) => core.set_audio_device(id).expect("the DAC plays"),
+		}
+		core.ump(&[0x20e1_7f7f, 0x2091_3964]); // (the bend all the way up, then A3)
+		std::thread::sleep(Duration::from_millis(800));
+		let rate = core.audio().rate as f64;
+		core.stop();
+		let hz = cycles_per_sample(&wav) * rate;
+		assert!((hz - 440.0).abs() < 1.0, "after {what}, a full bend up on A3 with the range of 12 the controller sent: {hz:.2} Hz");
+	}
+}
+
 /// an audio thread that isn't taking commands (a null sink waking every 10 s), its command ring
 /// filled: an engine chosen then is refused, and the sound is still the engine playing (its instance
 /// alive: the UI's view of it is read)
@@ -741,5 +771,6 @@ fn the_core_and_its_audio_and_packages() {
 	output_device_checks(&b, &s);
 	stalled_audio_checks(&b, &s);
 	rate_checks(&b, &s);
+	setup_kept_checks(&b, &s);
 	let _ = std::fs::remove_dir_all(&s);
 }

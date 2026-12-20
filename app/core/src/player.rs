@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The audio thread's side of the sound: the engine instance, the MIDI setup it was given (so a new
-// engine hears the controller's MPE Configuration Message and bend range again), the master effects
+// engine, or one reset or initialised again, hears the controller's MPE Configuration Message and
+// bend range again), the master effects
 // after it (awva-host's, the board's: they outlive an engine swap) and the safety chain. The live audio callback and the offline renderer both play through this one type.
+use awva_host::InitError;
 use awva_host::fx::{self, Fx};
 
 use crate::instance::Instance;
@@ -137,16 +139,39 @@ impl Player {
 		self.safety.prepare(rate);
 		self.fx.init(rate)
 	}
+	// Every way the instance forgets the MIDI it was sent (a new one, a reset, an init at another rate)
+	// goes through here: the controller's setup replayed into it at once.
+
 	/// a new instance: the controller's setup replayed into it, faded in; the old one returned
 	pub fn swap(&mut self, next: Option<Box<Instance>>) -> Option<Box<Instance>> {
 		let old = std::mem::replace(&mut self.inst, next);
 		self.stopped = false;
+		self.replay();
+		self.safety.fade_in(0.030);
+		old
+	}
+	/// every note ended: the engine reset, its queue dropped, the controller's setup replayed
+	pub fn panic(&mut self) {
+		if let Some(i) = self.inst.as_mut() {
+			i.reset();
+			i.drop_events();
+		}
+		self.replay();
+	}
+	/// the engine at another rate (its sound kept), the controller's setup replayed; refused:
+	/// nothing changed
+	pub fn reinit(&mut self, rate: i32) -> Result<(), InitError> {
+		if let Some(i) = self.inst.as_mut() {
+			i.reinit(rate)?;
+		}
+		self.replay();
+		Ok(())
+	}
+	fn replay(&mut self) {
 		if let Some(i) = self.inst.as_mut() {
 			let f = i.frame();
 			self.setup.replay(i, f);
 		}
-		self.safety.fade_in(0.030);
-		old
 	}
 	/// an event at an absolute frame of the instance (in time order)
 	pub fn event(&mut self, f: u64, w: &[u32; 4]) {
@@ -181,9 +206,7 @@ impl Player {
 		let res = self.safety.process(l, r);
 		if res.fault {
 			self.faults += 1;
-			if let Some(i) = self.inst.as_mut() {
-				i.reset();
-			}
+			self.panic();
 			self.fx.reset();
 		}
 		res

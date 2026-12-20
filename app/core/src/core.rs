@@ -210,6 +210,7 @@ impl Shared {
 				self.generation.fetch_add(1, Ordering::SeqCst);
 			}
 			Cmd::Master(db) => p.safety.set_target_db(db),
+			Cmd::Panic => p.panic(),
 			Cmd::SetFx(k, v) => p.fx_values[k] = v,
 			Cmd::LoadText(t) => {
 				if let Some(i) = p.inst.as_mut() {
@@ -229,10 +230,6 @@ impl Shared {
 						self.generation.fetch_add(1, Ordering::SeqCst);
 					}
 					Cmd::Mono(on) => i.set_mono(on),
-					Cmd::Panic => {
-						i.reset();
-						i.drop_events();
-					}
 					_ => {}
 				}
 			}
@@ -1141,11 +1138,7 @@ impl Core {
 	fn set_rate(&mut self, r: i32) -> Result<(), String> {
 		let mut a = self.shared.side();
 		if r != a.rate {
-			if let Some(i) = a.player.inst.as_mut()
-				&& let Err(e) = i.reinit(r)
-			{
-				return Err(e.to_string());
-			}
+			a.player.reinit(r).map_err(|e| e.to_string())?;
 			if !a.player.prepare(r) {
 				return Err(format!("the effects don't run at {r} Hz")); // (no engine refused it first)
 			}
