@@ -3,23 +3,15 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Sourced by the ci/ scripts (each one is a job of .github/workflows/ci.yml, run the same way on
-# GitHub and on a PC by ci/local.sh). Moves to the checkout's root and gives:
-#   need <tool...>   stops (exit 127) with one clear message naming every tool not on the PATH
-#   jobs             the parallel jobs for builds: $JOBS, else the CPU count
-#   vs_libs          Windows: Visual Studio's x64 INCLUDE, LIB and LIBPATH (vcvars64) in the
-#                    environment, unless they are there, for clang and lld-link
-set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
-need() {
-  local t missing=()
-  for t in "$@"; do command -v "$t" > /dev/null 2>&1 || missing+=("$t"); done
-  [ ${#missing[@]} -eq 0 ] && return 0
-  echo "ci: missing tool(s) on the PATH: ${missing[*]} (a runner image update may have dropped them: install them in the workflow's setup)" >&2
-  if [ -n "${GITHUB_ACTIONS:-}" ]; then echo "::error::missing tool(s): ${missing[*]}"; fi
-  exit 127
-}
-# shellcheck disable=SC2034 # for the sourcing scripts
-jobs="${JOBS:-$( (nproc || sysctl -n hw.ncpu) 2> /dev/null || echo 4)}"
+# GitHub and on a PC by ci/local.sh). ci/common.sh, the start every repository's shares (ioquay's,
+# at ci/common.pin): moves to the checkout's root; os, jobs, need. And:
+#   setup_tools_linux  the tools the workflow installs (need takes them as the runner's)
+#   vs_libs            Windows: Visual Studio's x64 INCLUDE, LIB and LIBPATH (vcvars64) in the
+#                      environment, unless they are there, for clang and lld-link
+# shellcheck source=ci/common.sh
+. "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+# shellcheck disable=SC2034 # read by need
+setup_tools_linux="clang-format-15"
 vs_libs() {
   [ -z "${LIB:-}" ] || return 0
   local vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" vs bat line

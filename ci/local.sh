@@ -57,6 +57,7 @@ ci_mac_stdin() { # <job>: the Mac's credentials (tools/sign.sh), each line read 
   echo 'while IFS= read -r l && [ "$l" != __end__ ]; do export "${l?}"; done'
   case "$signing:$1" in
   true:app-* | true:plugins-*)
+    # shellcheck disable=SC2016 # fnox's bash's
     fnox -P "$fnox_profile" --no-defaults exec -- bash -c 'for v in "$@"; do printf "%s=%s\n" "$v" "${!v:-}"; done' _ \
       MACOS_CERTIFICATE_P12_BASE64 MACOS_CERTIFICATE_PASSWORD MACOS_SIGNING_IDENTITY MACOS_NOTARY_APPLE_ID \
       MACOS_NOTARY_TEAM_ID MACOS_NOTARY_PASSWORD
@@ -88,10 +89,10 @@ linux_job() { # <script> <cpus> <image> [docker run options...]: the script in t
 if ci_wants format || ci_wants test-ubuntu || ci_wants sanitizers || ci_wants rust; then
   (
     build_image "$image" linux.Dockerfile
-    ci_job format here linux_job ci/format.sh 0-3 "$image" &
-    ci_job test-ubuntu here linux_job ci/test.sh 4-7 "$image" &
-    ci_job sanitizers here linux_job ci/sanitizers.sh 8-11 "$image" &
-    ci_job rust here linux_job ci/rust.sh 16-19 "$image" &
+    ci_job format linux linux_job ci/format.sh 0-3 "$image" &
+    ci_job test-ubuntu linux linux_job ci/test.sh 4-7 "$image" &
+    ci_job sanitizers linux linux_job ci/sanitizers.sh 8-11 "$image" &
+    ci_job rust linux linux_job ci/rust.sh 16-19 "$image" &
     wait
   ) &
 fi
@@ -100,8 +101,8 @@ if ci_wants plugins-linux || ci_wants app-linux; then
     build_image "$plugins_image" plugins-linux.Dockerfile
     # (the downloads kept between runs in volumes: cargo's registry and git checkouts)
     cargo_volumes=(-v "$name-ci-cargo:/opt/cargo/registry" -v "$name-ci-cargo-git:/opt/cargo/git")
-    ci_job plugins-linux here linux_job ci/plugins.sh 12-15 "$plugins_image" "${cargo_volumes[@]}" &
-    ci_job app-linux here linux_job ci/app.sh 20-23 "$plugins_image" "${cargo_volumes[@]}" &
+    ci_job plugins-linux linux linux_job ci/plugins.sh 12-15 "$plugins_image" "${cargo_volumes[@]}" &
+    ci_job app-linux linux linux_job ci/app.sh 20-23 "$plugins_image" "${cargo_volumes[@]}" &
     wait
   ) &
 fi
