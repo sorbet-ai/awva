@@ -907,7 +907,16 @@ fn stalled_audio_checks(builtin: &Path, scratch: &Path) {
 		"simulate_bus": "usb", "simulate_wake_ms": 10000,
 	}));
 	core.select_engine("builtin:sine").expect("sine plays");
-	std::thread::sleep(Duration::from_millis(100)); // (past the stream's first wake-up)
+	// (the audio thread seen taking a command: a value set, then read back from the instance; its
+	// next wake-up is 10 s away however loaded the machine)
+	let p = core.sound().expect("a sound").params[0].clone();
+	let v = if p.value == p.min { p.max } else { p.min };
+	core.set_param(0, v as f32).expect("a parameter");
+	let t = std::time::Instant::now();
+	while core.sound().expect("a sound").params[0].value != v {
+		assert!(t.elapsed() < Duration::from_secs(15), "the audio thread took no command at its wake-up");
+		std::thread::sleep(Duration::from_millis(5));
+	}
 	for _ in 0..1024 {
 		let _ = core.set_param(0, 0.5);
 	}
