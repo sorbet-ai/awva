@@ -4,12 +4,14 @@ The awva engines as an instrument of their own, for Windows and macOS: pick an e
 preset, shape it with its hero knobs, play it from any MIDI 2.0, MPE or MIDI 1.0 controller. The
 same design is what the plugins show in a DAW, drawn natively (`DESIGN.md`).
 
-- **`core/`**: the engine hosting, packages, presets, MIDI in, audio out, the safety chain and the
-  settings, in Rust (the crate `awva-core`), and `awva_app_cli`. It loads the engines through their C
-  ABI (`component/include/nsc/nsc.h`, ABI 8), and drives them through awva-host (`../host`), as the
-  plugins do, so the app plays what the plugins play: `ctest -L app` (the plugins' build) checks every engine's output
-  against its CLAP's, bit for bit. Audio and MIDI are ioquay's (C, `core/third_party/ioquay`),
-  through `core/ioquay-sys`.
+- **`core/`**: the devices and the threads around the sound: MIDI in, audio out, the settings, in
+  Rust (the crate `awva-core`), and `awva_app_cli`. Everything without a device is awva-host's
+  (`../host`), the plugins' too: loading the engines through their C ABI
+  (`component/include/nsc/nsc.h`, ABI 8) from their libraries and packages, the catalog and its
+  presets, the player (the engine in 32-frame blocks, the master effects, the safety chain) and
+  offline renders; so the app plays what the plugins play: `ctest -L app` (the plugins' build)
+  checks every engine's output against its CLAP's, bit for bit. Audio and MIDI are ioquay's (C,
+  `core/third_party/ioquay`), through `core/ioquay-sys`.
 - **`awva-app/`**: the UI, in Rust on [GPUI](https://github.com/zed-industries/gpui) (pinned by
   commit in the hosts' workspace, `../Cargo.toml`, with the plugins: one version, one lock). It calls the core directly and holds no logic: what it shows comes from
   the core, and what the user does goes to the core.
@@ -264,11 +266,13 @@ notary password notarytool's own prompt (a profile in the run's temporary keycha
     the whole output through the safety chain at 0 dB wherever the plugin stays under the limiter's
     ceiling.
 - `cargo test` (Rust, in `app/`):
-  - `awva-core` (`core/tests/core_checks.rs` and its units): the safety chain (bit-transparent below
-    the ceiling, the true-peak ceiling, the fault mute, the start), the packages (each rule above,
-    one written and one removed while the core runs), an MPE setup surviving an engine switch, a
-    MIDI burst spread over the engine's steps, MIDI 1.0 to UMP, ioquay's self-test, exclusive mode's
-    volume, a Bluetooth endpoint's buffer, the output chosen (a fake output list);
+  - `awva-core` (`core/tests/core_checks.rs` and its units): the packages (each rule above, one
+    written and one removed while the core runs), a MIDI burst spread over the engine's steps, MIDI
+    1.0 to UMP, ioquay's self-test, exclusive mode's volume, a Bluetooth endpoint's buffer, the
+    output chosen (a fake output list); the safety chain (bit-transparent below the ceiling, the
+    true-peak ceiling, the fault mute, the start) and an MPE setup surviving an engine switch are
+    awva-host's own tests (`cd plugins && cargo test -p awva-host`), and its example
+    `catalog_render` plays every built-in engine offline without the core (`ci/app.sh`);
   - `ioquay-sys`: its declarations are bindgen's from ioquay's headers, with their layout checks; the
     tests link ioquay's test build (the feature `testing` of `ioquay-sys` and `awva-core`), the app
     the library an app ships;

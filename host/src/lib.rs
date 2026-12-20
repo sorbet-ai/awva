@@ -1,30 +1,53 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
-//! An awva component (nsc.h, the C ABI) as its hosts have it: the plugins (plugins/awva-plugin) and
-//! the app (app/core) are built on this one crate, so what they play and show is the same.
+//! An awva component (nsc.h, the C ABI) as its hosts have it, from loading it to playing it, with
+//! no device: the plugins (plugins/awva-plugin) and the app (app/core, which adds the audio and
+//! MIDI devices) are built on this one crate, so what they play and show is the same.
 //!   component.rs   the component: its descriptor read as Rust, its heroes
+//!   load.rs        a component from its shared library, or from a package (.awvapkg) whose image
+//!                  for this computer is copied out and loaded
+//!   catalog.rs     the engines of a folder of libraries and a folder of packages, their presets
 //!   instance.rs    an instance of it (its three regions) and the component's calls on them
 //!   blocks.rs      the instance's time: UMP events at absolute frames, played in 32-frame blocks at
 //!                  any host buffer size (an event late for its block goes to the next, nsc.h)
 //!   fx.rs          the master effects after the engine (awva-fx, the board's): their parameters,
 //!                  the values a host keeps, the effect the audio thread runs
+//!   safety.rs      the output's safety chain: the master level, a true-peak limiter, a ceiling
+//!   player.rs      the sound: an engine (an instance and its blocks), the effects, the safety
+//!                  chain, the controller's MIDI setup replayed into a new engine
+//!   offline.rs     an engine rendered offline through the player; an MPE controller's performance
 //!   param.rs       a parameter as people see it: its label, its value as text, where its ribbon starts
 //!   ring.rs        a single-producer single-consumer ring between two threads (its two ends), nothing allocated
-//!   paths.rs       awva's folder of the user's (the app's settings and packages, the editor's theme)
+//!   paths.rs       awva's folders of the user's (the app's settings and packages, the editor's theme)
+//!   files.rs       a file read up to a limit, written whole and durably
+//!   wav.rs         a stereo float WAV writer
 //!   design/        the hosts' look: the design tokens and the parameters' icons (generated)
 pub mod blocks;
+pub mod catalog;
 pub mod component;
 pub mod design;
+pub mod files;
 pub mod fx;
 pub mod instance;
+pub mod load;
+pub mod offline;
 pub mod param;
 pub mod paths;
+pub mod player;
 pub mod ring;
+pub mod safety;
+pub mod wav;
 
 pub use awva_component::abi;
 /// the MIDI 2.0 packets a host sends (note_on, note_off, poly_pressure, pitch_bend, ...), as UMP words
 pub use awva_component::midi::ump;
+/// the engine package (.awvapkg): read and checked
+pub use awva_package::Package;
 pub use blocks::Blocks;
+pub use catalog::{Catalog, Entry, Folders, Preset, Refused};
 pub use component::{Component, cstr, text};
-pub use instance::{InitError, Instance, View};
+pub use instance::{InitError, Instance, PresetError, View};
+pub use load::LoadError;
+pub use offline::{Render, RenderError, Tap, TimedUmp, render_offline};
+pub use player::{Engine, Player};
 pub use ring::{Consumer, Producer};

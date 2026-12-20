@@ -64,6 +64,13 @@ pub struct OutputDevice {
 	pub rate: i32,
 }
 
+impl OutputDevice {
+	/// as the UI lists it
+	pub fn info(self) -> crate::info::OutputDeviceInfo {
+		crate::info::OutputDeviceInfo { id: self.id, name: self.name, bus: self.bus, is_default: self.is_default }
+	}
+}
+
 #[derive(Clone, Debug)]
 pub struct AudioConfig {
 	/// the output chosen (an OutputDevice id); "" the system's default
@@ -690,10 +697,15 @@ fn message(st: &ioq::ioq_stream_status) -> String {
 	}
 }
 
+/// every output endpoint, read without opening one (nothing plays, no device is taken)
+pub fn output_devices() -> Vec<crate::info::OutputDeviceInfo> {
+	AudioOut::device().devices().into_iter().map(OutputDevice::info).collect()
+}
+
 /// what the default output offers, asked without opening a stream (ioquay's enumeration: nothing
 /// plays, the device isn't taken): its bus and USB IDs, its native format, the shared and exclusive
 /// rates, its smallest and default periods (JSON)
-pub fn query_output_json() -> String {
+pub fn output_offer() -> String {
 	if !ioq_ready(true) {
 		return "{\"error\":\"no default output\"}".into();
 	}

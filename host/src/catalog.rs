@@ -1,0 +1,281 @@
+// SPDX-FileCopyrightText: 2026 Sorbet AI
+// SPDX-License-Identifier: Apache-2.0
+//! The engines a host can play from two folders: the built-in engines (every component library in
+//! one folder) and the user's packages (.awvapkg files, awva-package/2, docs/packages.md), each with
+//! its presets. A package with an image for this computer plays its own engine (load::package: its
+//! image copied out, named by its content, into the images folder); a package of presets only
+//! plays the built-in engine its manifest names. A scan lists every file, the ones refused with
+//! why; the images' copies no package has any more are removed.
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use awva_package::Package;
+use serde_json::Value;
+
+use crate::component::{Component, text};
+use crate::files;
+use crate::instance::{Instance, PresetError};
+use crate::load::{self, LIBRARY_SUFFIX, LoadError};
+use crate::paths;
+use crate::player::MAX_VOICES;
+
+/// the folders a catalog is scanned from
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Folders {
+	/// the built-in engines: every component library in it
+	pub builtin: PathBuf,
+	/// the user's packages: every <name>.awvapkg in it (None: built-ins only)
+	pub packages: Option<PathBuf>,
+	/// where packages' images are copied out to and loaded from (the catalog's: a copy no package
+	/// has any more is removed)
+	pub images: PathBuf,
+}
+
+impl Folders {
+	/// the built-ins and the packages, the images copied out into awva's cache (paths::cache_dir())
+	pub fn new(builtin: impl Into<PathBuf>, packages: impl Into<PathBuf>) -> Folders {
+		Folders { packages: Some(packages.into()), ..Folders::builtin(builtin) }
+	}
+	/// the built-ins only
+	pub fn builtin(builtin: impl Into<PathBuf>) -> Folders {
+		Folders { builtin: builtin.into(), packages: None, images: paths::cache_dir().join("engines") }
+	}
+}
+
+/// A preset of an engine
+#[derive(Clone, Debug, PartialEq)]
+pub enum Preset {
+	/// one of the component's own (its index)
+	Factory { name: String, index: i32 },
+	/// a preset file (awva-preset/1 text) and its own heroes (none: the engine's)
+	File { name: String, text: String, heroes: Vec<String> },
+}
+
+impl Preset {
+	pub fn name(&self) -> &str {
+		match self {
+			Preset::Factory { name, .. } | Preset::File { name, .. } => name,
+		}
+	}
+	/// the factory preset's index (None: a file)
+	pub fn factory(&self) -> Option<i32> {
+		match *self {
+			Preset::Factory { index, .. } => Some(index),
+			Preset::File { .. } => None,
+		}
+	}
+	/// into an instance: the component's own preset, or the file loaded; Err: the component refused
+	/// the file
+	pub fn apply(&self, inst: &mut Instance) -> Result<(), PresetError> {
+		match self {
+			Preset::Factory { index, .. } => {
+				inst.set_preset(*index);
+				Ok(())
+			}
+			Preset::File { text, .. } => inst.load_preset(text.as_bytes()),
+		}
+	}
+	/// every factory preset of a component
+	pub fn factory_presets(c: Component) -> Vec<Preset> {
+		c.presets().iter().enumerate().map(|(i, p)| Preset::Factory { name: text(p.name).into(), index: i as i32 }).collect()
+	}
+}
+
+/// Why an entry of the catalog can't be played
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refused {
+	/// its library or its package's image didn't load
+	Load(LoadError),
+	/// the package file can't be read
+	Unreadable,
+	/// not a package, or a damaged one (its container, a section's crc, its manifest)
+	Package(awva_package::Error),
+	/// a package of presets for an engine that isn't built in (its id)
+	NoEngine(String),
+	/// a package of presets only, none of which loads
+	NoPreset,
+}
+
+impl fmt::Display for Refused {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		match self {
+			Refused::Load(e) => e.fmt(f),
+			Refused::Unreadable => f.write_str("can't be read"),
+			Refused::Package(e) => e.fmt(f),
+			Refused::NoEngine(id) => write!(f, "presets for \"{id}\", which isn't a built-in engine"),
+			Refused::NoPreset => f.write_str("a presets-only package without a preset that loads"),
+		}
+	}
+}
+
+impl std::error::Error for Refused {}
+
+/// An engine of the catalog: a built-in, or a package
+#[derive(Clone, Debug)]
+pub struct Entry {
+	/// "builtin:<library file name without its suffix>" or "package:<file name without .awvapkg>"
+	pub key: String,
+	/// "built in", or the package's label
+	pub label: String,
+	/// the file it came from (a package's without .awvapkg)
+	pub source: String,
+	/// its component, or why it can't be played
+	pub component: Result<Component, Refused>,
+	pub presets: Vec<Preset>,
+	/// the package's preset files its component refused: each one's tag, and why
+	pub refused: Vec<(String, PresetError)>,
+}
+
+impl Entry {
+	pub fn is_builtin(&self) -> bool {
+		self.key.starts_with("builtin:")
+	}
+}
+
+/// The engines of two folders (Folders), as a scan found them
+#[derive(Clone, Debug, Default)]
+pub struct Catalog {
+	entries: Vec<Entry>,
+	/// the packages folder, as the scan began (files::stamp)
+	packages: Option<(PathBuf, String)>,
+}
+
+impl Catalog {
+	/// the built-ins, then the packages, each listed (the ones refused with why); the images' copies
+	/// no package has any more removed (one a library still holds stays: Windows keeps a loaded
+	/// library's file)
+	pub fn scan(f: &Folders) -> Catalog {
+		let packages = f.packages.as_ref().map(|p| (p.clone(), files::stamp(p)));
+		let mut entries: Vec<Entry> = Vec::new();
+		for file in files::names(&f.builtin) {
+			let Some(stem) = file.strip_suffix(LIBRARY_SUFFIX) else { continue };
+			let component = load::library(&f.builtin.join(&file)).map_err(Refused::Load);
+			let presets = component.as_ref().map_or_else(|_| Vec::new(), |&c| Preset::factory_presets(c));
+			let key = format!("builtin:{stem}");
+			entries.push(Entry { key, label: "built in".into(), source: file, component, presets, refused: Vec::new() });
+		}
+		// (a ".tmp" being written is not a package yet)
+		let mut copies = Vec::new();
+		if let Some((dir, _)) = &packages {
+			for file in files::names(dir) {
+				let Some(name) = file.strip_suffix(".awvapkg").filter(|n| !n.is_empty() && !n.starts_with('.')) else { continue };
+				let e = package(name, &dir.join(&file), &f.images, &entries, &mut copies);
+				entries.push(e);
+			}
+		}
+		for file in files::names(&f.images) {
+			let path = f.images.join(file);
+			if !copies.contains(&path) {
+				let _ = std::fs::remove_file(path);
+			}
+		}
+		Catalog { entries, packages }
+	}
+	pub fn entries(&self) -> &[Entry] {
+		&self.entries
+	}
+	pub fn find(&self, key: &str) -> Option<&Entry> {
+		self.entries.iter().find(|e| e.key == key)
+	}
+	/// the packages folder changed since the scan began (a package came, went or changed: its
+	/// files' names, sizes and times)
+	pub fn stale(&self) -> bool {
+		self.packages.as_ref().is_some_and(|(p, stamp)| files::stamp(p) != *stamp)
+	}
+}
+
+/// one .awvapkg (docs/packages.md): its container checked, its manifest, its own engine loaded
+/// (load::package) or the built-in it names, its presets; the copy of its image into copies
+fn package(name: &str, path: &Path, images: &Path, builtins: &[Entry], copies: &mut Vec<PathBuf>) -> Entry {
+	let mut e = Entry {
+		key: format!("package:{name}"),
+		label: name.into(),
+		source: name.into(),
+		component: Err(Refused::Unreadable),
+		presets: Vec::new(),
+		refused: Vec::new(),
+	};
+	let Ok(bytes) = files::read(path, 256 << 20) else { return e };
+	let pkg = match Package::parse(&bytes) {
+		Ok(pkg) => pkg,
+		Err(why) => {
+			e.component = Err(Refused::Package(why));
+			return e;
+		}
+	};
+	let m = pkg.manifest();
+	e.label = m.label.clone();
+	let (c, own) = match load::package(&pkg, images) {
+		Ok(Some((c, copy))) => {
+			copies.push(copy);
+			e.presets = Preset::factory_presets(c);
+			(c, true)
+		}
+		// presets for the built-in engine of its id, never another package's
+		Ok(None) => match builtins.iter().find_map(|b| b.component.as_ref().ok().filter(|c| b.is_builtin() && c.id() == m.id)) {
+			Some(&c) => (c, false),
+			None => {
+				e.component = Err(Refused::NoEngine(m.id.clone()));
+				return e;
+			}
+		},
+		Err(why) => {
+			e.component = Err(Refused::Load(why));
+			return e;
+		}
+	};
+	let mut files: Vec<(&str, &[u8])> = pkg.presets().map(|s| (s.tag.as_str(), s.bytes)).collect();
+	files.sort();
+	add_presets(&mut e, c, &files);
+	e.component = if e.presets.is_empty() && !own { Err(Refused::NoPreset) } else { Ok(c) };
+	e
+}
+
+/// a package's presets (its kind-3 sections, in tag order), each checked by the component's own
+/// load_preset(); another engine's preset is listed as refused. A file that is one of the engine's
+/// factory presets (its title and every value: a package's image carries its presets/<id> files,
+/// which its factory presets are compiled from) is listed once, as the factory preset.
+fn add_presets(e: &mut Entry, c: Component, files: &[(&str, &[u8])]) {
+	let new = || Instance::new(c, 48000, MAX_VOICES.min(c.desc().max_voices)).ok();
+	let mut scratch: Option<Instance> = None;
+	let mut factory: Option<Instance> = None;
+	for &(tag, text) in files {
+		if scratch.is_none() {
+			scratch = new();
+		}
+		let Some(s) = scratch.as_mut() else { return };
+		if let Err(why) = s.load_preset(text) {
+			e.refused.push((tag.into(), why));
+			continue;
+		}
+		let text = String::from_utf8_lossy(text).into_owned();
+		let j = serde_json::from_str::<Value>(&text).ok();
+		let title = j.as_ref().and_then(|j| j.get("title")).and_then(Value::as_str).unwrap_or("");
+		let name = if title.is_empty() { tag.to_string() } else { title.to_string() };
+		let heroes = j
+			.as_ref()
+			.and_then(|j| j.get("heroes"))
+			.and_then(Value::as_array)
+			.map(|h| h.iter().filter_map(Value::as_str).map(String::from).collect())
+			.unwrap_or_default();
+		let mut listed = false;
+		for q in &e.presets {
+			let Preset::Factory { name: factory_name, index } = q else { continue };
+			if *factory_name != name {
+				continue;
+			}
+			if factory.is_none() {
+				factory = new();
+			}
+			let Some(f) = factory.as_mut() else { break };
+			f.set_preset(*index);
+			listed = f.values() == s.values();
+			if listed {
+				break;
+			}
+		}
+		if !listed {
+			e.presets.push(Preset::File { name, text, heroes });
+		}
+	}
+}

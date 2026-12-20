@@ -600,10 +600,10 @@ dependencies = [
 name = "awva-core"
 version = "0.2.0"
 dependencies = [
- "awva-component",
  "awva-core",
  "awva-host",
  "awva-package",
+ "awva-va",
  "clap-sys",
  "ioquay-sys",
  "libloading",
@@ -644,7 +644,9 @@ version = "0.2.0"
 dependencies = [
  "awva-component",
  "awva-fx",
+ "awva-package",
  "awva-va",
+ "libloading",
  "serde_json",
 ]
 

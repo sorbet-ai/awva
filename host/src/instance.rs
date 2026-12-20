@@ -15,6 +15,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use awva_component::abi::{NSC_BLOCK, NSC_MODE_MONO, NscConfig, NscEvent, NscGlobals, NscPresetReport, NscVoice};
+use awva_component::preset;
 
 use crate::component::{Component, text};
 
@@ -82,6 +83,45 @@ impl fmt::Display for InitError {
 }
 
 impl std::error::Error for InitError {}
+
+/// Why a component refused a preset file, in its report's words (nsc.h: the format error, or
+/// another engine's preset)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresetError {
+	/// not an awva-preset/1 file (awva-component's reader's error)
+	Format(preset::Error),
+	/// a preset of another engine
+	AnotherEngine,
+	/// refused in other words (an embedded component takes no preset file), or none ("")
+	Refused(&'static str),
+}
+
+impl PresetError {
+	/// the report's error text
+	fn of(text: &'static str) -> PresetError {
+		use preset::Error as E;
+		let errors = [E::Syntax, E::TooLong, E::NoFormat, E::NoEngine, E::BadHash, E::BadValue];
+		let format = errors.into_iter().find(|&e| preset::error_name(e).to_bytes() == text.as_bytes());
+		match format {
+			Some(e) => PresetError::Format(e),
+			None if text == "another engine's preset" => PresetError::AnotherEngine,
+			None => PresetError::Refused(text),
+		}
+	}
+}
+
+impl fmt::Display for PresetError {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		match *self {
+			PresetError::Format(e) => f.write_str(preset::error_name(e).to_str().unwrap_or("not a preset file")),
+			PresetError::AnotherEngine => f.write_str("another engine's preset"),
+			PresetError::Refused("") => f.write_str("not this engine's preset"),
+			PresetError::Refused(why) => f.write_str(why),
+		}
+	}
+}
+
+impl std::error::Error for PresetError {}
 
 /// An instance of the component, initialized. Two threads can't play it at once:
 /// ```compile_fail,E0499
@@ -211,11 +251,11 @@ impl Instance {
 		unsafe { (self.c().table().set_param)(self.s(), i as i32, v) };
 	}
 	/// a preset file (awva-preset/1) into the instance; Err: why the component refused it
-	pub fn load_preset(&mut self, json: &[u8]) -> Result<(), String> {
+	pub fn load_preset(&mut self, json: &[u8]) -> Result<(), PresetError> {
 		let mut rep = NscPresetReport { loaded: 0, exact: 0, clamped: 0, skipped: 0, missing: 0, error: std::ptr::null() };
 		// SAFETY: an initialized instance; json.len() bytes; the report filled by the component
 		let r = unsafe { (self.c().table().load_preset)(self.s(), json.as_ptr().cast(), json.len() as u32, &mut rep) };
-		if r == 1 { Ok(()) } else { Err(Some(text(rep.error)).filter(|e| !e.is_empty()).unwrap_or("not this engine's preset").into()) }
+		if r == 1 { Ok(()) } else { Err(PresetError::of(text(rep.error))) }
 	}
 
 	// the reads (a View's, made here too)
@@ -329,7 +369,10 @@ mod tests {
 		assert!(file.starts_with(b"{") && file.ends_with(b"}\n") || file.ends_with(b"}"));
 		assert_eq!(b.load_preset(&file), Ok(()));
 		assert_eq!(a.values(), b.values());
-		assert!(b.load_preset(b"{\"format\": \"awva-preset/1\", \"engine\": \"another\"}").is_err());
+		let other = b.load_preset(b"{\"format\": \"awva-preset/1\", \"engine\": {\"id\": \"another\"}, \"params\": {}}");
+		assert_eq!(other, Err(PresetError::AnotherEngine));
+		assert_eq!(b.load_preset(b"{\"format\": \"awva-preset/1\""), Err(PresetError::Format(preset::Error::Syntax)));
+		assert_eq!(other.map_err(|e| e.to_string()), Err("another engine's preset".into()));
 	}
 
 	#[test]

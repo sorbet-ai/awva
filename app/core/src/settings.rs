@@ -11,8 +11,9 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use awva_host::files;
+
 use crate::info::{AudioMode, Learned, Theme};
-use crate::platform::{read_file, write_file};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -43,7 +44,7 @@ impl Settings {
 	/// the file's settings: each field it has that reads as that field (none, or not JSON: the
 	/// defaults)
 	pub fn read(path: &Path) -> Settings {
-		let Some(Value::Object(file)) = read_file(path, 1 << 22).and_then(|t| serde_json::from_slice(&t).ok()) else {
+		let Some(Value::Object(file)) = files::read(path, 1 << 22).ok().and_then(|t| serde_json::from_slice(&t).ok()) else {
 			return Settings::default();
 		};
 		let field =
@@ -51,9 +52,9 @@ impl Settings {
 		let good: Map<String, Value> = file.into_iter().filter(|(k, v)| field(k, v)).collect();
 		serde_json::from_value(Value::Object(good)).unwrap_or_default()
 	}
-	/// written whole (platform::write_file); false: not written
-	pub fn write(&self, path: &Path) -> bool {
-		serde_json::to_vec_pretty(self).is_ok_and(|b| write_file(path, &b))
+	/// written whole and durably (files::write); Err: not written
+	pub fn write(&self, path: &Path) -> std::io::Result<()> {
+		files::write(path, &serde_json::to_vec_pretty(self)?)
 	}
 }
 
@@ -73,7 +74,7 @@ mod tests {
 		s.learned.insert("buds".into(), Learned::SharedOnly);
 		s.theme = Theme::Dark;
 		s.effects.insert("rvmix".into(), 0.4);
-		assert!(s.write(&path));
+		assert!(s.write(&path).is_ok());
 		assert_eq!(Settings::read(&path), s);
 		let text = String::from_utf8(std::fs::read(&path).expect("the file")).expect("text");
 		assert!(
@@ -89,7 +90,7 @@ mod tests {
 		std::fs::write(&path, b"{\"preset\": \"Ce").expect("written");
 		assert_eq!(Settings::read(&path), Settings::default(), "a file cut short: the defaults");
 		assert_eq!(Settings::read(&dir.join("none.json")), Settings::default());
-		assert!(!s.write(&path.join("under-a-file.json")), "a write that fails says so");
+		assert!(s.write(&path.join("under-a-file.json")).is_err(), "a write that fails says so");
 		let names: Vec<String> =
 			std::fs::read_dir(&dir).expect("the folder").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
 		assert_eq!(names, ["settings.json"], "no temporary file left");

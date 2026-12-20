@@ -26,15 +26,14 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use awva_core::audio::{AudioOut, query_output_json};
-use awva_core::awva_host::abi::NSC_ABI;
-use awva_core::awva_host::paths::{cache_dir, data_dir};
-use awva_core::catalog::{AWVA_COMMIT, Catalog};
-use awva_core::offline::{mpe_controller_performance, render_offline};
-use awva_core::platform::{exe_dir, read_file};
-use awva_core::safety::CEILING;
-use awva_core::wav::write_wav;
-use awva_core::{Core, OutputDeviceInfo};
+use awva_core::{Core, builtin_dir, output_devices, output_offer};
+use awva_host::abi::NSC_ABI;
+use awva_host::load::AWVA_COMMIT;
+use awva_host::offline::mpe_controller_performance;
+use awva_host::paths::{cache_dir, data_dir};
+use awva_host::safety::CEILING;
+use awva_host::wav::write_wav;
+use awva_host::{Catalog, Folders, Render, render_offline};
 use serde_json::json;
 
 struct Args(Vec<String>);
@@ -119,7 +118,7 @@ fn smoke(a: &Args) -> ExitCode {
 	println!("smoke: latency {}", serde_json::to_string(&core.latency()).unwrap_or_default());
 	core.stop();
 	// the tap: it sounds, and nothing above the ceiling
-	let Some(wav) = read_file(&probe, 1 << 30).filter(|w| w.len() >= 44) else {
+	let Some(wav) = std::fs::read(&probe).ok().filter(|w| w.len() >= 44) else {
 		eprintln!("smoke: no probe file {}", probe.display());
 		return ExitCode::from(1);
 	};
@@ -138,9 +137,7 @@ fn smoke(a: &Args) -> ExitCode {
 }
 
 fn catalog(a: &Args) -> Catalog {
-	let mut cat = Catalog::default();
-	cat.scan(&a.path("--builtin", exe_dir().join("engines")), &a.path("--engines", data_dir().join("engines")));
-	cat
+	Catalog::scan(&Folders::new(a.path("--builtin", builtin_dir()), a.path("--engines", data_dir().join("engines"))))
 }
 
 fn check(a: &Args) -> ExitCode {
@@ -150,19 +147,21 @@ fn check(a: &Args) -> ExitCode {
 		println!("check: {key} isn't listed");
 		return ExitCode::from(1);
 	};
-	if !e.ok {
-		println!("check: {key} is refused: {}", e.error);
-		return ExitCode::from(1);
-	}
-	let reference = if vs.is_empty() { None } else { cat.find(&vs) };
-	if !vs.is_empty() && !reference.is_some_and(|r| r.ok) {
+	let c = match &e.component {
+		Ok(c) => *c,
+		Err(why) => {
+			println!("check: {key} is refused: {why}");
+			return ExitCode::from(1);
+		}
+	};
+	let reference = if vs.is_empty() { None } else { cat.find(&vs).and_then(|r| Some((r, *r.component.as_ref().ok()?))) };
+	if !vs.is_empty() && reference.is_none() {
 		println!("check: {vs} (to compare with) isn't playable");
 		return ExitCode::from(1);
 	}
-	let c = e.comp();
 	println!("check: {key} \"{}\": {} {}, {} presets", e.label, c.name(), c.version(), e.presets.len());
-	for r in &e.refused {
-		println!("  preset refused: {r}");
+	for (tag, why) in &e.refused {
+		println!("  preset refused: {tag}: {why}");
 	}
 	let rate = 48000;
 	let ev = mpe_controller_performance(rate, 3.0);
@@ -170,8 +169,9 @@ fn check(a: &Args) -> ExitCode {
 	let n = e.presets.len().max(1);
 	for i in 0..n {
 		let p = e.presets.get(i);
-		let name = p.map_or("(default)", |p| p.name.as_str());
-		let Some((l, r)) = render_offline(c, p, false, &ev, (rate * 3) as u64, rate, 0.0, true) else {
+		let name = p.map_or("(default)", |p| p.name());
+		let how = Render { preset: p, frames: (rate * 3) as u64, rate, ..Render::default() };
+		let Ok((l, r)) = render_offline(c, &ev, &how) else {
 			println!("  {name:<24} doesn't render");
 			ok = false;
 			continue;
@@ -185,11 +185,11 @@ fn check(a: &Args) -> ExitCode {
 		let rms = (sq / l.len().max(1) as f64).sqrt();
 		let sounds = finite && rms > 1e-5;
 		let mut cmp = String::new();
-		if let Some(rf) = reference {
-			let q = rf.presets.iter().rfind(|x| p.is_some_and(|p| x.name == p.name));
+		if let Some((rf, rc)) = reference {
+			let q = rf.presets.iter().rfind(|x| p.is_some_and(|p| x.name() == p.name()));
 			if p.is_some() && q.is_none() {
 				cmp = "  (no preset of that name to compare)".into();
-			} else if let Some((rl, rr)) = render_offline(rf.comp(), q, false, &ev, (rate * 3) as u64, rate, 0.0, true) {
+			} else if let Ok((rl, rr)) = render_offline(rc, &ev, &Render { preset: q, ..how }) {
 				let diff =
 					(0..l.len().min(rl.len())).filter(|&k| l[k].to_bits() != rl[k].to_bits() || r[k].to_bits() != rr[k].to_bits()).count();
 				cmp = if diff > 0 { format!("  differs from {vs} in {diff} frames") } else { format!("  bit for bit {vs}'s") };
@@ -210,13 +210,13 @@ fn check(a: &Args) -> ExitCode {
 fn render(a: &Args) -> ExitCode {
 	let cat = catalog(a);
 	let out = a.get("--out", "");
-	let e = cat.find(&a.get("--engine", "")).filter(|e| e.ok);
-	let Some(e) = e.filter(|_| !out.is_empty()) else {
+	let e = cat.find(&a.get("--engine", "")).and_then(|e| Some((e, *e.component.as_ref().ok()?)));
+	let Some((e, c)) = e.filter(|_| !out.is_empty()) else {
 		eprintln!("render: --engine KEY (a catalog key, e.g. builtin:va) and --out OUT.wav");
 		return ExitCode::from(2);
 	};
 	let rate = a.num("--rate", 48000);
-	let d = e.comp().desc();
+	let d = c.desc();
 	if !(d.min_rate..=d.max_rate).contains(&rate) {
 		eprintln!("render: --rate {rate}: {} runs at {} to {} Hz", e.key, d.min_rate, d.max_rate);
 		return ExitCode::from(2);
@@ -224,12 +224,17 @@ fn render(a: &Args) -> ExitCode {
 	let seconds = a.num("--seconds", 4.0);
 	let pi: i32 = a.num("--preset", -1);
 	let p = usize::try_from(pi).ok().and_then(|i| e.presets.get(i));
-	let frames = (rate as f64 * seconds) as u64;
-	let db = a.num("--master-db", 0.0f32);
-	let Some((l, r)) = render_offline(e.comp(), p, false, &mpe_controller_performance(rate, seconds), frames, rate, db, true) else {
-		return ExitCode::from(1);
+	let how =
+		Render { preset: p, frames: (rate as f64 * seconds) as u64, rate, master_db: a.num("--master-db", 0.0f32), ..Render::default() };
+	let (l, r) = match render_offline(c, &mpe_controller_performance(rate, seconds), &how) {
+		Ok(lr) => lr,
+		Err(why) => {
+			eprintln!("render: {why}");
+			return ExitCode::from(1);
+		}
 	};
-	if !write_wav(std::path::Path::new(&out), rate, &l, &r) {
+	if let Err(why) = write_wav(std::path::Path::new(&out), rate, &l, &r) {
+		eprintln!("render: {out}: {why}");
 		return ExitCode::from(1);
 	}
 	println!("render: {out}, {} frames", l.len());
@@ -254,12 +259,7 @@ fn main() -> ExitCode {
 		"check" => check(&a),
 		"devices" => {
 			// (the default output's offer, and every output listed; opens no stream, plays nothing)
-			let outs: Vec<OutputDeviceInfo> = AudioOut::device()
-				.devices()
-				.into_iter()
-				.map(|d| OutputDeviceInfo { id: d.id, name: d.name, bus: d.bus, is_default: d.is_default })
-				.collect();
-			println!("{}\n{}", query_output_json(), serde_json::to_string(&outs).unwrap_or_default());
+			println!("{}\n{}", output_offer(), serde_json::to_string(&output_devices()).unwrap_or_default());
 			ExitCode::SUCCESS
 		}
 		_ => {

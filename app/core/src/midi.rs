@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use ioquay_sys as ioq;
 
 use crate::info::{MidiPortInfo, PortState};
-use crate::offline::ump_words;
+use awva_host::ump;
 
 /// ioquay's device slots (IOQ_MIDI_MAX)
 const IOQ_SLOTS: usize = ioq::IOQ_MIDI_MAX as usize;
@@ -70,7 +70,7 @@ unsafe extern "C" fn ump(user: *mut c_void, words: *const u32, n: i32) -> i32 {
 	let w = unsafe { std::slice::from_raw_parts(words, n.max(0) as usize) };
 	let mut i = 0;
 	while i < w.len() {
-		let len = ump_words(w[i]);
+		let len = ump::words(w[i]);
 		if i + len > w.len() {
 			break;
 		}
@@ -221,5 +221,50 @@ impl MidiIn {
 		{
 			sh.slot[i].store(-1, Ordering::Release);
 		}
+	}
+}
+
+/// MIDI 1.0 bytes (whole messages) as MIDI 1.0 in UMP (type 2); system messages skipped
+pub(crate) fn midi1_to_ump(bytes: &[u8]) -> Vec<u32> {
+	let mut out = Vec::new();
+	let n = bytes.len();
+	let mut i = 0;
+	while i < n {
+		let s = bytes[i];
+		if s < 0x80 {
+			i += 1;
+			continue;
+		}
+		if s >= 0xf0 {
+			// (system: skipped, a SysEx to its end)
+			i += 1;
+			if s == 0xf0 {
+				while i < n && bytes[i] != 0xf7 {
+					i += 1;
+				}
+			}
+			continue;
+		}
+		let hi = s & 0xf0;
+		let len = if hi == 0xc0 || hi == 0xd0 { 2 } else { 3 };
+		if i + len > n {
+			break;
+		}
+		let d1 = (bytes[i + 1] & 0x7f) as u32;
+		let d2 = if len == 3 { (bytes[i + 2] & 0x7f) as u32 } else { 0 };
+		out.push(0x2000_0000 | (s as u32) << 16 | d1 << 8 | d2);
+		i += len;
+	}
+	out
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn midi1_bytes_to_ump() {
+		let b = [0x91, 60, 100, 0xd1, 50, 0xf8, 0xe1, 0x00, 0x40, 0xf0, 1, 2, 3, 0xf7, 0xb1, 74, 64];
+		assert_eq!(midi1_to_ump(&b), [0x2091_3c64, 0x20d1_3200, 0x20e1_0040, 0x20b1_4a40]);
 	}
 }

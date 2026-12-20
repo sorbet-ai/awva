@@ -2,12 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
 name = "awva-core"
-description = "the awva app's core: the engines and packages, the sound, MIDI in, audio out, the safety chain, the settings"
+description = "the awva app's core: awva-host's engines and sound on the devices: MIDI in, audio out, the threads, the settings"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-build = "build.rs"
 
 [lib]
 path = "src/lib.rs"
@@ -29,15 +28,16 @@ path = "src/bin/render_equal.rs"
 testing = ["ioquay-sys/testing"]
 
 [dependencies]
-awva-component.workspace = true
 awva-host.workspace = true
-awva-package.workspace = true
 ioquay-sys = { path = "ioquay-sys" }
-libloading.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# (render_equal: the plugin it plays, as a CLAP host)
 clap-sys.workspace = true
+libloading.workspace = true
 
 [dev-dependencies]
 # (the tests build the core with its feature "testing")
 awva-core = { path = ".", features = ["testing"] }
+awva-package.workspace = true
+awva-va = { path = "../../rust/engines/va", features = ["pc"] }

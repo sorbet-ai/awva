@@ -30,6 +30,12 @@ impl PartialEq for Component {
 }
 impl Eq for Component {}
 
+impl std::fmt::Debug for Component {
+	fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+		write!(f, "Component({} {})", self.id(), self.version())
+	}
+}
+
 // SAFETY: a component is the static descriptor and function table of a module linked in, or of a
 // library loaded for the process and never unloaded: constant data, read from any thread (its
 // calls on an instance's state follow nsc.h's threading, which Instance and View hold)

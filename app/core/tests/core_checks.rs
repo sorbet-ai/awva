@@ -2,13 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The core's own checks (no audio device, no MIDI port), on the built-in engines the plugins' build
-// makes (plugins/build/app/engines: plugins/build.sh app; AWVA_BUILTIN another folder):
-//   - the safety chain: below the ceiling the samples pass bit for bit (delayed); a signal 18 dB
-//     over it comes out under -1 dBTP (its 4x-interpolated peaks); a NaN block is muted and counted;
-//     the master level starts faded in; a NaN level is silence
-//   - the controller's MPE setup reaches a new engine: an MCM and a bend range sent before an engine
-//     switch give the same output as sent to that engine directly
-//   - a burst of MIDI is spread over the engine's steps, in order, every Note Off taken
+// makes (plugins/build/app/engines: plugins/build.sh app; AWVA_BUILTIN another folder), through its
+// public API and awva-host's (the safety chain, the player and the MIDI setup it replays are
+// awva-host's own tests; the spreading of a burst over the steps the core's unit test):
 //   - ioquay's own self-test (the policy, glitches and sessions on null devices and fake endpoints)
 //   - packages (.awvapkg, awva-package/2): an image package, a presets-only package, and broken
 //     ones (another awva, another computer, no such engine, a damaged section, the old format),
@@ -30,17 +26,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use awva_core::awva_host::paths::cache_dir;
-use awva_core::awva_host::{Component, fx, text};
-use awva_core::catalog::{AWVA_COMMIT, Catalog, host_tag};
-use awva_core::instance::Instance;
-use awva_core::nsc;
-use awva_core::offline::mpe_controller_performance;
-use awva_core::platform::{LIBRARY_SUFFIX, read_file, write_file};
-use awva_core::player::Player;
-use awva_core::safety::{CEILING, DELAY, MASTER_MIN_DB, START_MAX_DB, Safety, db_to_gain};
-use awva_core::settings::Settings;
-use awva_core::spread::{PER_STEP, StepSpread};
+use awva_core::awva_host::load::{self, AWVA_COMMIT, LIBRARY_SUFFIX, host_tag};
+use awva_core::awva_host::safety::MASTER_MIN_DB;
+use awva_core::awva_host::{Catalog, Component, Folders, Instance, fx, text};
+use awva_core::awva_host::{LoadError, Refused};
 use awva_core::{AudioMode, Bus, Core, Learned, Options, Theme};
 use awva_package::{BOARD_TAG, Image, Manifest, ModuleHeader, Package, crc32};
 use serde_json::Value;
@@ -54,7 +43,17 @@ fn builtin() -> PathBuf {
 
 fn engine(id: &str) -> Component {
 	let p = builtin().join(format!("{id}{LIBRARY_SUFFIX}"));
-	nsc::load(&p).unwrap_or_else(|e| panic!("{}: {} (plugins/build.sh app, or AWVA_BUILTIN)", p.display(), e.text()))
+	load::library(&p).unwrap_or_else(|e| panic!("{}: {e} (plugins/build.sh app, or AWVA_BUILTIN)", p.display()))
+}
+
+/// a file's bytes (the test fails without them)
+fn read(path: &Path) -> Vec<u8> {
+	std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// the settings the core wrote (JSON; Null: none)
+fn saved(path: &Path) -> Value {
+	std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -68,210 +67,15 @@ fn start(o: Value) -> Core {
 	Core::start(&Options::from_json(&o)).expect("the core starts")
 }
 
-#[test]
-#[allow(clippy::approx_constant)]
-fn safety_chain() {
-	let rate = 48000;
-	let n = rate as usize;
-	{
-		// transparent below the ceiling
-		let mut s = Safety::default();
-		s.prepare(rate);
-		s.set_now_db(0.0);
-		let mut l: Vec<f32> = (0..n).map(|i| 0.8 * (i as f32 * 0.031).sin()).collect();
-		let mut r: Vec<f32> = (0..n).map(|i| -0.5 * (i as f32 * 0.017).sin()).collect();
-		let (l0, r0) = (l.clone(), r.clone());
-		s.process(&mut l, &mut r);
-		assert!(
-			(DELAY..n).all(|i| l[i] == l0[i - DELAY] && r[i] == r0[i - DELAY]),
-			"below the ceiling the samples pass bit for bit, delayed"
-		);
-	}
-	{
-		// a loud signal: under -1 dBTP, inter-sample peaks included
-		let mut s = Safety::default();
-		s.prepare(rate);
-		s.set_now_db(0.0);
-		let mut l: Vec<f32> = (0..n).map(|i| 7.0 * (i as f32 * 2.0 * 3.141_592_7 * 11025.0 / rate as f32 + 0.7).sin()).collect();
-		let mut r: Vec<f32> = (0..n).map(|i| if (i / 4800) % 2 == 1 { 6.0 } else { -0.1 }).collect();
-		let res = s.process(&mut l, &mut r);
-		let peak = l.iter().chain(&r).fold(0.0f64, |m, x| m.max(x.abs() as f64));
-		// the true peak of the output (a fine sinc interpolation, 16x)
-		let pi = 3.14159265358979;
-		let mut tp = 0.0f64;
-		for i in 64..n - 64 {
-			for ph in 0..16 {
-				let x = ph as f64 / 16.0;
-				let mut v = 0.0;
-				for k in -32i32..=32 {
-					let t = k as f64 - x;
-					let w = if t == 0.0 { 1.0 } else { (pi * t).sin() / (pi * t) * (0.5 + 0.5 * (pi * t / 33.0).cos()) };
-					v += l[(i as i32 + k) as usize] as f64 * w;
-				}
-				tp = tp.max(v.abs());
-			}
-		}
-		assert!(peak <= CEILING as f64 + 1e-6 && tp < 1.0 && res.min_gain < 0.2, "18 dB over: sample peak {peak}, true peak {tp}");
-	}
-	{
-		// a fault
-		let mut s = Safety::default();
-		s.prepare(rate);
-		s.set_now_db(0.0);
-		let (mut l, mut r) = (vec![0.1f32; 256], vec![0.1f32; 256]);
-		l[17] = f32::NAN;
-		let res = s.process(&mut l, &mut r);
-		assert!(res.fault && l.iter().chain(&r).all(|&x| x == 0.0), "a block with a NaN is muted and reported");
-	}
-	{
-		// a level that is NaN: silence, never a NaN out (to the target, and at once)
-		let mut s = Safety::default();
-		s.prepare(rate);
-		s.set_now_db(0.0);
-		s.set_target_db(f32::NAN);
-		let (mut l, mut r) = (vec![0.5f32; n], vec![0.5f32; n]);
-		s.process(&mut l, &mut r);
-		let to_target = l.iter().chain(&r).all(|x| x.is_finite()) && l[n - 1] == 0.0;
-		s.set_now_db(f32::NAN);
-		let (mut l, mut r) = (vec![0.5f32; 256], vec![0.5f32; 256]);
-		s.process(&mut l, &mut r);
-		assert!(to_target && l[DELAY..].iter().chain(&r[DELAY..]).all(|&x| x == 0.0), "a NaN level is silence");
-	}
-	{
-		// the start fades in, and the startup level can't be loud
-		let mut s = Safety::default();
-		s.prepare(rate);
-		s.set_target_db(START_MAX_DB);
-		s.fade_in(0.3);
-		let (mut l, mut r) = (vec![0.5f32; n], vec![0.5f32; n]);
-		s.process(&mut l, &mut r);
-		assert!(l[DELAY + 10] < 0.01 && (l[n - 1] - 0.5 * db_to_gain(START_MAX_DB)).abs() < 1e-5, "the start fades in, to at most -12 dB");
-	}
-}
-
-#[test]
-fn the_mpe_setup_reaches_a_new_engine() {
-	let c = engine("va");
-	// the controller's stream with a bend range of 12, not the default 48
-	let mut ev = mpe_controller_performance(48000, 2.0);
-	for e in &mut ev {
-		if (e.w[0] & 0xfff0_ff00) == 0x20b0_0600 && (e.w[0] >> 16 & 0xf) != 0 {
-			e.w[0] = (e.w[0] & 0xffff_ff00) | 12;
-		}
-	}
-	let run = |switch_first: bool| {
-		let mut p = Player::default();
-		assert!(p.prepare(48000));
-		p.safety.set_now_db(0.0);
-		let (a, b) = (Instance::new(c, 48000).expect("48 kHz"), Instance::new(c, 48000).expect("48 kHz"));
-		let mut k = 0;
-		if switch_first {
-			// the setup goes to engine a, then the switch to b
-			p.inst = Some(a);
-			while k < ev.len() && ev[k].frame == 0 {
-				p.event(0, &ev[k].w);
-				k += 1;
-			}
-			let _ = p.swap(Some(b));
-		} else {
-			p.inst = Some(b);
-		}
-		let (mut out, mut r) = (vec![0.0f32; 48000 * 2], vec![0.0f32; 48000 * 2]);
-		for f in (0..out.len()).step_by(256) {
-			while k < ev.len() && ev[k].frame < (f + 256) as u64 {
-				p.event(ev[k].frame, &ev[k].w);
-				k += 1;
-			}
-			p.render(&mut out[f..f + 256], &mut r[f..f + 256]);
-		}
-		out
-	};
-	let (direct, switched) = (run(false), run(true));
-	// (the switch fades in over 30 ms: compare after it)
-	let same = (48000 / 10..direct.len()).all(|i| (direct[i] - switched[i]).abs() <= 1e-6 * (1.0 + direct[i].abs()));
-	assert!(same, "an MCM and a bend range sent before an engine switch reach the new engine");
-}
-
-/// a burst of MIDI (a late wake-up after a dense controller: 10 notes, 880 pressures, their Note
-/// Offs) as the audio thread takes it, placed on the steps (spread.rs) and played by the built-in va
-/// through the Player, block by block: no sleeps, no threads. It comes in one buffer, and split over
-/// buffers as when it arrives while the audio thread is taking it (the first part spread past the
-/// next buffers' starts: the second part used to pile onto its last step, past the 256 a block the
-/// engine's tables take, and a Note Off there was dropped). No step gets more than PER_STEP, the
-/// order is kept, every Note Off is taken.
-#[test]
-fn a_burst_is_spread_over_the_steps() {
-	let c = engine("va");
-	let mut w: Vec<u32> = Vec::new();
-	for n in 0..10u32 {
-		w.push(0x2090_0000 | (1 + n) << 16 | (50 + n) << 8 | 100); // (Note On, channels 2..11)
-	}
-	for k in 0..88u32 {
-		for n in 0..10u32 {
-			w.push(0x20d0_0000 | (1 + n) << 16 | (40 + k % 60) << 8); // (pressure)
-		}
-	}
-	for n in 0..10u32 {
-		w.push(0x2080_0000 | (1 + n) << 16 | (50 + n) << 8 | 64); // (Note Off)
-	}
-	let total = w.len();
-	let splits: [(&str, Vec<usize>); 4] = [
-		("in one buffer", vec![total]),
-		("in two buffers", vec![600, total - 600]),
-		("700, then 70 a buffer", vec![700, 70, 70, total - 840]),
-		("64 a buffer", vec![64; total.div_ceil(64)]),
-	];
-	let (step, period) = (96u64, 256usize); // (48 kHz: the 2 ms step; the null sink's buffer)
-	for (what, parts) in splits {
-		let mut p = Player::default();
-		assert!(p.prepare(48000));
-		p.safety.set_now_db(0.0);
-		let inst = Instance::new(c, 48000).expect("48 kHz");
-		let mut spread = StepSpread::default();
-		spread.reset(inst.frame());
-		p.inst = Some(inst);
-		let mut frames: Vec<u64> = Vec::new();
-		let (mut outl, mut outr) = (vec![0.0f32; period], vec![0.0f32; period]);
-		let (mut at, mut ordered) = (0usize, true);
-		for b in 0..48000 * 3 / period {
-			let take = if b < parts.len() { parts[b].min(total - at) } else { 0 };
-			for _ in 0..take {
-				let f = spread.place(p.inst.as_ref().expect("set").frame(), step);
-				ordered = ordered && frames.last().is_none_or(|&x| f >= x);
-				frames.push(f);
-				p.event(f, &[w[at], 0, 0, 0]);
-				at += 1;
-			}
-			p.render(&mut outl, &mut outr);
-		}
-		let mut most = 0;
-		let mut i = 0;
-		while i < frames.len() {
-			// the most messages in one step's frames
-			let mut j = i;
-			while j < frames.len() && frames[j] < frames[i] + step {
-				j += 1;
-			}
-			most = most.max(j - i);
-			i = j;
-		}
-		let left = p.inst.as_ref().expect("set").active_voices();
-		assert!(
-			at == total && ordered && most <= PER_STEP as usize && left == 0,
-			"burst of {total} messages {what}: at most {most} a step ({PER_STEP}), in order {ordered}, voices {left} after 3 s"
-		);
-	}
-}
-
 // --- packages ----------------------------------------------------------------------------------------
 
 /// an .awvapkg (awva-package/2), written here with the packager's writer: the manifest, an image
 /// for each (tag, library) given, the presets (tag, text)
 fn write_awvapkg(out: &Path, manifest: &Manifest, images: &[(&str, &Path)], presets: &[(&str, &str)]) {
-	let libs: Vec<Vec<u8>> = images.iter().map(|(_, path)| read_file(path, 64 << 20).expect("the library")).collect();
+	let libs: Vec<Vec<u8>> = images.iter().map(|(_, path)| read(path)).collect();
 	let mut imgs = Vec::new();
 	for ((tag, path), lib) in images.iter().zip(&libs) {
-		let c = nsc::load(path).expect("a component");
+		let c = load::library(path).expect("a component");
 		let d = c.desc();
 		let header = ModuleHeader {
 			abi: d.abi,
@@ -294,7 +98,7 @@ fn write_awvapkg(out: &Path, manifest: &Manifest, images: &[(&str, &Path)], pres
 	}
 	let imgs: Vec<(&str, &Image)> = imgs.iter().map(|(t, i)| (*t, i)).collect();
 	let presets: Vec<(&str, &[u8])> = presets.iter().map(|(t, p)| (*t, p.as_bytes())).collect();
-	assert!(write_file(out, &Package::write(manifest, &imgs, &presets).expect("a package")), "{} written", out.display());
+	std::fs::write(out, Package::write(manifest, &imgs, &presets).expect("a package")).expect("written");
 }
 
 /// a package's manifest: its label, its engine, the awva commit its images are built on ("": none)
@@ -309,7 +113,7 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 	// a preset of va, written by the component itself; and va's factory preset 0 as its file (as a
 	// package's image carries its presets/<id> files)
 	let c = engine("va");
-	let mut inst = Instance::new(c, 48000).expect("48 kHz");
+	let mut inst = Instance::new(c, 48000, 10).expect("48 kHz");
 	inst.set_param(0, c.params()[0].min);
 	let preset = String::from_utf8(inst.save_preset("Package Sound")).expect("text");
 	inst.set_preset(0);
@@ -338,61 +142,59 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 	write_awvapkg(&root.join("broken-target.awvapkg"), &manifest("another computer", "va", pin), &[("armv7em-fpv5-d16-softfp", lib)], &[]);
 	write_awvapkg(&root.join("broken-engine.awvapkg"), &manifest("no engine", "nosuchengine", ""), &[], &[("01-fit", &preset)]);
 	write_awvapkg(&root.join("broken-crc.awvapkg"), &manifest("damaged", "va", pin), &[(tag, lib)], &[]);
-	let mut b = read_file(&root.join("broken-crc.awvapkg"), 64 << 20).expect("written");
+	let mut b = read(&root.join("broken-crc.awvapkg"));
 	let mid = b.len() / 2;
 	b[mid] ^= 0x5a; // (a byte of the image)
-	write_file(&root.join("broken-crc.awvapkg"), &b);
-	write_file(&root.join("broken-format.awvapkg"), b"{\"format\": \"awva-package/1\"}");
+	std::fs::write(root.join("broken-crc.awvapkg"), &b).expect("written");
+	std::fs::write(root.join("broken-format.awvapkg"), b"{\"format\": \"awva-package/1\"}").expect("written");
 
 	// (a copy of an image no package has any more: removed by the scan)
-	let images = cache_dir().join("engines");
+	let folders = Folders { images: scratch.join("images"), ..Folders::new(builtin, &root) };
+	let images = &folders.images;
 	let stale = images.join(format!("00000000-0{LIBRARY_SUFFIX}"));
-	assert!(write_file(&stale, b"an old image"));
-	let mut cat = Catalog::default();
-	cat.scan(builtin, &root);
+	std::fs::create_dir_all(images).expect("a folder");
+	std::fs::write(&stale, b"an old image").expect("written");
+	let cat = Catalog::scan(&folders);
 	let va = cat.find("builtin:va").expect("the built-in va");
-	assert!(va.ok && va.label == "built in", "the built-in va is listed, built in");
+	let va_c = *va.component.as_ref().expect("the built-in va plays");
+	assert!(va.label == "built in", "the built-in va is listed, built in");
 	let pa = cat.find("package:va-test").expect("the package");
+	let pa_c = pa.component.clone().unwrap_or_else(|e| panic!("the package plays: {e}"));
+	assert!(pa.label == "va test (fit)" && pa_c != va_c, "an .awvapkg's image for this computer loads from its own copy, under its label");
 	assert!(
-		pa.ok && pa.label == "va test (fit)" && pa.comp() != va.comp(),
-		"an .awvapkg's image for this computer loads from its own copy, under its label: {}",
-		pa.error
-	);
-	assert!(
-		pa.presets.len() == pa.comp().desc().num_presets as usize + 1
-			&& pa.presets.last().expect("one").name == "Package Sound"
+		pa.presets.len() == pa_c.desc().num_presets as usize + 1
+			&& pa.presets.last().expect("one").name() == "Package Sound"
 			&& pa.refused.len() == 1,
 		"its factory presets, then its preset sections by title (a factory preset's own file listed once); another engine's preset refused"
 	);
 	let pb = cat.find("package:va-fit").expect("listed");
 	assert!(
-		pb.ok && pb.comp() == va.comp() && pb.presets.len() == 1 && pb.label == "va fit v1",
+		pb.component == Ok(va_c) && pb.presets.len() == 1 && pb.label == "va fit v1",
 		"a presets-only package plays the built-in engine with its presets"
 	);
 	let pz = cat.find("package:va-zfit").expect("listed");
 	assert!(
-		pz.ok && pz.comp() == va.comp() && pz.presets.len() == 1,
+		pz.component == Ok(va_c) && pz.presets.len() == 1,
 		"a presets-only package after a library package of its engine binds to the built-in"
 	);
 	let e = cat.find("package:broken-base").expect("listed");
 	assert!(
-		!e.ok && e.c.is_none() && e.error.starts_with("built for a different awva"),
-		"an image built on another awva is refused unloaded: {}",
-		e.error
+		matches!(&e.component, Err(Refused::Load(LoadError::Awva(base))) if base == "1726a05"),
+		"an image built on another awva is refused unloaded: {:?}",
+		e.component
 	);
 	for k in ["package:broken-target", "package:broken-engine", "package:broken-crc", "package:broken-format"] {
 		let e = cat.find(k).expect("listed");
-		assert!(!e.ok && e.c.is_none() && !e.error.is_empty(), "{k} is listed, refused: {}", e.error);
-		println!("ok   packages: {k} is refused: {}", e.error);
+		let why = e.component.as_ref().expect_err("refused");
+		println!("ok   packages: {k} is refused: {why}");
 	}
-	assert_eq!(cat.infos().len(), cat.engines().len());
 	// a rescan: the package's library is the one loaded, from the one copy of its image
-	let lib_bytes = read_file(lib, 64 << 20).expect("the library");
+	let lib_bytes = read(lib);
 	let copy = images.join(format!("{:08x}-{}{LIBRARY_SUFFIX}", crc32(0, &lib_bytes), lib_bytes.len()));
-	let (before, after_copy) = (pa.comp(), read_file(&copy, 64 << 20));
-	cat.scan(builtin, &root);
+	let after_copy = std::fs::read(&copy).ok();
+	let cat = Catalog::scan(&folders);
 	assert!(
-		cat.find("package:va-test").is_some_and(|p| p.ok && p.comp() == before)
+		cat.find("package:va-test").is_some_and(|p| p.component == Ok(pa_c))
 			&& after_copy.as_deref() == Some(lib_bytes.as_slice())
 			&& !stale.exists(),
 		"a rescan reuses the package's library, its image copied once by its content; an old copy is removed"
@@ -466,7 +268,7 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 		s.engine.id,
 		s.presets.iter().map(|p| &p.name).collect::<Vec<_>>()
 	);
-	write_file(&root.join("swap.awvapkg"), b"AWVA half written");
+	std::fs::write(root.join("swap.awvapkg"), b"AWVA half written").expect("written");
 	refreshed(&mut core);
 	let s = core.sound().expect("a sound");
 	assert!(s.presets == v1.presets && s.preset == v1.preset, "a package half written while it plays: the sound as it was");
@@ -510,7 +312,7 @@ fn held_note_rms(builtin: &Path, scratch: &Path, sim_db: Option<f64>, name: &str
 	core.ump(&[0x4090_3c00, 0xc000_0000]); // (MIDI 2.0 Note On, key 60)
 	std::thread::sleep(Duration::from_millis(1500));
 	core.stop();
-	let d = read_file(&wav, 1 << 26).expect("the probe");
+	let d = read(&wav);
 	assert!(d.len() >= 44 + 8 * 24000, "a probe of {} bytes", d.len());
 	let s: Vec<f32> = d[44..].as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
 	let frames = s.len() / 2;
@@ -581,11 +383,11 @@ fn bluetooth_checks(builtin: &Path, scratch: &Path) {
 			&& lat.recoveries == 1,
 		"Bluetooth, wakes every 20 ms: {a:?} {lat:?}"
 	);
-	let saved = Settings::read(&settings);
+	let saved = saved(&settings);
 	assert_eq!(
-		saved.learned.get("fake-endpoint"),
-		Some(&Learned::Frames(960)),
-		"the buffer it sustains is kept in the settings: {saved:?}"
+		saved["learned"]["fake-endpoint"],
+		serde_json::to_value(Learned::Frames(960)).expect("JSON"),
+		"the buffer it sustains is kept in the settings: {saved}"
 	);
 	// the next start: at 960 at once, no glitch
 	let (b, lat) = fake_endpoint(builtin, scratch, "bluetooth", 20, &data, false);
@@ -601,8 +403,12 @@ fn bluetooth_checks(builtin: &Path, scratch: &Path) {
 			&& c.message == "Bluetooth output: exclusive mode glitched up to 960 frames, playing shared",
 		"Bluetooth, wakes every 40 ms: {c:?}"
 	);
-	let saved = Settings::read(&settings);
-	assert_eq!(saved.learned.get("fake-endpoint"), Some(&Learned::SharedOnly), "shared only is kept in the settings: {saved:?}");
+	let saved = self::saved(&settings);
+	assert_eq!(
+		saved["learned"]["fake-endpoint"],
+		serde_json::to_value(Learned::SharedOnly).expect("JSON"),
+		"shared only is kept in the settings: {saved}"
+	);
 	// a USB endpoint waking every 20 ms: exactly as asked (144 frames), its glitches counted, nothing raised
 	let _ = std::fs::remove_file(&settings);
 	let (d, lat) = fake_endpoint(builtin, scratch, "usb", 20, &data, true);
@@ -664,7 +470,7 @@ fn output_device_checks(builtin: &Path, scratch: &Path) {
 	);
 	assert!(core.set_audio_device("nosuch").is_err() && core.audio().device == "Buds", "an output not listed is refused");
 	core.stop();
-	assert_eq!(Settings::read(&settings).output_device, "buds", "the choice is kept in the settings");
+	assert_eq!(saved(&settings)["output_device"], "buds", "the choice is kept in the settings");
 	// the next start, the buds gone: the default plays, and says so
 	let mut core = start_on(serde_json::json!([{"id": "speakers", "name": "Speakers", "bus": "builtin"}]));
 	let a = core.audio();
@@ -683,7 +489,7 @@ fn output_device_checks(builtin: &Path, scratch: &Path) {
 /// the frequency of a probe's left channel over its last half second, in cycles per sample (rising
 /// zero crossings, whole cycles)
 fn cycles_per_sample(wav: &Path) -> f64 {
-	let d = read_file(wav, 1 << 26).expect("the probe");
+	let d = read(wav);
 	let s: Vec<f32> = d[44..].as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
 	let frames = s.len() / 2;
 	let (mut first, mut last, mut n) = (0, 0, 0);
@@ -834,7 +640,7 @@ fn saved_sound_checks(builtin: &Path, scratch: &Path) {
 	let settings = data.join("settings.json");
 	let _ = std::fs::remove_file(&settings);
 	let c = engine("va");
-	let mut inst = Instance::new(c, 48000).expect("48 kHz");
+	let mut inst = Instance::new(c, 48000, 10).expect("48 kHz");
 	inst.set_param(0, c.params()[0].min);
 	let alpha = String::from_utf8(inst.save_preset("Alpha")).expect("text");
 	inst.set_param(0, c.params()[0].max);
@@ -859,10 +665,10 @@ fn saved_sound_checks(builtin: &Path, scratch: &Path) {
 	let mut core = start(o);
 	let s = core.sound().expect("the first engine plays");
 	core.stop();
-	let kept = Settings::read(&settings);
+	let kept = saved(&settings);
 	assert!(
-		s.engine.key != "package:pk" && kept.engine == "package:pk",
-		"its package gone at the start: another engine plays, the one chosen kept: {} {kept:?}",
+		s.engine.key != "package:pk" && kept["engine"] == "package:pk",
+		"its package gone at the start: another engine plays, the one chosen kept: {} {kept}",
 		s.engine.key
 	);
 }

@@ -11,10 +11,9 @@
 use std::ffi::{CString, c_char, c_void};
 use std::process::ExitCode;
 
-use awva_core::catalog::PresetEntry;
-use awva_core::nsc;
-use awva_core::offline::{TimedUmp, mpe_controller_performance, render_offline};
-use awva_core::safety::CEILING;
+use awva_host::offline::mpe_controller_performance;
+use awva_host::safety::CEILING;
+use awva_host::{Preset, Render, Tap, TimedUmp, load, render_offline, text};
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::{
@@ -283,10 +282,10 @@ fn main() -> ExitCode {
 		eprintln!("render_equal: can't load {}", a[1]);
 		return ExitCode::from(2);
 	};
-	let c = match nsc::load(std::path::Path::new(&a[2])) {
+	let c = match load::library(std::path::Path::new(&a[2])) {
 		Ok(c) => c,
-		Err(_) => {
-			eprintln!("render_equal: can't load the component {}", a[2]);
+		Err(why) => {
+			eprintln!("render_equal: can't load the component {}: {why}", a[2]);
 			return ExitCode::from(2);
 		}
 	};
@@ -305,19 +304,18 @@ fn main() -> ExitCode {
 				presets.push(last);
 			}
 			for preset in presets {
-				let pe = PresetEntry { factory: preset, ..Default::default() };
-				let pref = (preset >= 0).then_some(&pe);
+				let pe = Preset::Factory { name: String::new(), index: preset };
+				let how = Render { preset: (preset >= 0).then_some(&pe), frames, rate, ..Render::default() };
 				// the engine path (what the safety chain is given), and the whole output at 0 dB
-				let (Some((el, er)), Some((al, ar))) = (
-					render_offline(c, pref, false, &ev, frames, rate, 0.0, false),
-					render_offline(c, pref, false, &ev, frames, rate, 0.0, true),
-				) else {
+				let (Ok((el, er)), Ok((al, ar))) =
+					(render_offline(c, &ev, &Render { tap: Tap::Engine, ..how }), render_offline(c, &ev, &how))
+				else {
 					check(false, "the app's render");
 					continue;
 				};
 				for block in [512, 0] {
 					// (the plugin's load key for it, as its preset discovery lists it: "<index> <name>")
-					let key = usize::try_from(preset).ok().map(|i| format!("{i:03} {}", awva_core::awva_host::text(c.presets()[i].name)));
+					let key = usize::try_from(preset).ok().map(|i| format!("{i:03} {}", text(c.presets()[i].name)));
 					let (pl, pr) = play_plugin(&plugin, key.as_deref(), midi1, &ev, frames, rate, block).unwrap_or_default();
 					let (mut peak, mut bad, mut bad_out, mut first) = (0.0f64, 0usize, 0usize, 0usize);
 					for i in 0..(frames as usize).min(pl.len()) {

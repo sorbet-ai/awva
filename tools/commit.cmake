@@ -9,7 +9,7 @@
 #                  AWVA_VERSION when the build gives it (-DAWVA_VERSION=..., e.g. a container that
 #                  can't read the .git), else git describe --always --dirty, else "unknown"
 #   cmake -P tools/commit.cmake       prints "commit <commit>", "version <version>" and "reflog
-#                                     <HEAD's reflog>" (app/core/build.rs: the app's pin;
+#                                     <HEAD's reflog>" (host/build.rs: the packages' pin;
 #                                     rust/awva-component/build.rs: the components' version under
 #                                     plain cargo; both built again after a commit)
 set(AWVA_ROOT_DIR "${CMAKE_CURRENT_LIST_DIR}/.." CACHE INTERNAL "awva's checkout (tools/commit.cmake)")

@@ -1,76 +1,99 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
-//
-// The core without a running core: an offline render through the app's own path (the Player the
-// live callback plays through), MIDI 1.0 bytes as UMP, and the MPE controller performance the
-// checks and smoke runs play.
-use crate::catalog::PresetEntry;
-use awva_host::Component;
+//! An engine rendered offline, through the app's own path (the Player the live audio plays
+//! through), and the MPE controller performance the checks and smoke runs play.
+use std::fmt;
 
-use crate::instance::Instance;
-use crate::player::Player;
+use crate::catalog::Preset;
+use crate::component::Component;
+use crate::instance::{InitError, PresetError};
+use crate::player::{Engine, Player};
 use crate::safety::DELAY;
 
+/// a UMP packet at an absolute frame
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TimedUmp {
 	pub frame: u64,
 	pub w: [u32; 4],
 }
 
-/// an engine's preset entry (factory or file; None its default sound) played with these events,
-/// through the Player: the instance at the rate, the master level at master_db at once (no fade),
-/// the safety chain. The output is delayed by the limiter's DELAY frames (removed here: out[0] is
-/// frame 0's sample). safety false: the samples the Player gives the safety chain (the engine's, as
-/// the plugin's). None: the engine doesn't run at the rate, or refused the preset.
-pub fn render_offline(
-	c: Component,
-	preset: Option<&PresetEntry>,
-	mono: bool,
-	events: &[TimedUmp],
-	frames: u64,
-	rate: i32,
-	master_db: f32,
-	safety: bool,
-) -> Option<(Vec<f32>, Vec<f32>)> {
-	let mut inst = Instance::new(c, rate).ok()?;
-	if let Some(p) = preset {
-		if p.factory >= 0 {
-			inst.set_preset(p.factory);
-		} else if inst.load_preset(p.text.as_bytes()).is_err() {
-			return None;
+/// Where an offline render takes its samples
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tap {
+	/// after the safety chain: what the app sends to its output
+	#[default]
+	Output,
+	/// the engine and the master effects: what the safety chain is given (the plugins' output)
+	Engine,
+}
+
+/// How an engine is rendered offline. `Render::default()`: its default sound, polyphonic, one second
+/// at 48 kHz, the master level at 0 dB, after the safety chain
+#[derive(Clone, Copy, Debug)]
+pub struct Render<'a> {
+	/// the preset (None: the engine's default sound)
+	pub preset: Option<&'a Preset>,
+	/// the engine in mono mode
+	pub mono: bool,
+	/// the frames rendered
+	pub frames: u64,
+	pub rate: i32,
+	/// the master level, at once (no fade)
+	pub master_db: f32,
+	pub tap: Tap,
+}
+
+impl Default for Render<'_> {
+	fn default() -> Self {
+		Render { preset: None, mono: false, frames: 48000, rate: 48000, master_db: 0.0, tap: Tap::Output }
+	}
+}
+
+/// Why an offline render didn't play
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderError {
+	/// the engine refused the rate (or its voices)
+	Init(InitError),
+	/// the master effects don't run at the rate
+	Effects(i32),
+	/// the engine refused the preset file
+	Preset(PresetError),
+}
+
+impl fmt::Display for RenderError {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		match self {
+			RenderError::Init(e) => e.fmt(f),
+			RenderError::Effects(rate) => write!(f, "the effects don't run at {rate} Hz"),
+			RenderError::Preset(e) => write!(f, "the preset is refused: {e}"),
 		}
 	}
-	if mono {
-		inst.set_mono(true);
+}
+
+impl std::error::Error for RenderError {}
+
+/// an engine played with these events (in time order) as `how` says, through the Player: its
+/// left and right samples. The safety chain's look-ahead delay (DELAY frames) is removed: the
+/// first sample is frame 0's.
+pub fn render_offline(c: Component, events: &[TimedUmp], how: &Render) -> Result<(Vec<f32>, Vec<f32>), RenderError> {
+	let mut e = Engine::new(c, how.rate).map_err(RenderError::Init)?;
+	if let Some(p) = how.preset {
+		p.apply(e.instance_mut()).map_err(RenderError::Preset)?;
+	}
+	if how.mono {
+		e.instance_mut().set_mono(true);
 	}
 	let mut p = Player::default();
-	if !p.prepare(rate) {
-		return None;
+	if !p.prepare(how.rate) {
+		return Err(RenderError::Effects(how.rate));
 	}
-	p.safety.set_now_db(master_db);
-	p.inst = Some(inst);
-	const CHUNK: u64 = 256; // (any size gives the same samples: the instance's own block grid)
-	if !safety {
-		// (the instance alone: what the Player gives the safety chain)
-		let mut l = vec![0.0f32; frames as usize];
-		let mut r = vec![0.0f32; frames as usize];
-		let mut k = 0;
-		let mut f = 0;
-		while f < frames {
-			let n = CHUNK.min(frames - f);
-			while k < events.len() && events[k].frame < f + n {
-				p.event(events[k].frame, &events[k].w);
-				k += 1;
-			}
-			let (a, b) = (f as usize, (f + n) as usize);
-			p.inst.as_mut().expect("set above").render(&mut l[a..b], &mut r[a..b], &mut p.fx, &p.fx_values);
-			f += CHUNK;
-		}
-		return Some((l, r));
-	}
-	let total = frames + DELAY as u64;
-	let mut a = vec![0.0f32; total as usize];
-	let mut b = vec![0.0f32; total as usize];
+	let _ = p.swap(Some(e));
+	p.safety_mut().set_now_db(how.master_db); // (at once: no fade-in)
+	// (the safety chain's output comes DELAY frames late)
+	let delay = if how.tap == Tap::Output { DELAY } else { 0 };
+	let total = how.frames + delay as u64;
+	let (mut l, mut r) = (vec![0.0f32; total as usize], vec![0.0f32; total as usize]);
+	const CHUNK: u64 = 256; // (any size gives the same samples: the engine's own block grid)
 	let mut k = 0;
 	let mut f = 0;
 	while f < total {
@@ -79,51 +102,16 @@ pub fn render_offline(
 			p.event(events[k].frame, &events[k].w);
 			k += 1;
 		}
-		let (x, y) = (f as usize, (f + n) as usize);
-		let _ = p.render(&mut a[x..y], &mut b[x..y]);
+		let (a, b) = (f as usize, (f + n) as usize);
+		match how.tap {
+			Tap::Output => {
+				let _ = p.render(&mut l[a..b], &mut r[a..b]);
+			}
+			Tap::Engine => p.render_engine(&mut l[a..b], &mut r[a..b]),
+		}
 		f += CHUNK;
 	}
-	Some((a.split_off(DELAY), b.split_off(DELAY)))
-}
-
-/// MIDI 1.0 bytes (whole messages) as MIDI 1.0 in UMP (type 2); system messages skipped
-pub fn midi1_to_ump(bytes: &[u8]) -> Vec<u32> {
-	let mut out = Vec::new();
-	let n = bytes.len();
-	let mut i = 0;
-	while i < n {
-		let s = bytes[i];
-		if s < 0x80 {
-			i += 1;
-			continue;
-		}
-		if s >= 0xf0 {
-			// (system: skipped, a SysEx to its end)
-			i += 1;
-			if s == 0xf0 {
-				while i < n && bytes[i] != 0xf7 {
-					i += 1;
-				}
-			}
-			continue;
-		}
-		let hi = s & 0xf0;
-		let len = if hi == 0xc0 || hi == 0xd0 { 2 } else { 3 };
-		if i + len > n {
-			break;
-		}
-		let d1 = (bytes[i + 1] & 0x7f) as u32;
-		let d2 = if len == 3 { (bytes[i + 2] & 0x7f) as u32 } else { 0 };
-		out.push(0x2000_0000 | (s as u32) << 16 | d1 << 8 | d2);
-		i += len;
-	}
-	out
-}
-
-/// a UMP packet's length in words, by its message type
-pub fn ump_words(w0: u32) -> usize {
-	const N: [usize; 16] = [1, 1, 1, 2, 2, 4, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4];
-	N[(w0 >> 28) as usize]
+	Ok((l.split_off(delay), r.split_off(delay)))
 }
 
 /// std::clamp for ints
@@ -236,11 +224,5 @@ mod tests {
 		std::thread::spawn(move || tx.send(mpe_controller_performance(500, 2.0).len()));
 		let n = rx.recv_timeout(std::time::Duration::from_secs(10));
 		assert!(n.is_ok_and(|n| n > 8), "the performance at 500 Hz: {n:?}");
-	}
-
-	#[test]
-	fn midi1_bytes_to_ump() {
-		let b = [0x91, 60, 100, 0xd1, 50, 0xf8, 0xe1, 0x00, 0x40, 0xf0, 1, 2, 3, 0xf7, 0xb1, 74, 64];
-		assert_eq!(midi1_to_ump(&b), [0x2091_3c64, 0x20d1_3200, 0x20e1_0040, 0x20b1_4a40]);
 	}
 }

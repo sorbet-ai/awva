@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
 name = "awva-host"
-description = "an awva component as its hosts have it (nsc.h): its descriptor, an instance played in 32-frame blocks, the master effects after it, the parameters as people see them"
+description = "an awva component as its hosts have it (nsc.h), with no device: loaded from its library or package, the catalog of engines, an instance played in 32-frame blocks, the master effects and the safety chain after it, offline renders, the parameters as people see them"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,7 +12,9 @@ publish.workspace = true
 # (pc: the subnormals' scope, denormals.rs)
 awva-component = { workspace = true, features = ["pc"] }
 awva-fx.workspace = true
+awva-package.workspace = true
+libloading.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 awva-va = { path = "../rust/engines/va", features = ["pc"] }
-serde_json.workspace = true

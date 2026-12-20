@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //
-// The few things the core needs from the OS besides audio and MIDI: a monotonic clock, paths, files.
-// (awva's folders of the user's are awva-host's: paths::data_dir, cache_dir.)
-use std::io::Write;
+// The few things the core needs from the OS besides audio and MIDI: a monotonic clock, the
+// executable's folder. (awva's folders of the user's and the files kept in them are awva-host's:
+// paths, files.)
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::Ordering;
 
 /// a monotonic clock, the one MIDI and audio timestamps are on (ioquay's: QueryPerformanceCounter,
 /// mach_absolute_time's, CLOCK_MONOTONIC)
@@ -19,81 +19,17 @@ pub fn exe_dir() -> PathBuf {
 	std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// a file's bytes, None when it can't be read or is larger than limit
-pub fn read_file(path: &Path, limit: usize) -> Option<Vec<u8>> {
-	let m = std::fs::metadata(path).ok()?;
-	if m.len() as usize > limit {
-		return None;
-	}
-	let b = std::fs::read(path).ok()?;
-	(b.len() <= limit).then_some(b)
-}
-
-/// written whole and durably: into a temporary file of its own beside it (<path>.<process>-<n>.tmp:
-/// two writers never share one), synced to the disk, then renamed over path (its folder made); false:
-/// not written, path as it was
-pub fn write_file(path: &Path, bytes: &[u8]) -> bool {
-	static N: AtomicU32 = AtomicU32::new(0);
-	if let Some(d) = path.parent() {
-		let _ = std::fs::create_dir_all(d);
-	}
-	let mut tmp = path.as_os_str().to_owned();
-	tmp.push(format!(".{}-{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-	let tmp = PathBuf::from(tmp);
-	let synced = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()));
-	if synced.and_then(|()| std::fs::rename(&tmp, path)).is_err() {
-		let _ = std::fs::remove_file(&tmp);
-		return false;
-	}
-	true
+/// the built-in engines beside the executable: its engines/ folder, or (a macOS bundle's)
+/// ../Resources/engines when that one has no file
+pub fn builtin_dir() -> PathBuf {
+	let d = exe_dir().join("engines");
+	let has_files = std::fs::read_dir(&d).is_ok_and(|rd| rd.filter_map(Result::ok).any(|e| e.file_type().is_ok_and(|t| !t.is_dir())));
+	if has_files { d } else { exe_dir().join("..").join("Resources/engines") }
 }
 
 pub fn make_dirs(path: &Path) -> bool {
 	let _ = std::fs::create_dir_all(path);
 	path.is_dir()
-}
-
-/// the names in a folder (files, or folders), sorted
-pub fn list_dir(path: &Path, dirs: bool) -> Vec<String> {
-	let mut v: Vec<String> = match std::fs::read_dir(path) {
-		Ok(rd) => rd
-			.filter_map(Result::ok)
-			.filter(|e| e.file_type().map(|t| t.is_dir() == dirs).unwrap_or(false))
-			.map(|e| e.file_name().to_string_lossy().into_owned())
-			.collect(),
-		Err(_) => Vec::new(),
-	};
-	v.sort();
-	v
-}
-
-/// ".dll", ".dylib", ".so"
-pub const LIBRARY_SUFFIX: &str = std::env::consts::DLL_SUFFIX;
-
-/// every file under dir: its name, size and time (a new value: something came, went or changed)
-pub fn file_stamp(dir: &Path) -> String {
-	fn walk(d: &Path, s: &mut String) {
-		let Ok(rd) = std::fs::read_dir(d) else { return };
-		let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
-		entries.sort_by_key(|e| e.file_name());
-		for e in entries {
-			let Ok(t) = e.file_type() else { continue };
-			if t.is_dir() {
-				walk(&e.path(), s);
-			} else if t.is_file() {
-				let m = e.metadata().ok();
-				let size = m.as_ref().map_or(0, |m| m.len());
-				let time = m
-					.and_then(|m| m.modified().ok())
-					.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-					.map_or(0, |d| d.as_nanos());
-				s.push_str(&format!("{}:{size}:{time};", e.file_name().to_string_lossy()));
-			}
-		}
-	}
-	let mut s = String::new();
-	walk(dir, &mut s);
-	s
 }
 
 /// an f32 in an atomic, for the figures the audio thread gives the UI

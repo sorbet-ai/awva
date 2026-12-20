@@ -1,17 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
-//
-// The output's safety chain, after the engine (stereo, in place):
-//   1. non-finite samples: a block with a NaN or an infinity is muted and counted (the caller
-//      resets the engine);
-//   2. the master level: linear ramps to the target (20 ms; the start fades in over 300 ms), the
-//      gain exactly the target's once there;
-//   3. a true-peak limiter at -1 dBTP: the inter-sample peaks estimated by 4x oversampling, the gain
-//      the minimum over a look-ahead window, released over 80 ms, then averaged over the window, so
-//      the output never exceeds the ceiling; the signal is delayed by DELAY frames. Below the
-//      ceiling the gain is exactly 1 and the samples pass bit for bit (delayed);
-//   4. a hard ceiling at 0 dBFS, should anything get past.
-// The OS's own volume comes after all of this (WASAPI shared mode, CoreAudio).
+//! The output's safety chain, after the engine (stereo, in place):
+//!   1. non-finite samples: a block with a NaN or an infinity is muted and counted (the caller
+//!      resets the engine);
+//!   2. the master level: linear ramps to the target (20 ms; the start fades in over 300 ms), the
+//!      gain exactly the target's once there;
+//!   3. a true-peak limiter at -1 dBTP: the inter-sample peaks estimated by 4x oversampling, the gain
+//!      the minimum over a look-ahead window, released over 80 ms, then averaged over the window, so
+//!      the output never exceeds the ceiling; the signal is delayed by DELAY frames. Below the
+//!      ceiling the gain is exactly 1 and the samples pass bit for bit (delayed);
+//!   4. a hard ceiling at 0 dBFS, should anything get past.
+//!
+//! The OS's own volume comes after all of this (WASAPI shared mode, CoreAudio).
 
 pub const MASTER_MIN_DB: f32 = -60.0;
 pub const MASTER_MAX_DB: f32 = 6.0;
@@ -50,7 +50,7 @@ fn clamp(v: f32, lo: f32, hi: f32) -> f32 {
 }
 
 /// the look-ahead window (1.3 ms at 48 kHz)
-pub const WINDOW: usize = 64;
+const WINDOW: usize = 64;
 /// per phase of the 4x interpolator
 const TAPS: usize = 8;
 /// frames from input to output
@@ -69,7 +69,7 @@ const FIR: [[f32; TAPS]; 4] = [
 ];
 
 #[derive(Clone)]
-pub struct Limiter {
+struct Limiter {
 	x: [[f32; RING]; 2],
 	req: [f32; WINDOW],
 	g2: [f32; WINDOW],
@@ -85,7 +85,7 @@ impl Default for Limiter {
 }
 
 impl Limiter {
-	pub fn prepare(&mut self, rate: i32) {
+	fn prepare(&mut self, rate: i32) {
 		self.release = 1.0 - (-1.0f32 / (0.080f32 * rate as f32)).exp();
 		self.reset();
 	}
@@ -234,5 +234,94 @@ impl Safety {
 		let to = db_to_gain(self.target_db);
 		self.ramp_left = 1.max((seconds * self.rate as f32) as i32);
 		self.step = (to - self.gain) / self.ramp_left as f32;
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	#[allow(clippy::approx_constant)]
+	fn safety_chain() {
+		let rate = 48000;
+		let n = rate as usize;
+		{
+			// transparent below the ceiling
+			let mut s = Safety::default();
+			s.prepare(rate);
+			s.set_now_db(0.0);
+			let mut l: Vec<f32> = (0..n).map(|i| 0.8 * (i as f32 * 0.031).sin()).collect();
+			let mut r: Vec<f32> = (0..n).map(|i| -0.5 * (i as f32 * 0.017).sin()).collect();
+			let (l0, r0) = (l.clone(), r.clone());
+			s.process(&mut l, &mut r);
+			assert!(
+				(DELAY..n).all(|i| l[i] == l0[i - DELAY] && r[i] == r0[i - DELAY]),
+				"below the ceiling the samples pass bit for bit, delayed"
+			);
+		}
+		{
+			// a loud signal: under -1 dBTP, inter-sample peaks included
+			let mut s = Safety::default();
+			s.prepare(rate);
+			s.set_now_db(0.0);
+			let mut l: Vec<f32> = (0..n).map(|i| 7.0 * (i as f32 * 2.0 * 3.141_592_7 * 11025.0 / rate as f32 + 0.7).sin()).collect();
+			let mut r: Vec<f32> = (0..n).map(|i| if (i / 4800) % 2 == 1 { 6.0 } else { -0.1 }).collect();
+			let res = s.process(&mut l, &mut r);
+			let peak = l.iter().chain(&r).fold(0.0f64, |m, x| m.max(x.abs() as f64));
+			// the true peak of the output (a fine sinc interpolation, 16x)
+			let pi = 3.14159265358979;
+			let mut tp = 0.0f64;
+			for i in 64..n - 64 {
+				for ph in 0..16 {
+					let x = ph as f64 / 16.0;
+					let mut v = 0.0;
+					for k in -32i32..=32 {
+						let t = k as f64 - x;
+						let w = if t == 0.0 { 1.0 } else { (pi * t).sin() / (pi * t) * (0.5 + 0.5 * (pi * t / 33.0).cos()) };
+						v += l[(i as i32 + k) as usize] as f64 * w;
+					}
+					tp = tp.max(v.abs());
+				}
+			}
+			assert!(peak <= CEILING as f64 + 1e-6 && tp < 1.0 && res.min_gain < 0.2, "18 dB over: sample peak {peak}, true peak {tp}");
+		}
+		{
+			// a fault
+			let mut s = Safety::default();
+			s.prepare(rate);
+			s.set_now_db(0.0);
+			let (mut l, mut r) = (vec![0.1f32; 256], vec![0.1f32; 256]);
+			l[17] = f32::NAN;
+			let res = s.process(&mut l, &mut r);
+			assert!(res.fault && l.iter().chain(&r).all(|&x| x == 0.0), "a block with a NaN is muted and reported");
+		}
+		{
+			// a level that is NaN: silence, never a NaN out (to the target, and at once)
+			let mut s = Safety::default();
+			s.prepare(rate);
+			s.set_now_db(0.0);
+			s.set_target_db(f32::NAN);
+			let (mut l, mut r) = (vec![0.5f32; n], vec![0.5f32; n]);
+			s.process(&mut l, &mut r);
+			let to_target = l.iter().chain(&r).all(|x| x.is_finite()) && l[n - 1] == 0.0;
+			s.set_now_db(f32::NAN);
+			let (mut l, mut r) = (vec![0.5f32; 256], vec![0.5f32; 256]);
+			s.process(&mut l, &mut r);
+			assert!(to_target && l[DELAY..].iter().chain(&r[DELAY..]).all(|&x| x == 0.0), "a NaN level is silence");
+		}
+		{
+			// the start fades in, and the startup level can't be loud
+			let mut s = Safety::default();
+			s.prepare(rate);
+			s.set_target_db(START_MAX_DB);
+			s.fade_in(0.3);
+			let (mut l, mut r) = (vec![0.5f32; n], vec![0.5f32; n]);
+			s.process(&mut l, &mut r);
+			assert!(
+				l[DELAY + 10] < 0.01 && (l[n - 1] - 0.5 * db_to_gain(START_MAX_DB)).abs() < 1e-5,
+				"the start fades in, to at most -12 dB"
+			);
+		}
 	}
 }

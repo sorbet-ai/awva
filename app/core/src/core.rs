@@ -27,27 +27,26 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::audio::{AudioCallback, AudioConfig, AudioOut, AudioState};
 #[cfg(feature = "testing")]
-use crate::audio::{OutputDevice, Simulation};
-use crate::catalog::{Catalog, Engine};
+use crate::audio::Simulation;
+use crate::audio::{AudioCallback, AudioConfig, AudioOut, AudioState, OutputDevice};
 use crate::info::*;
-use crate::instance::Instance;
 use crate::json::flag_of;
 #[cfg(feature = "testing")]
 use crate::json::{num_of, str_of};
-use crate::midi::{MidiIn, SLOTS};
-use crate::offline::ump_words;
-use crate::platform::{AtomicF32, exe_dir, list_dir, make_dirs, now_ns, read_file, write_file};
-use crate::player::Player;
-use crate::safety::{START_DEFAULT_DB, START_MAX_DB, master_db};
+use crate::midi::{MidiIn, SLOTS, midi1_to_ump};
+use crate::platform::{AtomicF32, builtin_dir, make_dirs, now_ns};
 use crate::settings::Settings;
 use crate::spread::StepSpread;
-use crate::wav::WavWriter;
 use awva_host::abi::NSC_BLOCK;
+use awva_host::catalog::{Catalog, Entry, Folders, Preset};
+use awva_host::files;
 use awva_host::fx;
 use awva_host::paths::data_dir;
-use awva_host::{Consumer, Producer, View, ring, text};
+use awva_host::player::{Engine, Player};
+use awva_host::safety::{START_DEFAULT_DB, START_MAX_DB, master_db};
+use awva_host::wav::WavWriter;
+use awva_host::{Component, Consumer, Producer, View, ring, text, ump};
 
 /// how the core starts (every field optional: Options::default() is the app's)
 #[derive(Clone, Debug, Default)]
@@ -129,14 +128,14 @@ enum Cmd {
 	LoadText(String),
 	Mono(bool),
 	Panic,
-	Swap(bool, Option<Box<Instance>>),
+	Swap(Option<Box<Engine>>),
 	Master(f32),
 }
 
 /// what the audio thread gives back, to be freed on the UI thread
 #[allow(dead_code)]
 enum Ret {
-	Inst(Box<Instance>),
+	Engine(Box<Engine>),
 	Text(String),
 }
 
@@ -248,24 +247,23 @@ impl Shared {
 	fn apply(&self, a: &mut AudioSide, c: Cmd) {
 		let p = &mut a.player;
 		match c {
-			Cmd::Swap(strict, inst) => {
-				p.strict = strict;
-				let old = p.swap(inst);
-				let f = p.inst.as_ref().map_or(0, |i| i.frame());
+			Cmd::Swap(engine) => {
+				let old = p.swap(engine);
+				let f = p.engine().map_or(0, Engine::frame);
 				a.spread.reset(f);
 				if let Some(old) = old
-					&& let Err(r) = a.rets.push(Ret::Inst(old))
+					&& let Err(r) = a.rets.push(Ret::Engine(old))
 				{
 					std::mem::forget(r); // (nothing freed on the audio thread)
 				}
 				self.generation.fetch_add(1, Ordering::SeqCst);
 			}
-			Cmd::Master(db) => p.safety.set_target_db(db),
+			Cmd::Master(db) => p.safety_mut().set_target_db(db),
 			Cmd::Panic => p.panic(),
-			Cmd::SetFx(k, v) => p.fx_values[k] = v,
+			Cmd::SetFx(k, v) => p.set_fx(k, v),
 			Cmd::LoadText(t) => {
-				if let Some(i) = p.inst.as_mut() {
-					let _ = i.load_preset(t.as_bytes());
+				if let Some(e) = p.engine_mut() {
+					let _ = e.instance_mut().load_preset(t.as_bytes());
 				}
 				if let Err(r) = a.rets.push(Ret::Text(t)) {
 					std::mem::forget(r);
@@ -273,7 +271,7 @@ impl Shared {
 				self.generation.fetch_add(1, Ordering::SeqCst);
 			}
 			c => {
-				let Some(i) = p.inst.as_mut() else { return };
+				let Some(i) = p.engine_mut().map(Engine::instance_mut) else { return };
 				match c {
 					Cmd::SetParam(k, v) => i.set_param(k, v),
 					Cmd::SetPreset(k) => {
@@ -293,7 +291,7 @@ impl Shared {
 			self.apply(a, c);
 		}
 		// MIDI: every ring's messages at their frames, in time order
-		let base = a.player.inst.as_ref().map_or(0, |i| i.frame());
+		let base = a.player.engine().map_or(0, Engine::frame);
 		let mut k = 0;
 		let mut lost = false;
 		for port in a.rings.iter_mut() {
@@ -341,8 +339,8 @@ impl Shared {
 		if res.fault {
 			self.faults.fetch_add(1, Ordering::SeqCst);
 		}
-		self.stopped.store(a.player.stopped as i32, Ordering::SeqCst);
-		self.voices.store(a.player.inst.as_ref().map_or(0, |i| i.active_voices()), Ordering::SeqCst);
+		self.stopped.store(a.player.stopped() as i32, Ordering::SeqCst);
+		self.voices.store(a.player.engine().map_or(0, |e| e.instance().active_voices()), Ordering::SeqCst);
 		let n = l.len().max(1);
 		let load = ((now_ns() - t0) as f64 * rate as f64 / (1e9 * n as f64)) as f32;
 		let cpu = self.cpu.load() * 0.995;
@@ -388,13 +386,6 @@ impl AudioCallback for Shared {
 	}
 }
 
-/// a scan of the packages folder on its own thread: the catalog it makes, and the folder's signature
-/// it started from
-struct Scan {
-	th: JoinHandle<Catalog>,
-	folder: String,
-}
-
 /// one core a process
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
@@ -420,12 +411,10 @@ pub struct Core {
 	probe: Option<Consumer<(f32, f32)>>,
 	start_ns: u64,
 	catalog: Catalog,
-	/// the packages folder at the last scan (Catalog::signature), and the scan running
-	folder: String,
-	scan: Option<Scan>,
+	/// a scan of the packages folder on its own thread
+	scan: Option<JoinHandle<Catalog>>,
 	catalog_gen: u32,
-	builtin_dir: PathBuf,
-	user_dir: PathBuf,
+	folders: Folders,
 	data_dir: Option<PathBuf>,
 	/// the data folder's lock, held while the core runs
 	lock: Option<std::fs::File>,
@@ -444,7 +433,7 @@ pub struct Core {
 	rate: i32,
 	// the UI's view
 	/// the playing engine's entry as it was chosen (a rescan doesn't change it)
-	engine: Option<Engine>,
+	engine: Option<Entry>,
 	engine_key: String,
 	ui: Option<View>,
 	preset: i32,
@@ -506,11 +495,9 @@ impl Core {
 			probe: Some(probe),
 			start_ns: now_ns(),
 			catalog: Catalog::default(),
-			folder: String::new(),
 			scan: None,
 			catalog_gen: 0,
-			builtin_dir: PathBuf::new(),
-			user_dir: PathBuf::new(),
+			folders: Folders::builtin(PathBuf::new()),
 			data_dir: None,
 			lock,
 			settings: Settings::default(),
@@ -542,16 +529,12 @@ impl Core {
 	fn begin(&mut self, o: &Options) {
 		self.data_dir.clone_from(&o.data_dir);
 		self.settings = self.data_dir.as_deref().map(|d| Settings::read(&d.join("settings.json"))).unwrap_or_default();
-		self.builtin_dir = o.builtin_dir.clone().unwrap_or_else(|| {
-			let d = exe_dir().join("engines");
-			if list_dir(&d, false).is_empty() { exe_dir().join("..").join("Resources/engines") } else { d }
-		});
-		self.user_dir = o.engines_dir.clone().unwrap_or_else(|| data_dir().join("engines"));
+		let packages = o.engines_dir.clone().unwrap_or_else(|| data_dir().join("engines"));
 		if self.data_dir.is_some() {
-			make_dirs(&self.user_dir); // (the app's: the folder the user puts packages in)
+			make_dirs(&packages); // (the app's: the folder the user puts packages in)
 		}
-		self.catalog.scan(&self.builtin_dir, &self.user_dir);
-		self.folder = Catalog::signature(&self.user_dir);
+		self.folders = Folders::new(o.builtin_dir.clone().unwrap_or_else(builtin_dir), packages);
+		self.catalog = Catalog::scan(&self.folders);
 
 		self.no_audio = o.no_audio;
 		let mut audio = if self.no_audio { AudioOut::null(48000) } else { AudioOut::device() };
@@ -585,8 +568,10 @@ impl Core {
 		}
 		{
 			let mut a = self.shared.side();
-			a.player.fx_values = self.fx_values;
-			a.player.safety.set_target_db(db);
+			for (i, &v) in self.fx_values.iter().enumerate() {
+				a.player.set_fx(i, v);
+			}
+			a.player.safety_mut().set_target_db(db);
 		}
 		self.master_db = db;
 
@@ -595,9 +580,9 @@ impl Core {
 		// refused after an update, is chosen again when it is). Made at 48 kHz: the stream opened sets
 		// it to its own rate
 		let key = self.settings.engine.clone();
-		let first = self.catalog.engines().iter().find(|x| x.ok).map(|x| x.key.clone());
+		let first = self.catalog.entries().iter().find(|x| x.component.is_ok()).map(|x| x.key.clone());
 		if self.play_engine(&key).is_ok() {
-			let saved = self.engine.as_ref().and_then(|e| e.presets.iter().position(|p| p.name == self.settings.preset));
+			let saved = self.engine.as_ref().and_then(|e| e.presets.iter().position(|p| p.name() == self.settings.preset));
 			if let Some(i) = saved {
 				let _ = self.play_preset(i as i32);
 			}
@@ -606,27 +591,25 @@ impl Core {
 		}
 
 		let _ = self.open_audio(); // (Err: the output's state says why)
-		if let Some(probe) = &o.probe_wav {
-			let mut wav = WavWriter::default();
-			if let Some(mut rx) = self.probe.take()
-				&& wav.open(probe, self.rate)
-			{
-				self.shared.probe_run.store(true, Ordering::SeqCst);
-				let sh = self.shared.clone();
-				self.probe_th = Some(std::thread::spawn(move || {
-					let mut drain = |wav: &mut WavWriter| {
-						while let Some((l, r)) = rx.pop() {
-							wav.write(&[l], &[r]);
-						}
-					};
-					while sh.probe_run.load(Ordering::SeqCst) {
-						drain(&mut wav);
-						std::thread::sleep(Duration::from_millis(20));
+		if let Some(probe) = &o.probe_wav
+			&& let Some(mut rx) = self.probe.take()
+			&& let Ok(mut wav) = WavWriter::create(probe, self.rate)
+		{
+			self.shared.probe_run.store(true, Ordering::SeqCst);
+			let sh = self.shared.clone();
+			self.probe_th = Some(std::thread::spawn(move || {
+				let mut drain = |wav: &mut WavWriter| {
+					while let Some((l, r)) = rx.pop() {
+						let _ = wav.write(&[l], &[r]);
 					}
+				};
+				while sh.probe_run.load(Ordering::SeqCst) {
 					drain(&mut wav);
-					wav.close();
-				}));
-			}
+					std::thread::sleep(Duration::from_millis(20));
+				}
+				drain(&mut wav);
+				let _ = wav.finish();
+			}));
 		}
 		self.run_audio(false);
 		if !o.no_midi {
@@ -653,7 +636,7 @@ impl Core {
 		}
 		self.shut = true;
 		if let Some(s) = self.scan.take() {
-			let _ = s.th.join();
+			let _ = s.join();
 		}
 		if let Some(mut m) = self.midi.take() {
 			m.stop();
@@ -667,7 +650,7 @@ impl Core {
 		}
 		self.drain_rets();
 		self.ui = None;
-		self.shared.side().player.inst = None;
+		let _ = self.shared.side().player.swap(None); // (freed here)
 		self.write_settings();
 		self.lock = None;
 		RUNNING.store(false, Ordering::SeqCst);
@@ -676,15 +659,15 @@ impl Core {
 	// --- the catalog and the sound -------------------------------------------------------------------
 
 	pub fn catalog(&self) -> Vec<EngineInfo> {
-		self.catalog.infos()
+		self.catalog.entries().iter().map(EngineInfo::from).collect()
 	}
 	/// the packages folder the core scans
 	pub fn engines_dir(&self) -> &Path {
-		&self.user_dir
+		self.folders.packages.as_deref().unwrap_or(Path::new("")) // (the core's always has one)
 	}
 	/// the built-in engines' folder
 	pub fn builtin_dir(&self) -> &Path {
-		&self.builtin_dir
+		&self.folders.builtin
 	}
 	/// scan the packages folder again, off the UI thread (midi_refresh() also does it by itself when
 	/// the folder changed): status().catalog changes when the new catalog is in. One scan at a time:
@@ -693,32 +676,24 @@ impl Core {
 		if self.scan.is_some() {
 			return;
 		}
-		let (b, u) = (self.builtin_dir.clone(), self.user_dir.clone());
-		let folder = Catalog::signature(&u);
-		let mut cat = self.catalog.clone(); // (with the libraries it loaded: a rescan reuses them)
-		let th = std::thread::spawn(move || {
-			cat.scan(&b, &u);
-			cat
-		});
-		self.scan = Some(Scan { th, folder });
+		let f = self.folders.clone();
+		self.scan = Some(std::thread::spawn(move || Catalog::scan(&f)));
 	}
 	/// a scan that has finished: its catalog in. (The sound is the engine as it was chosen, its entry
 	/// with its presets and component, whatever the folder holds now: its package changed, half
 	/// written or gone; chosen again, it plays the catalog's.)
 	fn take_scan(&mut self) {
-		if !self.scan.as_ref().is_some_and(|s| s.th.is_finished()) {
+		if !self.scan.as_ref().is_some_and(JoinHandle::is_finished) {
 			return;
 		}
-		let s = self.scan.take().expect("a scan");
-		if let Ok(cat) = s.th.join() {
+		if let Some(Ok(cat)) = self.scan.take().map(JoinHandle::join) {
 			self.catalog = cat;
-			self.folder = s.folder;
 			self.catalog_gen += 1;
 		}
 	}
 	/// the packages folder changed since the last scan: scan it again
 	fn rescan_if_changed(&mut self) {
-		if Catalog::signature(&self.user_dir) != self.folder {
+		if self.catalog.stale() {
 			self.rescan();
 		}
 	}
@@ -731,30 +706,26 @@ impl Core {
 	}
 	fn play_engine(&mut self, key: &str) -> Result<(), String> {
 		self.drain_rets();
-		let Some(e) = self.catalog.find(key).filter(|e| e.ok).cloned() else {
+		let Some((e, c)) = self.catalog.find(key).and_then(|e| Some((e.clone(), *e.component.as_ref().ok()?))) else {
 			return Err(format!("no such engine, or it was refused: {key}"));
 		};
-		let mut inst = Instance::new(e.comp(), self.rate).map_err(|e| e.to_string())?;
-		let mut preset = -1;
-		let fp = inst.preset();
-		for (i, p) in e.presets.iter().enumerate() {
-			if p.factory >= 0 && p.factory == fp {
-				preset = i as i32;
-			}
-		}
+		let mut engine = Engine::new(c, self.rate).map_err(|e| e.to_string())?;
+		let fp = engine.instance().preset();
+		let mut preset = e.presets.iter().rposition(|p| p.factory() == Some(fp)).map_or(-1, |i| i as i32);
 		// a package of preset files only: its first preset (not live yet: set here)
 		if preset < 0
-			&& let Some(p) = e.presets.first()
-			&& p.factory < 0
+			&& let Some(p @ Preset::File { .. }) = e.presets.first()
 		{
-			let _ = inst.load_preset(p.text.as_bytes());
+			let _ = p.apply(engine.instance_mut());
 			preset = 0;
 		}
-		let strict = key.starts_with("package:") && !self.is_builtin_comp(&e);
-		// (the view is the UI's once the instance is sent: what the UI shows is what plays; one not
+		// (a package's own engine is stopped at its first overload; a presets-only package plays a
+		// built-in engine's library)
+		engine.set_strict(!e.is_builtin() && !self.is_builtin_component(c));
+		// (the view is the UI's once the engine is sent: what the UI shows is what plays; one not
 		// sent is freed here)
-		let view = inst.view();
-		self.send(Cmd::Swap(strict, Some(inst)))?;
+		let view = engine.instance().view();
+		self.send(Cmd::Swap(Some(engine)))?;
 		self.ui = Some(view);
 		self.engine = Some(e);
 		self.engine_key = key.to_string();
@@ -765,15 +736,15 @@ impl Core {
 	/// the sound into the settings: its engine, and its preset by name ("" none: a preset's place in
 	/// the list moves when presets are added)
 	fn save_sound(&mut self) {
-		let preset = usize::try_from(self.preset).ok().and_then(|i| self.engine.as_ref()?.presets.get(i)).map(|p| p.name.clone());
+		let preset = usize::try_from(self.preset).ok().and_then(|i| self.engine.as_ref()?.presets.get(i)).map(|p| p.name().to_string());
 		self.settings.engine.clone_from(&self.engine_key);
 		self.settings.preset = preset.unwrap_or_default();
 		self.save_settings();
 	}
 
-	/// a presets-only package plays a built-in engine's library (not stopped like a package's own)
-	fn is_builtin_comp(&self, e: &Engine) -> bool {
-		self.catalog.engines().iter().any(|b| b.is_builtin() && b.c.is_some() && b.c == e.c)
+	/// a built-in engine's component
+	fn is_builtin_component(&self, c: Component) -> bool {
+		self.catalog.entries().iter().any(|b| b.is_builtin() && b.component == Ok(c))
 	}
 
 	/// a preset of the list sound() gives; Err: no such preset
@@ -787,7 +758,10 @@ impl Core {
 			(Some(e), Some(_)) if i >= 0 && (i as usize) < e.presets.len() => e.presets[i as usize].clone(),
 			_ => return Err("no such preset".into()),
 		};
-		self.send(if p.factory >= 0 { Cmd::SetPreset(p.factory) } else { Cmd::LoadText(p.text) })?;
+		self.send(match p {
+			Preset::Factory { index, .. } => Cmd::SetPreset(index),
+			Preset::File { text, .. } => Cmd::LoadText(text),
+		})?;
 		self.preset = i;
 		Ok(())
 	}
@@ -832,8 +806,8 @@ impl Core {
 		let (Some(u), Some(e)) = (&self.ui, &self.engine) else { return Vec::new() };
 		let c = u.c();
 		match usize::try_from(self.preset).ok().and_then(|i| e.presets.get(i)) {
-			Some(p) if p.factory < 0 && !p.heroes.is_empty() => c.heroes(p.heroes.iter().map(String::as_str)),
-			p => c.heroes(c.hero_names(p.map_or(-1, |p| p.factory))),
+			Some(Preset::File { heroes, .. }) if !heroes.is_empty() => c.heroes(heroes.iter().map(String::as_str)),
+			p => c.heroes(c.hero_names(p.and_then(Preset::factory).unwrap_or(-1))),
 		}
 	}
 
@@ -853,7 +827,7 @@ impl Core {
 				summary: c.summary().into(),
 				builtin: e.is_builtin(),
 			},
-			presets: e.presets.iter().map(|p| PresetInfo { name: p.name.clone(), factory: p.factory >= 0 }).collect(),
+			presets: e.presets.iter().map(|p| PresetInfo { name: p.name().into(), factory: p.factory().is_some() }).collect(),
 			preset: self.preset,
 			heroes,
 			params: c
@@ -980,7 +954,7 @@ impl Core {
 		let t = now_ns();
 		let mut i = 0;
 		while i < w.len() {
-			let n = ump_words(w[i]).min(w.len() - i);
+			let n = ump::words(w[i]).min(w.len() - i);
 			let mut e = MidiEv { ns: t, w: [0; 4] };
 			e.w[..n].copy_from_slice(&w[i..i + n]);
 			self.inject.push(e);
@@ -990,7 +964,7 @@ impl Core {
 	}
 	/// MIDI 1.0 bytes straight into the sound, as from a port (one or more whole messages)
 	pub fn midi1(&mut self, bytes: &[u8]) {
-		let w = crate::offline::midi1_to_ump(bytes);
+		let w = midi1_to_ump(bytes);
 		if !w.is_empty() {
 			self.ump(&w);
 		}
@@ -1049,12 +1023,7 @@ impl Core {
 
 	/// every output endpoint, read without opening one
 	pub fn audio_devices(&self) -> Vec<OutputDeviceInfo> {
-		self.audio
-			.as_ref()
-			.map(|a| {
-				a.devices().into_iter().map(|d| OutputDeviceInfo { id: d.id, name: d.name, bus: d.bus, is_default: d.is_default }).collect()
-			})
-			.unwrap_or_default()
+		self.audio.as_ref().map(|a| a.devices().into_iter().map(OutputDevice::info).collect()).unwrap_or_default()
 	}
 
 	/// the output: an id audio_devices() lists, or "" the system's default; restarts the audio on it,
@@ -1134,12 +1103,12 @@ impl Core {
 				a.recoveries
 			));
 		}
-		let mut old = read_file(&path, 1 << 20).unwrap_or_default();
+		let mut old = files::read(&path, 1 << 20).unwrap_or_default();
 		if old.len() > 1 << 19 {
 			old = old[old.len() - (1 << 18)..].to_vec(); // (the last 256 KB kept)
 		}
 		old.extend_from_slice(s.as_bytes());
-		write_file(&path, &old);
+		let _ = files::write(&path, &old);
 	}
 
 	/// what the stream learned about its endpoint (a Bluetooth endpoint's buffer, or shared only)
@@ -1275,9 +1244,9 @@ impl Core {
 			let mut a = self.shared.side();
 			let _ = a.player.prepare(self.rate); // (set_rate's, or the start's: the effects run at it)
 			if lowered {
-				a.player.safety.set_target_db(START_MAX_DB);
+				a.player.safety_mut().set_target_db(START_MAX_DB);
 			}
-			a.player.safety.fade_in(0.300);
+			a.player.safety_mut().fade_in(0.300);
 			a.clock = XrunClock::default();
 		}
 		let sh = &self.shared;
@@ -1325,7 +1294,7 @@ impl Core {
 		if !self.settings_dirty {
 			return;
 		}
-		let written = self.data_dir.as_ref().is_none_or(|d| self.settings.write(&d.join("settings.json")));
+		let written = self.data_dir.as_ref().is_none_or(|d| self.settings.write(&d.join("settings.json")).is_ok());
 		self.settings_dirty = !written;
 		self.settings_unsaved = !written;
 	}

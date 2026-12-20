@@ -4,6 +4,7 @@
 // What the core tells the UI: the catalog, the sound, the MIDI ports, the audio output, the delay,
 // the status. Plain values; serde for the CLI's JSON (awva_app_cli list) and the screenshots'
 // fixtures (app/awva-app/fixtures).
+use awva_host::catalog::Entry;
 use ioquay_sys as ioq;
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +30,31 @@ pub struct EngineInfo {
 	pub error: String,
 	/// presets of a package that were refused (another engine's), and why
 	pub refused: Vec<String>,
+}
+
+impl From<&Entry> for EngineInfo {
+	fn from(e: &Entry) -> EngineInfo {
+		let c = e.component.as_ref().ok();
+		EngineInfo {
+			key: e.key.clone(),
+			label: e.label.clone(),
+			source: e.source.clone(),
+			builtin: e.is_builtin(),
+			id: c.map_or("", |c| c.id()).into(),
+			title: c.map_or_else(|| e.source.clone(), |c| c.name().to_string()),
+			version: c.map_or("", |c| c.version()).into(),
+			summary: c.map_or("", |c| c.summary()).into(),
+			colour: c.map_or(String::new(), |c| colour(c.desc().colour)),
+			ok: c.is_some(),
+			error: e.component.as_ref().err().map_or(String::new(), ToString::to_string),
+			refused: e.refused.iter().map(|(tag, why)| format!("{tag}: {why}")).collect(),
+		}
+	}
+}
+
+/// an engine's colour as "#rrggbb" ("" none: 0)
+fn colour(rgb: u32) -> String {
+	if rgb == 0 { String::new() } else { format!("#{:06X}", rgb & 0xff_ffff) }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]

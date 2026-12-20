@@ -27,7 +27,7 @@ Ways to host and play them:
 | `third_party/doctest` | the test framework |
 | `plugins/` | the CLAP, VST3 and AU plugins: their source, proofs, validators and dependency scripts ([plugins/README.md](plugins/README.md)) |
 | `app/` | the standalone app, in Rust: its core (`app/core/`) and its UI (`app/awva-app/`) ([app/README.md](app/README.md), [app/DESIGN.md](app/DESIGN.md)) |
-| `host/` | awva-host: a component as its hosts have it (its descriptor, an instance played in 32-frame blocks, the parameters as people see them, the look), which the plugins and the app are both built on |
+| `host/` | awva-host: a component as its hosts have it, with no device (loaded from its library or a package, the catalog of engines, an instance played in 32-frame blocks, the master effects and the safety chain, offline renders, the parameters as people see them, the look), which the plugins and the app are both built on; the app's core adds only the audio and MIDI devices |
 | `Cargo.toml` | the hosts' Rust workspace (`host/`, the plugins, the app): awva's one version (the release tag's), one lock, one toolchain (`rust-toolchain.toml`) |
 | `ci/` | the CI jobs, one script each, as GitHub runs them and as `ci/local.sh` runs them on a PC (below) |
 
