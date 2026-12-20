@@ -17,9 +17,10 @@
 // without it. The null sink is a ioquay null device (no device: the callback in real time), or,
 // for tests, a fake endpoint (AudioConfig::simulate_*) with the same policy on a schedule.
 //
-// The callback is given stereo float buffers to fill and the host time of the buffer; after the
-// backend's own last stage (the exclusive mode's volume) it is given the exact samples the device
-// gets (tap()).
+// A stream opens paused: the core sets the engine to the rate it opened at (rate()), then starts it
+// (run()). The callback is given stereo float buffers to fill, the host time of the buffer and the
+// rate the stream plays it at; after the backend's own last stage (the exclusive mode's volume) it
+// is given the exact samples the device gets (tap()).
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
@@ -33,8 +34,9 @@ use crate::platform::now_ns;
 pub const MAX_FRAMES: usize = 8192;
 
 pub trait AudioCallback: Send + Sync {
-	/// fill l and r (at most MAX_FRAMES); host_ns: the buffer's time on now_ns()'s clock
-	fn render(&self, l: &mut [f32], r: &mut [f32], host_ns: u64);
+	/// fill l and r (at most MAX_FRAMES); host_ns: the buffer's time on now_ns()'s clock; rate: the
+	/// stream's, as it plays this buffer (a stream opened again by itself may run at another)
+	fn render(&self, l: &mut [f32], r: &mut [f32], host_ns: u64, rate: i32);
 	/// the samples as they go to the device (after the backend's own volume stage, if any)
 	fn tap(&self, _l: &[f32], _r: &[f32]) {}
 }
@@ -51,13 +53,15 @@ pub struct Glitch {
 }
 
 /// an output endpoint, as devices() lists it (nothing opened): its id (WASAPI's endpoint id,
-/// CoreAudio's device UID, ALSA's PCM name), its name, its bus, the system's default
+/// CoreAudio's device UID, ALSA's PCM name), its name, its bus, the system's default, the rate a
+/// shared stream on it runs at (the system mixer's; 0 unknown)
 #[derive(Clone, Debug, Default)]
 pub struct OutputDevice {
 	pub id: String,
 	pub name: String,
 	pub bus: Bus,
 	pub is_default: bool,
+	pub rate: i32,
 }
 
 #[derive(Clone, Debug)]
@@ -100,8 +104,10 @@ pub struct Simulation {
 	pub bus: Option<Bus>,
 	pub wake_ms: f64,
 	/// a fake endpoint list: devices() gives it, the first the default; the one chosen (or the
-	/// default) is the fake endpoint, on its bus
+	/// default) is the fake endpoint, on its bus, at its rate (0: the null sink's)
 	pub devices: Vec<OutputDevice>,
+	/// the time an output takes to open, ms (a device's takes tens of them)
+	pub open_ms: f64,
 }
 
 /// the null sink's simulation as ioquay's test setup of its stream, and the fake endpoint's name; its
@@ -127,6 +133,7 @@ fn simulation(cfg: &AudioConfig, c: &mut ioq::ioq_stream_config, id: &mut String
 			id.clone_from(&d.id);
 			name.clone_from(&d.name);
 			bus = d.bus.ioquay();
+			c.rate = d.rate;
 		}
 		t.fake = 1;
 		t.bus = bus;
@@ -276,7 +283,7 @@ unsafe extern "C" fn fill(user: *mut c_void, data: *mut f32, b: *const ioq::ioq_
 	let frames = b.frames.max(0) as usize;
 	while done < frames {
 		let n = (frames - done).min(MAX_FRAMES);
-		ctx.cb.render(&mut ctx.l[..n], &mut ctx.r[..n], t);
+		ctx.cb.render(&mut ctx.l[..n], &mut ctx.r[..n], t, b.rate);
 		let o = &mut out[done * ch..(done + n) * ch];
 		if ch == 2 {
 			for i in 0..n {
@@ -378,8 +385,9 @@ impl AudioOut {
 		self.config = c.clone();
 	}
 
-	/// opens the device and starts calling cb; false: info().message says why
-	pub fn start(&mut self, cb: Arc<dyn AudioCallback>) -> bool {
+	/// opens the device, paused (its rate known before a callback: rate()); run() starts calling cb.
+	/// false: info().message says why
+	pub fn open(&mut self, cb: Arc<dyn AudioCallback>) -> bool {
 		self.stop();
 		if !ioq_ready(!self.null) {
 			self.failed = Some(AudioState {
@@ -404,7 +412,9 @@ impl AudioOut {
 		#[cfg(not(feature = "testing"))]
 		let name = String::new();
 		if self.null {
-			c.rate = self.rate;
+			if c.rate <= 0 {
+				c.rate = self.rate;
+			}
 			c.period = cfg.frames;
 			if !self.fake {
 				c.null_device = 1;
@@ -441,6 +451,11 @@ impl AudioOut {
 			c.whole_buffers = 1;
 		}
 		c.learned = ioquay_learned(cfg.learned.get(&id).copied().unwrap_or_default());
+		c.paused = 1; // (run() starts it, once the engine is at the rate it opened at)
+		#[cfg(feature = "testing")]
+		if self.null && cfg.simulate.open_ms > 0.0 {
+			std::thread::sleep(std::time::Duration::from_secs_f64(cfg.simulate.open_ms / 1000.0));
+		}
 		self.opened = Opened { missing, name };
 		self.glitch_seq = 0;
 		let mut ctx =
@@ -454,19 +469,52 @@ impl AudioOut {
 		let s = unsafe { ioq::ioq_stream_open(&c, &callbacks) };
 		self.s = s;
 		self.ctx = Some(ctx);
-		if !self.s.is_null() {
-			// (the events from now on)
-			let mut ev = [ioq::ioq_event::default(); 64];
-			loop {
-				// SAFETY: a buffer of 64 events
-				let n = unsafe { ioq::ioq_events(self.glitch_seq, ev.as_mut_ptr(), 64) };
-				if n <= 0 {
-					break;
-				}
-				self.glitch_seq = ev[n as usize - 1].seq;
-			}
+		if self.s.is_null() {
+			return false;
 		}
+		// (the events from now on)
+		let mut ev = [ioq::ioq_event::default(); 64];
+		loop {
+			// SAFETY: a buffer of 64 events
+			let n = unsafe { ioq::ioq_events(self.glitch_seq, ev.as_mut_ptr(), 64) };
+			if n <= 0 {
+				break;
+			}
+			self.glitch_seq = ev[n as usize - 1].seq;
+		}
+		true
+	}
+
+	pub fn is_open(&self) -> bool {
 		!self.s.is_null()
+	}
+
+	/// the rate the stream opened at (or opened again at, by itself)
+	pub fn rate(&self) -> i32 {
+		let r = if self.s.is_null() { 0 } else { self.status().rate };
+		if r > 0 { r } else { self.rate }
+	}
+
+	/// the stream opened, started (a device that fails to start leaves it running without one:
+	/// keep_running)
+	pub fn run(&mut self) {
+		if !self.s.is_null() {
+			// SAFETY: our open stream
+			unsafe { ioq::ioq_stream_start(self.s) };
+		}
+	}
+
+	/// the stream opened, closed unplayed: info() says why
+	pub fn refuse(&mut self, why: &str) {
+		let i = self.info();
+		self.stop();
+		self.failed = Some(AudioState {
+			backend: i.backend,
+			device: i.device,
+			state: StreamState::Failed,
+			message: why.into(),
+			..Default::default()
+		});
 	}
 
 	pub fn stop(&mut self) {
@@ -535,25 +583,6 @@ impl AudioOut {
 		i
 	}
 
-	/// the rate the device will run at, known before start (0: unknown)
-	pub fn probe_rate(&self) -> i32 {
-		if self.null {
-			return self.rate;
-		}
-		if !ioq_ready(true) {
-			return 0;
-		}
-		// the output chosen when it is there, else the default
-		let all = system_devices();
-		let chosen = all.iter().rev().find(|d| !self.config.device.is_empty() && self.config.device == ioq::text(&d.id));
-		let def = all.iter().rev().find(|d| d.is_default != 0);
-		let Some(pick) = chosen.or(def) else { return 0 };
-		let shared_only = self.config.learned.get(&ioq::text(&pick.id)) == Some(&Learned::SharedOnly);
-		let exclusive = self.config.mode == AudioMode::Exclusive && !shared_only;
-		let r = if exclusive && pick.exclusive_rate > 0 { pick.exclusive_rate } else { pick.shared_rate };
-		if r > 0 { r } else { pick.native_rate }
-	}
-
 	/// every output endpoint (properties only: nothing opened, nothing played)
 	pub fn devices(&self) -> Vec<OutputDevice> {
 		if self.null {
@@ -571,7 +600,13 @@ impl AudioOut {
 		}
 		system_devices()
 			.iter()
-			.map(|d| OutputDevice { id: ioq::text(&d.id), name: ioq::text(&d.name), bus: Bus::of(d.bus), is_default: d.is_default != 0 })
+			.map(|d| OutputDevice {
+				id: ioq::text(&d.id),
+				name: ioq::text(&d.name),
+				bus: Bus::of(d.bus),
+				is_default: d.is_default != 0,
+				rate: d.shared_rate,
+			})
 			.collect()
 	}
 

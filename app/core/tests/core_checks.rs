@@ -18,6 +18,9 @@
 //   - the output chosen, on a fake endpoint list: listed with its bus, kept, missing at the start
 //     (the default plays, a line says so), a switch faded in at -12 dB at most, the buffer its bus allows
 //   - an audio thread that takes no commands: an engine chosen then is refused, the one playing kept
+//   - the engine at the rate its stream opened at (outputs at their rates): its pitch; a switch to
+//     another rate while it plays, a note at once; a rate it doesn't take refused, the sound playing
+//     on; no restart counted as an xrun
 // The core is one per process: the checks that start it run in order, in one test.
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -595,6 +598,105 @@ fn output_device_checks(builtin: &Path, scratch: &Path) {
 	let _ = std::fs::remove_file(&settings);
 }
 
+/// the frequency of a probe's left channel over its last half second, in cycles per sample (rising
+/// zero crossings, whole cycles)
+fn cycles_per_sample(wav: &Path) -> f64 {
+	let d = read_file(wav, 1 << 26).expect("the probe");
+	let s: Vec<f32> = d[44..].as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+	let frames = s.len() / 2;
+	let (mut first, mut last, mut n) = (0, 0, 0);
+	for i in frames.saturating_sub(20000).max(1)..frames {
+		if s[2 * (i - 1)] < 0.0 && s[2 * i] >= 0.0 {
+			if first == 0 {
+				first = i;
+			} else {
+				n += 1;
+			}
+			last = i;
+		}
+	}
+	assert!(n > 10, "the note's cycles in {}", wav.display());
+	n as f64 / (last - first) as f64
+}
+
+/// until the sound has a voice (at most 150 ms: a few periods)
+fn sounds_at_once(core: &mut Core) -> bool {
+	for _ in 0..15 {
+		if core.status().voices > 0 {
+			return true;
+		}
+		std::thread::sleep(Duration::from_millis(10));
+	}
+	false
+}
+
+/// the engine runs at the rate its stream opened at, read from the stream (a fake output list, each
+/// output at its rate): a held A4 measures 440 Hz at the stream's rate; another output at another
+/// rate chosen while it plays: the engine set to it, a note sounding at once; one at a rate the
+/// engine doesn't take: refused, the output's state says why, the sound playing on without a
+/// device; the restarts (each output taking 50 ms to open) counted as no xrun
+fn rate_checks(builtin: &Path, scratch: &Path) {
+	let list = serde_json::json!([
+		{"id": "spk", "name": "Speakers", "bus": "other", "rate": 44100},
+		{"id": "dac", "name": "DAC", "bus": "usb", "rate": 96000},
+		{"id": "hfp", "name": "Headset", "bus": "bluetooth", "rate": 8000},
+	]);
+	let wav = scratch.join("rates.wav");
+	let o = |probe: bool| {
+		let mut o = serde_json::json!({
+			"no_audio": true, "midi": false, "settings": "", "builtin_dir": builtin, "engines_dir": scratch.join("none"), "simulate_devices": list,
+			"simulate_open_ms": 50,
+		});
+		if probe {
+			o["probe_wav"] = wav.to_string_lossy().into_owned().into();
+		}
+		o
+	};
+	let mut core = start(o(true));
+	core.select_engine("builtin:sine").expect("sine plays");
+	core.set_fx(fx::named("bypass").expect("bypass"), 1.0).expect("the effects bypassed");
+	core.ump(&[0x4090_4500, 0xc000_0000]); // (MIDI 2.0 Note On, A4)
+	std::thread::sleep(Duration::from_millis(800));
+	let rate = core.audio().rate as f64;
+	core.stop();
+	let hz = cycles_per_sample(&wav) * rate;
+	assert!(rate == 44100.0 && (hz - 440.0).abs() < 1.0, "A4 at the stream's rate ({rate} Hz): {hz:.2} Hz");
+
+	let mut core = start(o(false));
+	core.select_engine("builtin:sine").expect("sine plays");
+	std::thread::sleep(Duration::from_millis(1000));
+	core.ump(&[0x4080_4500, 0]); // (a message placed a second into the stream)
+	std::thread::sleep(Duration::from_millis(50));
+	let dac = core.set_audio_device("dac");
+	core.ump(&[0x4090_4500, 0xc000_0000]);
+	assert!(
+		dac.is_ok() && core.audio().rate == 96000 && sounds_at_once(&mut core),
+		"another output at another rate: the engine set to it, a note sounding at once: {dac:?} {:?}",
+		core.audio()
+	);
+	core.ump(&[0x4080_4500, 0]);
+	std::thread::sleep(Duration::from_millis(200));
+	let hfp = core.set_audio_device("hfp");
+	let a = core.audio();
+	core.ump(&[0x4090_4500, 0xc000_0000]);
+	assert!(
+		hfp.as_ref().is_err_and(|e| e.contains("8000 Hz"))
+			&& a.state == awva_core::StreamState::Failed
+			&& a.message.contains("8000 Hz")
+			&& core.status().sample_rate == 96000
+			&& sounds_at_once(&mut core),
+		"an output at a rate the engine doesn't take: refused, said, the sound playing on: {hfp:?} {a:?}"
+	);
+	core.ump(&[0x4080_4500, 0]);
+	let spk = core.set_audio_device("spk");
+	let a = core.audio();
+	assert!(spk.is_ok() && a.state == awva_core::StreamState::Null && a.rate == 44100, "back on an output it takes: {spk:?} {a:?}");
+	std::thread::sleep(Duration::from_millis(300));
+	let xruns = core.status().xruns;
+	assert_eq!(xruns, 0, "a restart isn't an xrun");
+	core.stop();
+}
+
 /// an audio thread that isn't taking commands (a null sink waking every 10 s), its command ring
 /// filled: an engine chosen then is refused, and the sound is still the engine playing (its instance
 /// alive: the UI's view of it is read)
@@ -638,5 +740,6 @@ fn the_core_and_its_audio_and_packages() {
 	bluetooth_checks(&b, &s);
 	output_device_checks(&b, &s);
 	stalled_audio_checks(&b, &s);
+	rate_checks(&b, &s);
 	let _ = std::fs::remove_dir_all(&s);
 }

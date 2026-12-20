@@ -77,8 +77,8 @@ pub struct Options {
 impl Options {
 	/// from a JSON object (the tests' and the CLI's way to say them): "no_audio", "engines_dir",
 	/// "builtin_dir", "settings", "probe_wav", "midi" (false: none), "null_period"; with the feature
-	/// "testing", "simulate_volume_db", "simulate_bus", "simulate_wake_ms", "simulate_devices":
-	/// [{"id","name","bus"}...]
+	/// "testing", "simulate_volume_db", "simulate_bus", "simulate_wake_ms", "simulate_open_ms",
+	/// "simulate_devices": [{"id","name","bus","rate"}...]
 	pub fn from_json(o: &Value) -> Self {
 		let path = |k: &str| o.get(k).and_then(Value::as_str).map(PathBuf::from);
 		Self {
@@ -92,6 +92,7 @@ impl Options {
 				volume_db: o.get("simulate_volume_db").and_then(Value::as_f64).map(|v| v as f32),
 				bus: o.get("simulate_bus").and_then(|b| <Bus as serde::Deserialize>::deserialize(b).ok()),
 				wake_ms: num_of(o, "simulate_wake_ms", 0.0),
+				open_ms: num_of(o, "simulate_open_ms", 0.0),
 				devices: o
 					.get("simulate_devices")
 					.and_then(Value::as_array)
@@ -102,6 +103,7 @@ impl Options {
 								name: str_of(x, "name", ""),
 								bus: x.get("bus").and_then(|b| <Bus as serde::Deserialize>::deserialize(b).ok()).unwrap_or_default(),
 								is_default: false,
+								rate: num_of(x, "rate", 0.0) as i32,
 							})
 							.collect()
 					})
@@ -299,11 +301,13 @@ impl Shared {
 }
 
 impl AudioCallback for Shared {
-	fn render(&self, l: &mut [f32], r: &mut [f32], host_ns: u64) {
-		// (the UI thread takes the lock only while the audio is stopped: never contended here)
+	fn render(&self, l: &mut [f32], r: &mut [f32], host_ns: u64, rate: i32) {
+		// (the UI thread takes the lock only while the audio is stopped: never contended here; a
+		// stream that opened again by itself at another rate plays silence until the UI thread has
+		// set the engine to it: midi_refresh)
 		match self.audio.try_lock() {
-			Ok(mut a) => self.render_into(&mut a, l, r, host_ns),
-			Err(_) => {
+			Ok(mut a) if a.rate == rate => self.render_into(&mut a, l, r, host_ns),
+			_ => {
 				l.fill(0.0);
 				r.fill(0.0);
 			}
@@ -493,10 +497,6 @@ impl Core {
 		}
 		audio.configure(&cfg);
 		self.config = cfg;
-		self.rate = audio.probe_rate();
-		if self.rate <= 0 {
-			self.rate = 48000;
-		}
 		self.audio = Some(audio);
 		let db = self.settings.master_db.map_or(START_DEFAULT_DB, |db| db.min(START_MAX_DB));
 		// the master effects as they were left (by name; one not there, or not a number: its default)
@@ -506,15 +506,13 @@ impl Core {
 		}
 		{
 			let mut a = self.shared.side();
-			a.rate = self.rate;
-			let _ = a.player.prepare(self.rate); // (a rate no component runs at: the engine's load refuses it below)
 			a.player.fx_values = self.fx_values;
 			a.player.safety.set_target_db(db);
-			a.player.safety.fade_in(0.300);
 		}
 		self.master_db = db;
 
-		// the sound: the last engine and preset, else the first engine
+		// the sound: the last engine and preset, else the first engine (made at 48 kHz; the stream
+		// opened sets it to its own rate)
 		let key = self.settings.engine.clone();
 		let saved_preset = self.settings.preset;
 		let e = match self.catalog.find(&key) {
@@ -528,6 +526,7 @@ impl Core {
 			}
 		}
 
+		let _ = self.open_audio(); // (Err: the output's state says why)
 		if let Some(probe) = &o.probe_wav {
 			let mut wav = WavWriter::default();
 			if let Some(mut rx) = self.probe.take()
@@ -550,7 +549,7 @@ impl Core {
 				}));
 			}
 		}
-		self.start_audio();
+		self.run_audio(false);
 		if !o.no_midi {
 			let mut midi = MidiIn::default();
 			midi.set_disabled(self.settings.midi_off.clone());
@@ -832,19 +831,18 @@ impl Core {
 		self.rescan_if_changed(); // (a package written while the app runs is listed within two seconds)
 		let Some(audio) = &self.audio else { return };
 		// the system's default output changed: play on the new one, if it's the one playing (faded in,
-		// at -12 dB at most, as at the start); an output came or went: the chosen one, if that's it
+		// at -12 dB at most, as at the start); an output came or went: the chosen one, if that's it;
+		// the stream opened again by itself at another rate (its device's format changed): the engine
+		// set to it
 		let (def, devs) = (audio.take_default_changed(), audio.take_devices_changed());
-		if !def && !devs {
-			return;
-		}
 		let a = self.audio_state();
-		let mut restart = def && (self.config.device.is_empty() || a.missing);
+		let mut restart = a.rate != self.rate || def && (self.config.device.is_empty() || a.missing);
 		if devs && !self.config.device.is_empty() {
 			let present = audio.devices().iter().any(|d| d.id == self.config.device);
 			restart = restart || present == a.missing || a.state == StreamState::Failed;
 		}
 		if restart {
-			let _ = self.restart_audio(true);
+			let _ = self.restart_audio(def || devs); // (Err: the output's state says why)
 		}
 	}
 	pub fn midi_enable(&mut self, name: &str, on: bool) {
@@ -1091,7 +1089,9 @@ impl Core {
 	}
 
 	/// the stream opened again (as at the start: faded in). new_device: the output changed (chosen,
-	/// or the default playing changed): the level at -12 dB at most, as at the start
+	/// or the default playing changed): the level at -12 dB at most, as at the start. Err: the engine
+	/// doesn't run at the output's rate (the sound plays on without a device; the output's state says
+	/// why)
 	pub fn restart_audio(&mut self, new_device: bool) -> Result<(), String> {
 		if self.audio.is_none() {
 			return Err("not started".into());
@@ -1102,54 +1102,87 @@ impl Core {
 		self.remember_endpoint();
 		self.stop_audio();
 		let cfg = self.config.clone();
-		let r = {
-			let audio = self.audio.as_mut().expect("checked above");
+		if let Some(audio) = self.audio.as_mut() {
 			audio.configure(&cfg); // (with what the stream learned)
-			audio.probe_rate() // (exclusive mode may run at another rate than the mixer)
-		};
-		self.shared.apply_all(); // (the audio thread is stopped: the UI thread applies what it hadn't)
+		}
+		let r = self.open_audio();
+		self.run_audio(new_device);
+		r
+	}
+
+	/// the stream opened, not started, on the output configured (no audio thread runs); the engine
+	/// set to the rate it opened at. Err: the engine doesn't run at that rate: the stream refused, the
+	/// null sink at the engine's rate instead (the sound keeps running without a device, as when
+	/// there's none)
+	fn open_audio(&mut self) -> Result<(), String> {
+		self.shared.apply_all(); // (what the audio thread hadn't taken, applied here)
 		self.drain_rets();
+		self.fallback = None;
+		let cb: Arc<dyn AudioCallback> = self.shared.clone();
+		let Some(audio) = self.audio.as_mut() else { return Ok(()) };
+		let mut r = Ok(());
+		if audio.open(cb.clone()) {
+			let rate = audio.rate();
+			r = self.set_rate(rate);
+			if let (Err(why), Some(audio)) = (&r, self.audio.as_mut()) {
+				audio.refuse(why);
+			}
+		}
+		if self.audio.as_ref().is_some_and(|a| !a.is_open()) {
+			let mut f = AudioOut::null(self.rate);
+			f.open(cb);
+			self.fallback = Some(f);
+		}
+		r
+	}
+
+	/// the engine and the effects at the stream's rate (the engine initialised again, its sound
+	/// kept); Err: it doesn't run at it (the engine unchanged)
+	fn set_rate(&mut self, r: i32) -> Result<(), String> {
+		let mut a = self.shared.side();
+		if r != a.rate {
+			if let Some(i) = a.player.inst.as_mut()
+				&& let Err(e) = i.reinit(r)
+			{
+				return Err(e.to_string());
+			}
+			if !a.player.prepare(r) {
+				return Err(format!("the effects don't run at {r} Hz")); // (no engine refused it first)
+			}
+			a.rate = r;
+			self.rate = r;
+		}
+		Ok(())
+	}
+
+	/// the stream opened, started: the effects and the safety chain from silence at its rate, faded
+	/// in (new_device: at -12 dB at most, as at the start); a new stream's clock (no xrun across the
+	/// gap) and a new window of MIDI latency
+	fn run_audio(&mut self, new_device: bool) {
 		let lowered = new_device && self.master_db > START_MAX_DB;
 		{
 			let mut a = self.shared.side();
-			if r > 0 && r != self.rate {
-				if let Some(i) = a.player.inst.as_mut()
-					&& let Err(e) = i.reinit(r)
-				{
-					drop(a);
-					return Err(e.to_string());
-				}
-				self.rate = r;
-				a.rate = r;
-			}
-			if !a.player.prepare(self.rate) {
-				drop(a);
-				return Err(format!("the effects don't run at {} Hz", self.rate));
-			}
+			let _ = a.player.prepare(self.rate); // (set_rate's, or the start's: the effects run at it)
 			if lowered {
-				// (the audio thread is stopped)
 				a.player.safety.set_target_db(START_MAX_DB);
 			}
 			a.player.safety.fade_in(0.300);
+			a.last_host_ns = 0;
 		}
+		let sh = &self.shared;
+		sh.lat_n.store(0, Ordering::SeqCst);
+		sh.lat_sum.store(0, Ordering::SeqCst);
+		sh.lat_min.store(i64::MAX, Ordering::SeqCst);
+		sh.lat_max.store(i64::MIN, Ordering::SeqCst);
 		if lowered {
 			self.master_db = START_MAX_DB;
 			self.settings.master_db = Some(START_MAX_DB);
 			self.save_settings();
 		}
-		self.start_audio();
-		Ok(())
-	}
-
-	fn start_audio(&mut self) {
-		self.fallback = None;
-		let cb: Arc<dyn AudioCallback> = self.shared.clone();
-		let Some(audio) = self.audio.as_mut() else { return };
-		if !audio.start(cb.clone()) {
-			// (no device: the sound keeps running without one)
-			let mut f = AudioOut::null(self.rate);
-			f.start(cb);
-			self.fallback = Some(f);
+		match (&mut self.fallback, &mut self.audio) {
+			(Some(f), _) => f.run(),
+			(None, Some(a)) => a.run(),
+			_ => {}
 		}
 	}
 	fn stop_audio(&mut self) {

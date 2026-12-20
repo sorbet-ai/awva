@@ -41,10 +41,12 @@ impl Instance {
 		let nv = MAX_VOICES.min(c.desc().max_voices);
 		Ok(Box::new(Self { engine: awva_host::Instance::new(c, rate, nv)?, blocks: Blocks::new(c.desc().max_events), nv }))
 	}
-	/// init at another rate, the sound kept (as the plugin's activate()); refused: nothing changed
+	/// init at another rate, the sound kept (as the plugin's activate()); refused: nothing changed.
+	/// The events queued dropped, its frames counted on (the instance's clock never goes back: a
+	/// frame placed on it stays valid)
 	pub fn reinit(&mut self, rate: i32) -> Result<(), InitError> {
 		self.engine.reinit(rate, self.nv)?;
-		self.blocks.clear();
+		self.blocks.drop_events();
 		Ok(())
 	}
 	/// the queue emptied (panic)
