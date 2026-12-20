@@ -25,6 +25,11 @@
 //! (passband to 10.2 kHz at 48.8 kHz, 74 dB image/alias rejection): half the CPU and memory. The
 //! delay feeds the reverb (echoes are reverberated), both are added to the dry stereo signal.
 //!
+//! Rates: a component's (11025 .. 192000 Hz). Up to 48 kHz the effects run at the host's rate;
+//! above it, at a half (up to 96 kHz) or a quarter of it, between the same half-band filters (one
+//! or two stages each way; the output a block's parts later), so their memory is sized once and
+//! every rate sounds the same.
+//!
 //! Every stage has a mix/depth parameter; at 0 the stage fades out and is skipped entirely (its
 //! delay memory is then cleared in the background, so turning it on again never replays old
 //! audio). A (re)started chorus/delay/reverb fades its input in, so its wet path never starts with
@@ -37,7 +42,7 @@
 //! A parameter's name is a short code for programs and files ("phfb", "chens"); its words for
 //! people are its label and hover text (PARAMS, param_desc: "Phaser feedback").
 //!
-//! Memory (the regions, as an engine's: nsc.h): the state `Fx` (6.1 KB, hot: it holds the chorus
+//! Memory (the regions, as an engine's: nsc.h): the state `Fx` (6.6 KB, hot: it holds the chorus
 //! line); `Stream`, the delay line (64 KB, int16) and the pre-delay (16 KB); `Bulk`, the reverb
 //! ring (64 KB). No libm, no per-sample divisions or transcendentals: the LFOs are polynomials
 //! evaluated per block or per 8 samples and interpolated. Rust never contracts a multiply and an
@@ -53,6 +58,7 @@
 pub mod abi;
 
 use awva_component::abi::{NscParam, fnv1a};
+use awva_component::shim::{MAX_RATE, MIN_RATE};
 use awva_dsp::math::{clamp, fmax, fmin, tan0};
 use awva_dsp::{ParamDesc, ParamKind, ParamText, write_rule};
 use core::ffi::CStr;
@@ -77,9 +83,13 @@ const RV_LEN: usize = 16384; // reverb ring, half rate
 const RV_MASK: u32 = RV_LEN as u32 - 1;
 const DL_SCALE: f32 = 4096.0; // int16 full scale = +-8
 
+/// the effects run at the host's rate up to this; above it at a half or a quarter of it (the
+/// lines, the chorus's and the reverb's geometry are sized for it: every rate sounds the same)
+const MAX_INNER_RATE: i32 = 48000;
+
 /// the regions' sizes the C ABI's header promises (component/include/awva_fx.h AWVA_FX_HOT_BYTES,
 /// ...: at least each one's size, on every target) and their alignment (AWVA_FX_ALIGN)
-pub const HOT_BYTES: usize = 6208;
+pub const HOT_BYTES: usize = 6784;
 pub const STREAM_BYTES: usize = 81920;
 pub const BULK_BYTES: usize = 65536;
 pub const ALIGN: usize = 64;
@@ -332,8 +342,8 @@ impl HbState {
 		}
 		(s0, s1)
 	}
-	/// 2:1 decimation of BLOCK samples into HB samples
-	fn down(&mut self, input: &[f32; BLOCK], out: &mut [f32; HB]) {
+	/// 2:1 decimation of 2n samples into n
+	fn down(&mut self, input: &[f32], out: &mut [f32]) {
 		let (mut x, mut y) = (self.x, self.y);
 		for (o, [a, b]) in out.iter_mut().zip(input.as_chunks::<2>().0) {
 			let (s0, s1) = Self::step(&mut x, &mut y, *b, *a);
@@ -342,8 +352,8 @@ impl HbState {
 		self.x = x;
 		self.y = y;
 	}
-	/// 1:2 interpolation of HB samples, added into BLOCK samples
-	fn up_add(&mut self, input: &[f32; HB], out: &mut [f32]) {
+	/// 1:2 interpolation of n samples, added into 2n
+	fn up_add(&mut self, input: &[f32], out: &mut [f32]) {
 		let (mut x, mut y) = (self.x, self.y);
 		for (&s, [a, b]) in input.iter().zip(out.as_chunks_mut::<2>().0) {
 			let (s0, s1) = Self::step(&mut x, &mut y, s, s);
@@ -384,6 +394,34 @@ const RV_TAPS_L: [(usize, i16); RV_NTAPS] =
 	[(RV_RD1, 266), (RV_RD1, 2974), (RV_RAP2, 1913), (RV_RD2, 1996), (RV_LD1, 1990), (RV_LAP2, 187), (RV_LD2, 1066)];
 const RV_TAPS_R: [(usize, i16); RV_NTAPS] =
 	[(RV_LD1, 353), (RV_LD1, 3627), (RV_LAP2, 1228), (RV_LD2, 2673), (RV_RD1, 2111), (RV_RAP2, 335), (RV_RD2, 121)];
+/// the lines' scale at half rate sr2
+const fn rv_scale(sr2: f32) -> f32 {
+	sr2 / 29761.0 * RV_SIZE
+}
+/// line k's length at scale f
+const fn rv_line(k: usize, f: f32) -> i32 {
+	(RV_LEN0[k] as f32 * f + 0.5) as i32
+}
+/// the room after line k: a modulated line's excursion and its Hermite taps, else one slot
+const fn rv_extra(k: usize) -> i32 {
+	if matches!(k, RV_LAP1 | RV_RAP1 | RV_LD1 | RV_RD1) { RV_EXC + 4 } else { 1 }
+}
+// the ring holds every line at the highest rate the effects run at
+const _: () = {
+	let f = rv_scale(0.5 * MAX_INNER_RATE as f32);
+	let (mut total, mut k) = (0, 0);
+	while k < RV_NLINES {
+		total += rv_line(k, f) + rv_extra(k);
+		k += 1;
+	}
+	assert!(total <= RV_LEN as i32, "rv_ring_fits");
+};
+// and the chorus line its longest delay (10 + 3 + 0.4 ms), the delay line twice its longest time
+// (650 ms: the second tap), the pre-delay 150 ms
+const _: () = assert!(0.0134 * MAX_INNER_RATE as f32 <= (CH_LEN - BLOCK - 8) as f32);
+const _: () = assert!(0.65 * 0.5 * MAX_INNER_RATE as f32 <= 0.5 * DL_LEN as f32 - 8.0);
+const _: () = assert!(0.15 * 0.5 * MAX_INNER_RATE as f32 <= (PD_LEN - 4) as f32);
+
 // wet gain: Dattorro's 0.6 per tap, scaled so an undamped 2 s decay has an impulse response energy of ~1
 const RV_OUT: f32 = 0.6 * 1.2;
 
@@ -554,6 +592,15 @@ pub(crate) struct Core {
 	lim_g0: f32,
 	lim_b: f32,
 	lim_rel: f32,
+
+	// the host's rate over the effects' (Rate)
+	stages: u32, // half-band stages each way: 0, 1 or 2 (a factor of 1, 2 or 4)
+	part: u32,   // the call within the 2^stages that make one block
+	rc_dn: [HbState; 2],
+	rc_upl: [HbState; 2],
+	rc_upr: [HbState; 2],
+	yl: [f32; BLOCK], // the last block's output at the effects' rate
+	yr: [f32; BLOCK],
 }
 
 // SAFETY: the regions' pointers are the effect's own (init), used by whoever owns the Fx
@@ -1422,7 +1469,14 @@ impl Core {
 	// the rate's constants and the reverb's geometry; every stage stopped, the memory cleared
 	fn start(&mut self, sample_rate: i32) {
 		self.rate = sample_rate;
-		let sr = sample_rate as f32;
+		self.stages = (sample_rate > MAX_INNER_RATE) as u32 + (sample_rate > 2 * MAX_INNER_RATE) as u32;
+		self.part = 0;
+		self.rc_dn = [HbState::default(); 2];
+		self.rc_upl = [HbState::default(); 2];
+		self.rc_upr = [HbState::default(); 2];
+		self.yl = [0.0; BLOCK];
+		self.yr = [0.0; BLOCK];
+		let sr = sample_rate as f32 / (1 << self.stages) as f32;
 		self.sr = sr;
 		self.sr2 = 0.5 * sr;
 		self.inv_sr = 1.0 / sr;
@@ -1433,20 +1487,15 @@ impl Core {
 		self.ch_hp_c = onepole(120.0, sr);
 		self.dl_hp_c = onepole(100.0, self.sr2);
 		self.guard_trips = 0;
-		// reverb geometry: lengths at the half rate; shrink if the ring is too small for this rate
-		let mut f = self.sr2 / 29761.0 * RV_SIZE;
-		for _ in 0..20 {
-			let mut total = 0;
-			for k in 0..RV_NLINES {
-				self.rv_len[k] = (RV_LEN0[k] as f32 * f + 0.5) as i32;
-				self.rv_off[k] = total;
-				let extra = if matches!(k, RV_LAP1 | RV_RAP1 | RV_LD1 | RV_RD1) { RV_EXC + 4 } else { 1 };
-				total += self.rv_len[k] + extra;
+		// reverb geometry: the lines at the half rate, laid out in the ring one after another (at
+		// every rate the ring holds them: rv_ring_fits)
+		let f = rv_scale(self.sr2);
+		self.rv_off[0] = 0;
+		for k in 0..RV_NLINES {
+			self.rv_len[k] = rv_line(k, f);
+			if k + 1 < RV_NLINES {
+				self.rv_off[k + 1] = self.rv_off[k] + self.rv_len[k] + rv_extra(k);
 			}
-			if total <= RV_LEN as i32 {
-				break;
-			}
-			f *= 0.95;
 		}
 		for k in 0..RV_NTAPS {
 			self.rv_tl[k] = self.rv_off[RV_TAPS_L[k].0] + (RV_TAPS_L[k].1 as f32 * f + 0.5) as i32;
@@ -1459,10 +1508,46 @@ impl Core {
 
 	// one block (Fx::process)
 	pub(crate) fn process(&mut self, values: &Values, input: &[f32; BLOCK], out_l: &mut [f32; BLOCK], out_r: &mut [f32; BLOCK]) {
+		if self.stages == 0 {
+			self.m = *input;
+			self.block(values, out_l, out_r);
+			return;
+		}
+		// Above MAX_INNER_RATE: this call's input down to the effects' rate, into its part of the
+		// block (which runs once its last part is in), and the last block's next part up to the
+		// host's rate (out: a block's parts later than in, 2^stages - 1 of them)
+		let (k, part) = (self.stages as usize, self.part as usize);
+		let n = BLOCK >> k;
+		let mut x = [0.0f32; BLOCK];
+		for (x, &v) in x.iter_mut().zip(input) {
+			*x = clamp(v, -16.0 * SCALE, 16.0 * SCALE); // (NaN too: the filters' state stays finite)
+		}
+		let mut len = BLOCK;
+		for st in &mut self.rc_dn[..k] {
+			let mut h = [0.0f32; BLOCK / 2];
+			st.down(&x[..len], &mut h[..len / 2]);
+			len /= 2;
+			x[..len].copy_from_slice(&h[..len]);
+		}
+		self.m[part * n..(part + 1) * n].copy_from_slice(&x[..n]);
+		let next = (part + 1) % (1 << k);
+		if next == 0 {
+			let (mut yl, mut yr) = ([0.0; BLOCK], [0.0; BLOCK]);
+			self.block(values, &mut yl, &mut yr);
+			(self.yl, self.yr) = (yl, yr);
+		}
+		self.part = next as u32;
+		let at = next * n;
+		interpolate(&mut self.rc_upl[..k], &self.yl[at..at + n], out_l);
+		interpolate(&mut self.rc_upr[..k], &self.yr[at..at + n], out_r);
+	}
+
+	// one block at the effects' rate: self.m in (the output's scale), out
+	fn block(&mut self, values: &Values, out_l: &mut [f32; BLOCK], out_r: &mut [f32; BLOCK]) {
 		self.update_controls(values);
 		self.update_stages();
-		for (m, &x) in self.m.iter_mut().zip(input) {
-			*m = clamp(x * (1.0 / SCALE), -16.0, 16.0); // (also maps NaN to a number)
+		for m in self.m.iter_mut() {
+			*m = clamp(*m * (1.0 / SCALE), -16.0, 16.0); // (also maps NaN to a number)
 		}
 		if self.on_drive || self.on_tilt {
 			self.stage_drive();
@@ -1497,15 +1582,24 @@ impl Core {
 	}
 }
 
+/// the sample rates the effects run at: a component's (awva_component::shim), so every host that
+/// plays a component can play them after it
+pub const RATES: core::ops::RangeInclusive<i32> = MIN_RATE..=MAX_RATE;
+
 impl Fx {
 	/// Makes the effect in the region hot, from silence at a sample rate, every parameter at its
-	/// default; the regions are the effect's until the next init().
+	/// default; the regions are the effect's until the next init(). False: a rate outside RATES,
+	/// nothing written (the region is no effect).
 	///
 	/// # Safety
 	/// hot, stream and bulk point to regions of their types' sizes and alignment (any contents:
 	/// init writes them), for this effect alone until the next init(), and no other thread reads
 	/// hot while init() runs
-	pub unsafe fn init(hot: *mut Fx, stream: *mut Stream, bulk: *mut Bulk, sample_rate: i32) {
+	#[must_use]
+	pub unsafe fn init(hot: *mut Fx, stream: *mut Stream, bulk: *mut Bulk, sample_rate: i32) -> bool {
+		if !RATES.contains(&sample_rate) {
+			return false;
+		}
 		// SAFETY: the caller's region; zero bytes are a valid value of every field (numbers, bools,
 		// null pointers), which init then writes
 		let fx = unsafe {
@@ -1518,6 +1612,18 @@ impl Fx {
 		fx.core.stream = stream;
 		fx.core.bulk = bulk;
 		fx.core.restart(sample_rate);
+		true
+	}
+
+	/// back to silence at another sample rate, the parameters kept (the regions too); false: a rate
+	/// outside RATES, nothing changed
+	#[must_use]
+	pub fn set_rate(&mut self, sample_rate: i32) -> bool {
+		let ok = RATES.contains(&sample_rate);
+		if ok {
+			self.core.restart(sample_rate);
+		}
+		ok
 	}
 
 	/// back to silence, the parameters kept
@@ -1640,6 +1746,23 @@ struct Ramps {
 	dfin: f32,
 	k: [f32; 7],
 	dk: [f32; 7],
+}
+
+/// n samples at the effects' rate up through the stages to the host's (the last stage first: the
+/// one nearest the effects' rate), into a block, with the output's final clamp
+fn interpolate(stages: &mut [HbState], y: &[f32], out: &mut [f32; BLOCK]) {
+	let mut x = [0.0f32; BLOCK];
+	let mut len = y.len();
+	x[..len].copy_from_slice(y);
+	for st in stages.iter_mut().rev() {
+		let mut u = [0.0f32; BLOCK];
+		st.up_add(&x[..len], &mut u[..2 * len]);
+		len *= 2;
+		x[..len].copy_from_slice(&u[..len]);
+	}
+	for (o, &v) in out.iter_mut().zip(&x) {
+		*o = clamp(v, -4.5 * SCALE, 4.5 * SCALE);
+	}
 }
 
 /// the drive's shape at amount d: the knee's gain k (|u| = 1.5 at x = 7.5 .. 0.76), its makeup,

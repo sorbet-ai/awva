@@ -42,9 +42,9 @@ pub extern "C" fn awva_fx_describe() -> *const FxDesc {
 /// effect's alone until the next init (any contents: init writes them), no other thread reading
 /// hot meanwhile
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn awva_fx_init(hot: *mut c_void, stream: *mut c_void, bulk: *mut c_void, sample_rate: i32) {
+pub unsafe extern "C" fn awva_fx_init(hot: *mut c_void, stream: *mut c_void, bulk: *mut c_void, sample_rate: i32) -> i32 {
 	// SAFETY: the caller's regions
-	unsafe { Fx::init(hot.cast(), stream.cast(), bulk.cast(), sample_rate) }
+	unsafe { Fx::init(hot.cast(), stream.cast(), bulk.cast(), sample_rate) as i32 }
 }
 
 /// # Safety

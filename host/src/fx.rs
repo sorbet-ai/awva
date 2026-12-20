@@ -74,35 +74,37 @@ pub fn tail_seconds(v: &[f32; COUNT]) -> f32 {
 /// The effects and their regions, owned: the audio thread's
 pub struct Fx {
 	fx: Box<awva_fx::Fx>,
-	stream: Box<MaybeUninit<Stream>>,
-	bulk: Box<MaybeUninit<Bulk>>,
+	_stream: Box<MaybeUninit<Stream>>, // (the regions it works in, as long as it lives)
+	_bulk: Box<MaybeUninit<Bulk>>,
 	applied: [f32; COUNT],
 }
 
 /// at 48 kHz (a host sets its rate with init)
 impl Default for Fx {
 	fn default() -> Self {
-		Fx::new(48000)
+		Fx::new(48000).expect("48 kHz is in every component's range")
 	}
 }
 
 impl Fx {
-	/// from silence at a rate, every parameter at its default
-	pub fn new(rate: i32) -> Fx {
+	/// from silence at a rate, every parameter at its default; None: a rate the effects don't run
+	/// at (awva_fx::RATES: a component's)
+	pub fn new(rate: i32) -> Option<Fx> {
 		let (mut fx, mut stream, mut bulk) = (Box::<awva_fx::Fx>::new_uninit(), Box::new_uninit(), Box::new_uninit());
 		// SAFETY: the regions are this value's, as long as the effect (init writes all three)
-		let fx = unsafe {
-			awva_fx::Fx::init(fx.as_mut_ptr(), stream.as_mut_ptr(), bulk.as_mut_ptr(), rate);
-			fx.assume_init()
-		};
-		Fx { fx, stream, bulk, applied: defaults() }
+		unsafe { awva_fx::Fx::init(fx.as_mut_ptr(), stream.as_mut_ptr(), bulk.as_mut_ptr(), rate) }.then(|| Fx {
+			// SAFETY: init wrote it
+			fx: unsafe { fx.assume_init() },
+			_stream: stream,
+			_bulk: bulk,
+			applied: defaults(),
+		})
 	}
-	/// from silence at a rate, every parameter at its default (the regions stay the effect's: they
-	/// live as long as it)
-	pub fn init(&mut self, rate: i32) {
-		// SAFETY: the regions are this value's, as long as the effect; nothing else reads it
-		unsafe { awva_fx::Fx::init(&mut *self.fx, self.stream.as_mut_ptr(), self.bulk.as_mut_ptr(), rate) };
-		self.applied = defaults();
+	/// from silence at a rate, the values kept; false: a rate the effects don't run at (RATES),
+	/// nothing changed
+	#[must_use]
+	pub fn init(&mut self, rate: i32) -> bool {
+		self.fx.set_rate(rate)
 	}
 	/// back to silence, the values kept
 	pub fn reset(&mut self) {
@@ -148,7 +150,7 @@ mod tests {
 
 	#[test]
 	fn a_value_set_plays_and_defaults_are_the_boards() {
-		let (mut a, mut b) = (Fx::new(48000), Fx::new(48000));
+		let (mut a, mut b) = (Fx::default(), Fx::default());
 		let mut v = defaults();
 		v[named("rvmix").expect("rvmix")] = 0.0;
 		b.sync(&v);

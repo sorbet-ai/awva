@@ -259,7 +259,7 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 			// SAFETY: as vc
 			g: unsafe { std::mem::zeroed::<NscGlobals>() },
 			quiet: 0,
-			fx: Fx::new(new_sr),
+			fx: Fx::new(new_sr).ok_or(PluginError::Message("a sample rate the effects don't run at"))?,
 		};
 		s.active.store(true, Ordering::Release);
 		Ok(a)

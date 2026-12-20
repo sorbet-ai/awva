@@ -480,7 +480,7 @@ impl Core {
 		{
 			let mut a = self.shared.side();
 			a.rate = self.rate;
-			a.player.prepare(self.rate);
+			let _ = a.player.prepare(self.rate); // (a rate no component runs at: the engine's load refuses it below)
 			a.player.fx_values = self.fx_values;
 			a.player.safety.set_target_db(db);
 			a.player.safety.fade_in(0.300);
@@ -1104,7 +1104,10 @@ impl Core {
 				self.rate = r;
 				a.rate = r;
 			}
-			a.player.prepare(self.rate);
+			if !a.player.prepare(self.rate) {
+				drop(a);
+				return Err(format!("the effects don't run at {} Hz", self.rate));
+			}
 			if lowered {
 				// (the audio thread is stopped)
 				a.player.safety.set_target_db(START_MAX_DB);

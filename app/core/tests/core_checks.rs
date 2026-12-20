@@ -138,7 +138,7 @@ fn the_mpe_setup_reaches_a_new_engine() {
 	}
 	let run = |switch_first: bool| {
 		let mut p = Player::default();
-		p.prepare(48000);
+		assert!(p.prepare(48000));
 		p.safety.set_now_db(0.0);
 		let (mut a, mut b) = (Instance::new(c), Instance::new(c));
 		a.init(48000);
@@ -203,7 +203,7 @@ fn a_burst_is_spread_over_the_steps() {
 	let (step, period) = (96u64, 256usize); // (48 kHz: the 2 ms step; the null sink's buffer)
 	for (what, parts) in splits {
 		let mut p = Player::default();
-		p.prepare(48000);
+		assert!(p.prepare(48000));
 		p.safety.set_now_db(0.0);
 		let mut inst = Instance::new(c);
 		inst.init(48000);

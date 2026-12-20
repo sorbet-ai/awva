@@ -19,8 +19,10 @@
  *                                      defaults, and their words for people: a label and a hover
  *                                      text, no icon; a name is a short code such as "phfb", its
  *                                      label "Phaser feedback") and the heroes (NULL-terminated)
- *   awva_fx_init(hot, stream, bulk, r) from silence at sample rate r (11025 .. 192000), every
- *                                      parameter at its default
+ *   awva_fx_init(hot, stream, bulk, r) from silence at sample rate r, every parameter at its
+ *                                      default: 1; 0 for a rate outside 11025 .. 192000 (a
+ *                                      component's; nothing written: no effect). Above 48 kHz the
+ *                                      effects run at a half or a quarter of r: the same sound
  *   awva_fx_reset(hot)                 back to silence, the parameters kept
  *   awva_fx_process(hot, in, l, r)     one block (l and r distinct; in may be either of them)
  *   awva_fx_set_param(hot, i, v)       a write by the one rule (NaN ignored, clamped, rounded unless
@@ -40,7 +42,7 @@ extern "C" {
 #endif
 
 #define AWVA_FX_BLOCK 32
-#define AWVA_FX_HOT_BYTES 6208
+#define AWVA_FX_HOT_BYTES 6784
 #define AWVA_FX_STREAM_BYTES 81920
 #define AWVA_FX_BULK_BYTES 65536
 #define AWVA_FX_ALIGN 64
@@ -52,7 +54,7 @@ typedef struct awva_fx_desc {
 } awva_fx_desc;
 
 const awva_fx_desc* awva_fx_describe(void);
-void awva_fx_init(void* hot, void* stream, void* bulk, int32_t sample_rate);
+int32_t awva_fx_init(void* hot, void* stream, void* bulk, int32_t sample_rate);
 void awva_fx_reset(void* hot);
 void awva_fx_process(void* hot, const float* in, float* out_l, float* out_r);
 int32_t awva_fx_set_param(void* hot, int32_t index, float value);

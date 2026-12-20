@@ -47,7 +47,9 @@ pub fn render_offline(
 		inst.set_mono(true);
 	}
 	let mut p = Player::default();
-	p.prepare(rate);
+	if !p.prepare(rate) {
+		return None;
+	}
 	p.safety.set_now_db(master_db);
 	p.inst = Some(inst);
 	const CHUNK: u64 = 256; // (any size gives the same samples: the instance's own block grid)

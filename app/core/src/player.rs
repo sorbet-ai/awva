@@ -130,10 +130,12 @@ impl Default for Player {
 }
 
 impl Player {
-	/// at a rate: the effects from silence (their values kept)
-	pub fn prepare(&mut self, rate: i32) {
-		self.fx.init(rate);
+	/// at a rate: the effects from silence (their values kept); false: a rate the effects don't
+	/// run at (a component's range: no engine runs at it either), the effects as they were
+	#[must_use]
+	pub fn prepare(&mut self, rate: i32) -> bool {
 		self.safety.prepare(rate);
+		self.fx.init(rate)
 	}
 	/// a new instance: the controller's setup replayed into it, faded in; the old one returned
 	pub fn swap(&mut self, next: Option<Box<Instance>>) -> Option<Box<Instance>> {

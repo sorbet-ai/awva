@@ -21,7 +21,7 @@ impl Owned {
 		let (mut fx, mut stream, mut bulk) = (Box::<Fx>::new_uninit(), Box::<Stream>::new_uninit(), Box::<Bulk>::new_uninit());
 		// SAFETY: the regions are this effect's, as long as it lives (init writes all three)
 		let fx = unsafe {
-			Fx::init(fx.as_mut_ptr(), stream.as_mut_ptr(), bulk.as_mut_ptr(), rate);
+			assert!(Fx::init(fx.as_mut_ptr(), stream.as_mut_ptr(), bulk.as_mut_ptr(), rate), "{rate}");
 			fx.assume_init()
 		};
 		Owned { fx, _stream: stream, _bulk: bulk }
@@ -156,12 +156,12 @@ fn renders_are_pinned() {
 			all_on(&mut f);
 			run(&mut f, 400, 5, 0.5, |_, _, _| {}).0
 		}),
-		("rate_96000", 0xb8fadc34d9653e5f, &|| {
+		("rate_96000", 0x6b2dab8682b80ba4, &|| {
 			let mut f = Owned::new(96000);
 			all_on(&mut f);
 			run(&mut f, 400, 6, 0.5, |_, _, _| {}).0
 		}),
-		("rate_192000", 0x2ac100d4849e6ad1, &|| {
+		("rate_192000", 0xd6401c56baa1b7e3, &|| {
 			let mut f = Owned::new(192000);
 			all_on(&mut f);
 			run(&mut f, 400, 7, 0.5, |_, _, _| {}).0
@@ -372,8 +372,8 @@ fn the_c_abi_any_contents_any_thread_reads_in_place() {
 	let (a, b) = (Regions::new(0xa5), Regions::new(0));
 	// SAFETY: the regions of the header's sizes, nobody reading them yet
 	unsafe {
-		awva_fx_init(a.hot, a.stream, a.bulk, 48000);
-		awva_fx_init(b.hot, b.stream, b.bulk, 48000);
+		assert_eq!(awva_fx_init(a.hot, a.stream, a.bulk, 48000), 1);
+		assert_eq!(awva_fx_init(b.hot, b.stream, b.bulk, 48000), 1);
 	}
 	let rv = idx("rvmix") as i32;
 	let hot = a.hot as usize;
@@ -473,5 +473,86 @@ fn a_stage_turned_on_again_never_replays_old_audio() {
 			peak = l.iter().chain(&rr).fold(peak, |p, x| p.max(x.abs()));
 		}
 		assert!(peak < 1e-6, "{stage}: {peak} after it was turned on again");
+	}
+}
+
+/// every rate sounds as 48 kHz does: a chorus, a long delay and a plate, their energy over time
+/// (40 ms windows, each channel) within 4 dB of 48 kHz's wherever 48 kHz's is within 50 dB of
+/// its loudest
+#[test]
+fn every_rate_sounds_as_48k() {
+	let envelope = |rate: i32| -> Vec<f32> {
+		let mut f = Owned::new(rate);
+		for (n, v) in [
+			("chmix", 0.5),
+			("chdepth", 1.0),
+			("chens", 0.5),
+			("dlmix", 0.5),
+			("dltime", 600.0),
+			("dlfb", 0.5),
+			("rvmix", 0.3),
+			("rvdecay", 3.0),
+			("rvpre", 100.0),
+		] {
+			f.set_param(idx(n), v);
+		}
+		let win = (rate / 25) as usize; // 40 ms
+		let frames = 2 * rate as usize;
+		let (mut el, mut er) = (std::vec![0.0f32; frames / win + 1], std::vec![0.0f32; frames / win + 1]);
+		let mut t = 0usize;
+		while t < frames {
+			let input: [f32; BLOCK] = core::array::from_fn(|n| {
+				let s = (t + n) as f32 / rate as f32;
+				if s < 0.02 { 0.3 * sin2pi(1000.0 * s) } else { 0.0 }
+			});
+			let (mut l, mut r) = ([0.0; BLOCK], [0.0; BLOCK]);
+			f.process(&input, &mut l, &mut r);
+			for n in 0..BLOCK {
+				el[(t + n) / win] += l[n] * l[n];
+				er[(t + n) / win] += r[n] * r[n];
+			}
+			t += BLOCK;
+		}
+		el.iter().chain(&er).map(|&e| 10.0 * (e / win as f32 + 1e-30).log10()).collect()
+	};
+	let base = envelope(48000);
+	let top = base.iter().fold(-1e9f32, |a, &b| a.max(b));
+	let mut wrong = Vec::new();
+	for rate in [44100, 88200, 96000, 176400, 192000] {
+		let e = envelope(rate);
+		let worst = base.iter().zip(&e).filter(|(b, _)| **b > top - 50.0).map(|(b, x)| (b - x).abs()).fold(0.0f32, f32::max);
+		std::println!("{rate}: {worst:.2} dB");
+		if worst > 4.0 {
+			wrong.push(std::format!("{rate}: {worst:.2} dB from 48 kHz"));
+		}
+	}
+	assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// rates outside a component's are refused (nothing written); inside, at every rate, random writes
+/// over noise (and a block of NaN) stay finite and under the final clamp, and set_rate keeps the
+/// values
+#[test]
+fn every_rate_in_the_range_plays_and_others_are_refused() {
+	let (mut fx, mut stream, mut bulk) = (Box::<Fx>::new_uninit(), Box::<Stream>::new_uninit(), Box::<Bulk>::new_uninit());
+	for rate in [0, -48000, MIN_RATE - 1, MAX_RATE + 1, i32::MAX] {
+		// SAFETY: the regions of their sizes
+		assert!(!unsafe { Fx::init(fx.as_mut_ptr(), stream.as_mut_ptr(), bulk.as_mut_ptr(), rate) }, "{rate}");
+	}
+	for rate in [MIN_RATE, 22050, 48000, 48001, 64000, 88200, 96000, 96001, 176400, MAX_RATE] {
+		let mut f = Owned::new(rate);
+		let mut nan = true;
+		let (_, peak, bad) = run(&mut f, 600, 13, 4.0, |f, b, r| {
+			fuzz(f, b, r);
+			if b == 300 && nan {
+				nan = false;
+				let (mut l, mut rr) = ([0.0; BLOCK], [0.0; BLOCK]);
+				f.process(&[f32::NAN; BLOCK], &mut l, &mut rr);
+			}
+		});
+		assert!(bad == 0 && peak <= 4.5 * SCALE, "{rate}: {bad} not finite, peak {peak}");
+		let v: Vec<f32> = (0..NPARAM).map(|i| f.param(i)).collect();
+		assert!(f.set_rate(44100) && !f.set_rate(MAX_RATE + 1));
+		assert_eq!((0..NPARAM).map(|i| f.param(i)).collect::<Vec<_>>(), v);
 	}
 }
