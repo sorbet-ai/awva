@@ -765,25 +765,34 @@ pub fn package(a: &PackageArgs) -> Res<String> {
 			None => return Err("no image: a presets-only package names its engine (--engine)".into()),
 		},
 	};
+	// the engine's fields: the images' (a presets-only package: its id); a manifest given
+	// (nsc_manifest's, with the engine's other fields) says the same
+	let engine = match &uid {
+		Some(uid) => vec![
+			("id".to_string(), Value::str(&id)),
+			("uid".into(), Value::str(uid)),
+			("abi".into(), Value::int(abi as i64)),
+			("version".into(), Value::str(&version)),
+			("schema_hash".into(), Value::str(&format!("{schema:08x}"))),
+		],
+		None => vec![("id".to_string(), Value::str(&id))],
+	};
 	let engine_fields = match &a.manifest {
 		Some(p) => {
 			let m = manifest_of(p)?;
-			let mid = m.get("id").and_then(Value::as_str).unwrap_or("None");
-			if mid != id {
-				return Err(format!("{} is {mid}, the package {id}", p.display()));
+			for (k, v) in &engine {
+				let same = match k.as_str() {
+					"abi" => int_field::<u32>(&m, k) == Ok(abi),
+					"schema_hash" => hex_field(&m, k) == Ok(schema),
+					_ => m.get(k) == Some(v),
+				};
+				if !same {
+					return Err(format!("{}: its {k} isn't the package's ({})", p.display(), v.pretty()));
+				}
 			}
 			m
 		}
-		None => match &uid {
-			Some(uid) => Value::Obj(vec![
-				("id".into(), Value::str(&id)),
-				("uid".into(), Value::str(uid)),
-				("abi".into(), Value::int(abi as i64)),
-				("version".into(), Value::str(&version)),
-				("schema_hash".into(), Value::str(&format!("{schema:08x}"))),
-			]),
-			None => Value::Obj(vec![("id".into(), Value::str(&id))]),
-		},
+		None => Value::Obj(engine),
 	};
 	if let Some(c) = &a.awva
 		&& !is_commit(c)
@@ -943,6 +952,44 @@ mod tests {
 			preset,
 		};
 		package(&a)
+	}
+
+	#[test]
+	fn a_manifest_given_is_the_images_engine() {
+		let d = scratch("manifest");
+		let mut h =
+			ModuleHeader { abi: NSC_ABI, image_size: 4, max_voices: 1, channels: 1, schema_hash: 0x1234_abcd, ..Default::default() };
+		for (f, v) in [(&mut h.arch[..], "x86_64-linux"), (&mut h.id[..], "x"), (&mut h.uid[..], "com.x"), (&mut h.version[..], "1.0.0")] {
+			put_field(f, v).expect("fits");
+		}
+		std::fs::write(d.join("x.nscm"), h.seal(b"code")).expect("written");
+		let with = |m: &str| {
+			std::fs::write(d.join("x.json"), m).expect("written");
+			package(&PackageArgs {
+				out: d.join("x.awvapkg"),
+				images: vec![("x86_64-linux".into(), d.join("x.nscm"))],
+				manifest: Some(d.join("x.json")),
+				engine: None,
+				label: None,
+				awva: None,
+				presets: None,
+				preset: Vec::new(),
+			})
+		};
+		let m = |id: &str, uid: &str, abi: u32, version: &str, schema: &str| {
+			format!(r#"{{"id": "{id}", "uid": "{uid}", "abi": {abi}, "version": "{version}", "schema_hash": "{schema}", "name": "X"}}"#)
+		};
+		assert!(with(&m("x", "com.x", NSC_ABI, "1.0.0", "1234abcd")).is_ok());
+		for bad in [
+			m("y", "com.x", NSC_ABI, "1.0.0", "1234abcd"),
+			m("x", "com.y", NSC_ABI, "1.0.0", "1234abcd"),
+			m("x", "com.x", NSC_ABI + 1, "1.0.0", "1234abcd"),
+			m("x", "com.x", NSC_ABI, "1.0.1", "1234abcd"),
+			m("x", "com.x", NSC_ABI, "1.0.0", "1234abce"),
+			r#"{"id": "x", "name": "X"}"#.to_string(),
+		] {
+			assert!(with(&bad).is_err(), "{bad}");
+		}
 	}
 
 	#[test]
