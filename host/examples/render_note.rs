@@ -10,7 +10,7 @@ const RATE: i32 = 48_000;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
 	let path = std::env::args().nth(1).unwrap_or_else(|| "note.wav".into());
 
-	let component = Component::new(&awva_va::awva_va_full).ok_or("not a component of this ABI")?;
+	let component = Component::new(&awva_va::awva_va_full)?;
 	println!("{} {}: {}", component.name(), component.version(), component.summary());
 
 	let mut instance = Instance::new(component, RATE, 8)?;

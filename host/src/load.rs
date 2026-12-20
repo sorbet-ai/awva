@@ -77,7 +77,7 @@ pub fn library(path: &Path) -> Result<Component, LoadError> {
 	// SAFETY: nsc_entry as nsc.h declares it
 	let entry: Entry = *unsafe { lib.get::<Entry>(b"nsc_entry\0") }.map_err(|_| LoadError::NoEntry)?;
 	// SAFETY: nsc_entry returns its component table, static data of the library (or NULL)
-	let c = unsafe { entry().as_ref() }.and_then(Component::new).ok_or(LoadError::WrongAbi)?;
+	let c = unsafe { entry().as_ref() }.ok_or(LoadError::WrongAbi).and_then(Component::new)?;
 	std::mem::forget(lib); // (loaded for the process: the component is 'static)
 	Ok(c)
 }

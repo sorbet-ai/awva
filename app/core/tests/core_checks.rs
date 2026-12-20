@@ -29,8 +29,8 @@ use std::time::Duration;
 use awva_core::awva_host::load::{self, AWVA_COMMIT, LIBRARY_SUFFIX, host_tag};
 use awva_core::awva_host::safety::MASTER_MIN_DB;
 use awva_core::awva_host::{Catalog, Component, Folders, Instance, fx, text};
-use awva_core::awva_host::{LoadError, Refused};
-use awva_core::{AudioMode, Bus, Core, Learned, Options, Theme};
+use awva_core::awva_host::{InitError, LoadError, Refused};
+use awva_core::{AudioMode, Bus, Core, Error, Learned, Options, Theme};
 use awva_package::{BOARD_TAG, Image, Manifest, ModuleHeader, Package, crc32};
 use serde_json::Value;
 
@@ -205,7 +205,11 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 	assert!(core.select_engine("package:va-fit").is_ok(), "the core plays a presets-only package");
 	let s = core.sound().expect("a sound");
 	assert!(s.preset == 0 && !s.heroes.is_empty(), "the sound: its preset and heroes");
-	assert!(core.select_engine("package:broken-engine").is_err_and(|e| !e.is_empty()), "a refused package can't be played, and says why");
+	assert_eq!(
+		core.select_engine("package:broken-engine"),
+		Err(Error::NoEngine("package:broken-engine".into())),
+		"a refused package can't be played, and says why"
+	);
 
 	// a big package (32 MB) written while the core runs: the refresh returns before it is scanned
 	// (the scan runs off the UI thread), and the catalog has it when the status says so
@@ -570,7 +574,7 @@ fn rate_checks(builtin: &Path, scratch: &Path) {
 	let a = core.audio();
 	core.ump(&[0x4090_4500, 0xc000_0000]);
 	assert!(
-		hfp.as_ref().is_err_and(|e| e.contains("8000 Hz"))
+		matches!(hfp, Err(Error::Init(InitError::Rate { rate: 8000, .. })))
 			&& a.state == awva_core::StreamState::Failed
 			&& a.message.contains("8000 Hz")
 			&& core.status().sample_rate == 96000
@@ -684,7 +688,7 @@ fn data_folder_checks(builtin: &Path, scratch: &Path) {
 	let o =
 		serde_json::json!({"no_audio": true, "midi": false, "data_dir": data, "builtin_dir": builtin, "engines_dir": scratch.join("none")});
 	let r = Core::start(&Options::from_json(&o)).err();
-	assert!(r.as_deref().is_some_and(|e| e.contains("running already")), "a data folder another process holds: {r:?}");
+	assert_eq!(r, Some(Error::Held), "a data folder another process holds");
 	drop(held);
 	std::fs::create_dir_all(data.join("settings.json")).expect("a folder in the way");
 	let mut core = start(o);

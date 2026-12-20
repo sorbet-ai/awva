@@ -87,7 +87,7 @@ fn main() -> ExitCode {
 		eprintln!("usage: editor_shot ENGINE OUT_DIR");
 		return ExitCode::from(2);
 	}
-	let Some(c) = component(&args[1]).and_then(Component::new) else {
+	let Some(c) = component(&args[1]).and_then(|c| Component::new(c).ok()) else {
 		eprintln!("editor_shot: no engine {}", args[1]);
 		return ExitCode::from(2);
 	};

@@ -30,7 +30,7 @@ mod settings;
 mod spread;
 
 pub use crate::audio::{output_devices, output_offer};
-pub use crate::core::{Core, Options};
+pub use crate::core::{Core, Error, Options};
 pub use crate::info::*;
 pub use crate::platform::builtin_dir;
 pub use awva_host;

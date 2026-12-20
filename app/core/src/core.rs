@@ -19,6 +19,7 @@
 // so no step gets more than the engine's tables take (the board's sizes: 256 a step), however the
 // buffers split it (spread.rs).
 use std::collections::BTreeSet;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -46,7 +47,7 @@ use awva_host::paths::data_dir;
 use awva_host::player::{Engine, Player};
 use awva_host::safety::{START_DEFAULT_DB, START_MAX_DB, master_db};
 use awva_host::wav::WavWriter;
-use awva_host::{Component, Consumer, Producer, View, ring, text, ump};
+use awva_host::{Component, Consumer, InitError, Producer, View, ring, text, ump};
 
 /// how the core starts (every field optional: Options::default() is the app's)
 #[derive(Clone, Debug, Default)]
@@ -118,6 +119,54 @@ impl Options {
 		}
 	}
 }
+
+/// Why the core refused
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+	/// a core runs in this process already
+	Running,
+	/// another process holds the data folder: awva runs already
+	Held,
+	/// the data folder can't be held (its path, the OS's words)
+	DataFolder(PathBuf, String),
+	/// no engine of that catalog key, or one refused
+	NoEngine(String),
+	/// the engine refused its configuration (the rate, its voices)
+	Init(InitError),
+	/// the master effects don't run at the rate
+	Effects(i32),
+	NoPreset,
+	NoParameter,
+	/// no master effect parameter of that index, or a NaN value
+	NoEffect,
+	/// no output of that id
+	NoOutput,
+	/// the audio thread isn't taking commands (its ring is full)
+	Stalled,
+	/// the audio isn't started
+	NotStarted,
+}
+
+impl fmt::Display for Error {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		match self {
+			Error::Running => f.write_str("the core is running already"),
+			Error::Held => f.write_str("awva is running already"),
+			Error::DataFolder(d, e) => write!(f, "{}: {e}", d.display()),
+			Error::NoEngine(key) => write!(f, "no such engine, or it was refused: {key}"),
+			Error::Init(e) => e.fmt(f),
+			Error::Effects(rate) => write!(f, "the effects don't run at {rate} Hz"),
+			Error::NoPreset => f.write_str("no such preset"),
+			Error::NoParameter => f.write_str("no such parameter"),
+			Error::NoEffect => f.write_str("no such effect parameter"),
+			Error::NoOutput => f.write_str("no such output"),
+			Error::Stalled => f.write_str("the audio isn't taking commands: try again, or restart the audio"),
+			Error::NotStarted => f.write_str("not started"),
+		}
+	}
+}
+
+impl std::error::Error for Error {}
 
 /// the UI thread's commands to the audio thread
 enum Cmd {
@@ -448,10 +497,10 @@ pub struct Core {
 impl Core {
 	/// starts the core; Err when one is running already (in this process, or on its data folder in
 	/// another: an app started twice)
-	pub fn start(o: &Options) -> Result<Core, String> {
+	pub fn start(o: &Options) -> Result<Core, Error> {
 		let lock = o.data_dir.as_deref().map(hold_folder).transpose()?;
 		if RUNNING.swap(true, Ordering::SeqCst) {
-			return Err("the core is running already".into());
+			return Err(Error::Running);
 		}
 		let (cmds, cmds_rx) = ring::new(1024);
 		let (rets_tx, rets) = ring::new(1024);
@@ -699,17 +748,17 @@ impl Core {
 	}
 
 	/// play an engine by its catalog key, and keep it for the next start; Err: unknown or refused
-	pub fn select_engine(&mut self, key: &str) -> Result<(), String> {
+	pub fn select_engine(&mut self, key: &str) -> Result<(), Error> {
 		self.play_engine(key)?;
 		self.save_sound();
 		Ok(())
 	}
-	fn play_engine(&mut self, key: &str) -> Result<(), String> {
+	fn play_engine(&mut self, key: &str) -> Result<(), Error> {
 		self.drain_rets();
 		let Some((e, c)) = self.catalog.find(key).and_then(|e| Some((e.clone(), *e.component.as_ref().ok()?))) else {
-			return Err(format!("no such engine, or it was refused: {key}"));
+			return Err(Error::NoEngine(key.into()));
 		};
-		let mut engine = Engine::new(c, self.rate).map_err(|e| e.to_string())?;
+		let mut engine = Engine::new(c, self.rate).map_err(Error::Init)?;
 		let fp = engine.instance().preset();
 		let mut preset = e.presets.iter().rposition(|p| p.factory() == Some(fp)).map_or(-1, |i| i as i32);
 		// a package of preset files only: its first preset (not live yet: set here)
@@ -748,15 +797,15 @@ impl Core {
 	}
 
 	/// a preset of the list sound() gives; Err: no such preset
-	pub fn select_preset(&mut self, i: i32) -> Result<(), String> {
+	pub fn select_preset(&mut self, i: i32) -> Result<(), Error> {
 		self.play_preset(i)?;
 		self.save_sound();
 		Ok(())
 	}
-	fn play_preset(&mut self, i: i32) -> Result<(), String> {
+	fn play_preset(&mut self, i: i32) -> Result<(), Error> {
 		let p = match (&self.engine, &self.ui) {
 			(Some(e), Some(_)) if i >= 0 && (i as usize) < e.presets.len() => e.presets[i as usize].clone(),
-			_ => return Err("no such preset".into()),
+			_ => return Err(Error::NoPreset),
 		};
 		self.send(match p {
 			Preset::Factory { index, .. } => Cmd::SetPreset(index),
@@ -765,21 +814,21 @@ impl Core {
 		self.preset = i;
 		Ok(())
 	}
-	pub fn set_param(&mut self, i: usize, v: f32) -> Result<(), String> {
+	pub fn set_param(&mut self, i: usize, v: f32) -> Result<(), Error> {
 		match &self.ui {
 			Some(u) if i < u.c().params().len() => self.send(Cmd::SetParam(i, v)),
-			_ => Err("no such parameter".into()),
+			_ => Err(Error::NoParameter),
 		}
 	}
-	pub fn set_mono(&mut self, on: bool) -> Result<(), String> {
+	pub fn set_mono(&mut self, on: bool) -> Result<(), Error> {
 		self.send(Cmd::Mono(on))?;
 		self.mono = on;
 		Ok(())
 	}
 	/// a master effect's value (the board's parameters, target 1 of its protocol), kept in the
 	/// settings (Settings::effects); Err: no such effect parameter, or NaN
-	pub fn set_fx(&mut self, i: usize, v: f32) -> Result<(), String> {
-		let w = fx::stored_value(i, v).ok_or("no such effect parameter")?;
+	pub fn set_fx(&mut self, i: usize, v: f32) -> Result<(), Error> {
+		let w = fx::stored_value(i, v).ok_or(Error::NoEffect)?;
 		self.send(Cmd::SetFx(i, w))?;
 		self.fx_values[i] = w;
 		self.settings.effects.insert(text(fx::params()[i].name).to_string(), w);
@@ -787,11 +836,11 @@ impl Core {
 		Ok(())
 	}
 	/// every note off, the engine reset
-	pub fn panic(&mut self) -> Result<(), String> {
+	pub fn panic(&mut self) -> Result<(), Error> {
 		self.send(Cmd::Panic)
 	}
 	/// the master level, dB (-60 .. +6; -60 is silence, as is NaN)
-	pub fn set_master_db(&mut self, db: f32) -> Result<(), String> {
+	pub fn set_master_db(&mut self, db: f32) -> Result<(), Error> {
 		let db = master_db(db);
 		self.send(Cmd::Master(db))?;
 		self.master_db = db;
@@ -895,8 +944,8 @@ impl Core {
 
 	/// a command to the audio thread; Err: its ring is full (the audio thread isn't taking them), the
 	/// command not sent (and freed here: an instance in it was never the audio thread's)
-	fn send(&mut self, c: Cmd) -> Result<(), String> {
-		self.cmds.push(c).map_err(|_| "the audio isn't taking commands: try again, or restart the audio".to_string())
+	fn send(&mut self, c: Cmd) -> Result<(), Error> {
+		self.cmds.push(c).map_err(|_| Error::Stalled)
 	}
 	fn drain_rets(&mut self) {
 		while self.rets.pop().is_some() {}
@@ -1029,7 +1078,7 @@ impl Core {
 	/// the output: an id audio_devices() lists, or "" the system's default; restarts the audio on it,
 	/// faded in at -12 dB at most, as at the start; kept for the next start (with its name, for the
 	/// line when it's missing). Err: no such output
-	pub fn set_audio_device(&mut self, id: &str) -> Result<(), String> {
+	pub fn set_audio_device(&mut self, id: &str) -> Result<(), Error> {
 		let mut name = String::new();
 		if !id.is_empty() {
 			if let Some(a) = &self.audio {
@@ -1040,7 +1089,7 @@ impl Core {
 				}
 			}
 			if name.is_empty() {
-				return Err("no such output".into());
+				return Err(Error::NoOutput);
 			}
 		}
 		self.config.device = id.to_string();
@@ -1053,7 +1102,7 @@ impl Core {
 	/// the output mode: shared (the default) or exclusive (Windows: the device to this app alone, the
 	/// Windows volume applied by the app; frames: the buffer asked for, 0 the device's smallest, None
 	/// keeps it); restarts the audio, faded in. Kept for the next start.
-	pub fn set_audio_mode(&mut self, mode: AudioMode, frames: Option<i32>) -> Result<(), String> {
+	pub fn set_audio_mode(&mut self, mode: AudioMode, frames: Option<i32>) -> Result<(), Error> {
 		self.config.mode = mode;
 		if mode == AudioMode::Exclusive {
 			// (asked again: the endpoint's buffer measured again)
@@ -1176,9 +1225,9 @@ impl Core {
 	/// or the default playing changed): the level at -12 dB at most, as at the start. Err: the engine
 	/// doesn't run at the output's rate (the sound plays on without a device; the output's state says
 	/// why)
-	pub fn restart_audio(&mut self, new_device: bool) -> Result<(), String> {
+	pub fn restart_audio(&mut self, new_device: bool) -> Result<(), Error> {
 		if self.audio.is_none() {
-			return Err("not started".into());
+			return Err(Error::NotStarted);
 		}
 		let before = self.audio_state(); // (the counts carry over a restart)
 		self.glitches_base = before.glitches;
@@ -1198,7 +1247,7 @@ impl Core {
 	/// set to the rate it opened at. Err: the engine doesn't run at that rate: the stream refused, the
 	/// null sink at the engine's rate instead (the sound keeps running without a device, as when
 	/// there's none)
-	fn open_audio(&mut self) -> Result<(), String> {
+	fn open_audio(&mut self) -> Result<(), Error> {
 		self.shared.apply_all(); // (what the audio thread hadn't taken, applied here)
 		self.drain_rets();
 		self.fallback = None;
@@ -1209,7 +1258,7 @@ impl Core {
 			let rate = audio.rate();
 			r = self.set_rate(rate);
 			if let (Err(why), Some(audio)) = (&r, self.audio.as_mut()) {
-				audio.refuse(why);
+				audio.refuse(&why.to_string());
 			}
 		}
 		if self.audio.as_ref().is_some_and(|a| !a.is_open()) {
@@ -1222,12 +1271,12 @@ impl Core {
 
 	/// the engine and the effects at the stream's rate (the engine initialised again, its sound
 	/// kept); Err: it doesn't run at it (the engine unchanged)
-	fn set_rate(&mut self, r: i32) -> Result<(), String> {
+	fn set_rate(&mut self, r: i32) -> Result<(), Error> {
 		let mut a = self.shared.side();
 		if r != a.rate {
-			a.player.reinit(r).map_err(|e| e.to_string())?;
+			a.player.reinit(r).map_err(Error::Init)?;
 			if !a.player.prepare(r) {
-				return Err(format!("the effects don't run at {r} Hz")); // (no engine refused it first)
+				return Err(Error::Effects(r)); // (no engine refused it first)
 			}
 			a.rate = r;
 			self.rate = r;
@@ -1302,18 +1351,18 @@ impl Core {
 
 /// the data folder held by this process alone: its awva.lock locked (the OS lets it go when the
 /// process ends, however it ends); Err: another process holds it
-fn hold_folder(d: &Path) -> Result<std::fs::File, String> {
+fn hold_folder(d: &Path) -> Result<std::fs::File, Error> {
 	make_dirs(d);
 	let f = std::fs::OpenOptions::new()
 		.create(true)
 		.truncate(false)
 		.write(true)
 		.open(d.join("awva.lock"))
-		.map_err(|e| format!("{}: {e}", d.display()))?;
+		.map_err(|e| Error::DataFolder(d.into(), e.to_string()))?;
 	match f.try_lock() {
 		Ok(()) => Ok(f),
-		Err(std::fs::TryLockError::WouldBlock) => Err("awva is running already".into()),
-		Err(std::fs::TryLockError::Error(e)) => Err(format!("{}: {e}", d.display())),
+		Err(std::fs::TryLockError::WouldBlock) => Err(Error::Held),
+		Err(std::fs::TryLockError::Error(e)) => Err(Error::DataFolder(d.into(), e.to_string())),
 	}
 }
 

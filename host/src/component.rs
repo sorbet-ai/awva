@@ -6,6 +6,8 @@ use std::ffi::{CStr, c_char};
 
 use awva_component::abi::{NSC_ABI, NSC_MAGIC, NSC_MAX_HEROES, NscComponent, NscDesc, NscParam, NscPreset};
 
+use crate::load::LoadError;
+
 /// a C string of a descriptor as text ("" for NULL)
 #[allow(clippy::not_unsafe_ptr_arg_deref, reason = "only a descriptor's strings: constant, or NULL")]
 pub fn text(s: *const c_char) -> &'static str {
@@ -44,11 +46,12 @@ unsafe impl Send for Component {}
 unsafe impl Sync for Component {}
 
 impl Component {
-	/// a component whose descriptor is one these hosts read (nsc.h's magic and ABI); None else
-	pub fn new(c: &'static NscComponent) -> Option<Component> {
+	/// a component whose descriptor is one these hosts read (nsc.h's magic and ABI); Err:
+	/// LoadError::WrongAbi
+	pub fn new(c: &'static NscComponent) -> Result<Component, LoadError> {
 		// SAFETY: a component's descriptor is constant data of its module, checked for NULL first
 		let ok = !c.desc.is_null() && unsafe { (*c.desc).magic == NSC_MAGIC && (*c.desc).abi == NSC_ABI };
-		ok.then_some(Component(c))
+		if ok { Ok(Component(c)) } else { Err(LoadError::WrongAbi) }
 	}
 	/// the component's function table
 	pub fn table(&self) -> &'static NscComponent {
@@ -132,6 +135,6 @@ mod tests {
 			}
 		}
 		assert_eq!(c.heroes(["no such parameter"]), (0..c.params().len().min(8)).collect::<Vec<_>>());
-		assert!(Component::new(&awva_va::awva_va_full) == Some(c));
+		assert!(Component::new(&awva_va::awva_va_full) == Ok(c));
 	}
 }

@@ -9,7 +9,7 @@ pub use awva_core::{
 	Sound, SoundEngine, Status, StreamState, Theme,
 };
 
-/// The core, as the screen sees it.
+/// The core, as the screen sees it (a refusal as the text the screen shows).
 pub trait Backend {
 	fn catalog(&mut self) -> Vec<EngineInfo>;
 	fn engines_dir(&mut self) -> String;
@@ -50,25 +50,25 @@ impl Backend for Core {
 		Core::rescan(self)
 	}
 	fn select_engine(&mut self, key: &str) -> Result<(), String> {
-		Core::select_engine(self, key)
+		Core::select_engine(self, key).map_err(|e| e.to_string())
 	}
 	fn sound(&mut self) -> Option<Sound> {
 		Core::sound(self)
 	}
 	fn select_preset(&mut self, index: i32) -> Result<(), String> {
-		Core::select_preset(self, index)
+		Core::select_preset(self, index).map_err(|e| e.to_string())
 	}
 	fn set_param(&mut self, index: usize, value: f64) -> Result<(), String> {
-		Core::set_param(self, index, value as f32)
+		Core::set_param(self, index, value as f32).map_err(|e| e.to_string())
 	}
 	fn set_mono(&mut self, on: bool) -> Result<(), String> {
-		Core::set_mono(self, on)
+		Core::set_mono(self, on).map_err(|e| e.to_string())
 	}
 	fn panic(&mut self) -> Result<(), String> {
-		Core::panic(self)
+		Core::panic(self).map_err(|e| e.to_string())
 	}
 	fn set_master_db(&mut self, db: f64) -> Result<(), String> {
-		Core::set_master_db(self, db as f32)
+		Core::set_master_db(self, db as f32).map_err(|e| e.to_string())
 	}
 	fn status(&mut self) -> Status {
 		Core::status(self)
@@ -86,16 +86,16 @@ impl Backend for Core {
 		Core::audio(self)
 	}
 	fn audio_restart(&mut self) -> Result<(), String> {
-		Core::restart_audio(self, false)
+		Core::restart_audio(self, false).map_err(|e| e.to_string())
 	}
 	fn set_audio_mode(&mut self, mode: AudioMode, frames: Option<i32>) -> Result<(), String> {
-		Core::set_audio_mode(self, mode, frames)
+		Core::set_audio_mode(self, mode, frames).map_err(|e| e.to_string())
 	}
 	fn audio_devices(&mut self) -> Vec<OutputDeviceInfo> {
 		Core::audio_devices(self)
 	}
 	fn set_audio_device(&mut self, id: &str) -> Result<(), String> {
-		Core::set_audio_device(self, id)
+		Core::set_audio_device(self, id).map_err(|e| e.to_string())
 	}
 	fn latency(&mut self) -> LatencyInfo {
 		Core::latency(self)

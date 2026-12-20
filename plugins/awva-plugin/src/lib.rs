@@ -174,7 +174,7 @@ pub struct Entry {
 impl Entry {
 	/// the entry over a component: refused when its descriptor isn't one this plugin reads
 	pub fn new(c: &'static NscComponent) -> Result<Entry, EntryLoadError> {
-		let c = Component::new(c).ok_or(EntryLoadError)?;
+		let c = Component::new(c).map_err(|_| EntryLoadError)?;
 		let id = plugin_id(c);
 		let description = format!("{} (awva {})", c.summary(), c.version());
 		let descriptor = PluginDescriptor::new(&id, c.name())

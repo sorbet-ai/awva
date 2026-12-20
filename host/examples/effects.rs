@@ -9,7 +9,7 @@ const RATE: i32 = 48_000;
 /// One second of a held then released note through the effects; returns the level of the last
 /// quarter second (the tail).
 fn play(values: &[f32; fx::COUNT]) -> Result<f32, Box<dyn std::error::Error>> {
-	let component = Component::new(&awva_va::awva_va_full).ok_or("not a component of this ABI")?;
+	let component = Component::new(&awva_va::awva_va_full)?;
 	let mut instance = Instance::new(component, RATE, 8)?;
 	let mut effects = fx::Fx::new(RATE).ok_or("a rate the effects don't run at")?;
 	effects.sync(values);
