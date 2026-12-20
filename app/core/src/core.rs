@@ -408,7 +408,7 @@ pub struct Core {
 	midi: Option<MidiIn>,
 	rate: i32,
 	// the UI's view
-	/// the playing engine's entry (kept should a rescan lose it)
+	/// the playing engine's entry as it was chosen (a rescan doesn't change it)
 	engine: Option<Engine>,
 	engine_key: String,
 	ui: Option<View>,
@@ -647,15 +647,9 @@ impl Core {
 	pub fn rescan(&mut self) -> i32 {
 		self.catalog.scan(&self.builtin_dir, &self.user_dir);
 		self.folder = Catalog::signature(&self.user_dir);
-		// (the engine playing keeps playing, its package gone or not)
-		if let Some(e) = self.catalog.find(&self.engine_key) {
-			self.engine = Some(e.clone());
-		}
-		if let Some(e) = &self.engine
-			&& self.preset >= e.presets.len() as i32
-		{
-			self.preset = -1;
-		}
+		// (the sound is the engine as it was chosen, its entry with its presets and component, whatever
+		// the folder holds now: its package changed, half written or gone; chosen again, it plays the
+		// catalog's)
 		self.catalog_gen += 1;
 		self.catalog.engines().len() as i32
 	}

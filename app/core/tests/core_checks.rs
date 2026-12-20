@@ -410,6 +410,32 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 		"package:va-iter9",
 		"a package removed while it plays keeps playing (its entry kept)"
 	);
+	// a package rewritten while it plays (another engine's image, then a half-written file): the sound
+	// is still the one chosen, its presets its own engine's; choosing it again plays the new one
+	let sine_lib = builtin.join(format!("sine{LIBRARY_SUFFIX}"));
+	write_awvapkg(&root.join("swap.awvapkg"), &manifest("swap v1", "va", pin), &[(tag, lib)], &[]);
+	core.midi_refresh();
+	core.select_engine("package:swap").expect("v1 plays");
+	let n = core.sound().expect("a sound").presets.len();
+	core.select_preset(n as i32 - 1).expect("its last preset");
+	let v1 = core.sound().expect("a sound");
+	write_awvapkg(&root.join("swap.awvapkg"), &manifest("swap v2", "sine", pin), &[(tag, &sine_lib)], &[]);
+	core.midi_refresh();
+	let s = core.sound().expect("a sound");
+	assert!(
+		s.engine.id == "va" && s.presets == v1.presets && s.preset == v1.preset && core.select_preset(s.preset).is_ok(),
+		"a package rewritten while it plays: the sound is still v1's, with v1's presets: {} {:?}",
+		s.engine.id,
+		s.presets.iter().map(|p| &p.name).collect::<Vec<_>>()
+	);
+	write_file(&root.join("swap.awvapkg"), b"AWVA half written");
+	core.midi_refresh();
+	let s = core.sound().expect("a sound");
+	assert!(s.presets == v1.presets && s.preset == v1.preset, "a package half written while it plays: the sound as it was");
+	write_awvapkg(&root.join("swap.awvapkg"), &manifest("swap v2", "sine", pin), &[(tag, &sine_lib)], &[]);
+	core.midi_refresh();
+	core.select_engine("package:swap").expect("v2 plays");
+	assert_eq!(core.sound().expect("a sound").engine.id, "sine", "chosen again: the package as it is now");
 	core.stop();
 }
 
