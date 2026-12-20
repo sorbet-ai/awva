@@ -70,7 +70,8 @@ pub struct Shared<'a> {
 	pub rescan: AtomicBool,
 	/// the editor's changes, its thread -> the audio thread (or the params flush); 512 ahead: dropped
 	pub gui: Ring<GuiEv>,
-	/// the editor's values not yet applied (NaN: none)
+	/// the editor's values not yet applied (NaN: none): set with its change, cleared when the audio
+	/// thread (or the flush) applies it
 	pub gui_val: Box<[AtomicU32]>,
 	/// a preset the editor chose, for the main thread (-1: none)
 	pub gui_preset: AtomicI32,
@@ -158,10 +159,7 @@ impl<'a> Shared<'a> {
 	pub fn value(&self, k: usize) -> f64 {
 		let g = load_f32(&self.gui_val[k]);
 		if !g.is_nan() {
-			if self.inst.param(k) != g {
-				return g as f64;
-			}
-			store_f32(&self.gui_val[k], f32::NAN); // (applied)
+			return g as f64;
 		}
 		if self.pending.st.load(Ordering::Acquire) == 2 {
 			let v = load_f32(&self.pending.values[k]);
@@ -244,14 +242,29 @@ impl<'a> Shared<'a> {
 	}
 
 	// --- the editor's changes -----------------------------------------------------------------
-	/// the editor's thread: a gesture or a value for the host, which is asked for a flush
-	pub fn gui_push(&self, kind: u16, id: u32, value: f64) {
+	/// the editor's thread: a gesture or a value for the host, which is asked for a flush; false
+	/// when 512 wait (dropped)
+	pub fn gui_push(&self, kind: u16, id: u32, value: f64) -> bool {
 		if self.gui.push(GuiEv { kind, id, value }).is_err() {
-			return; // (512 ahead of the host: dropped)
+			return false;
 		}
 		if let Some(hp) = self.host.get_extension::<HostParams>() {
 			hp.request_flush(&self.host);
 		}
+		true
+	}
+	/// the editor's thread: parameter k's value v (settled), shown as the value until the audio
+	/// thread applies it (gui_drain)
+	pub fn gui_set(&self, k: usize, v: f32) {
+		store_f32(&self.gui_val[k], v);
+		if !self.gui_push(clap_sys::events::CLAP_EVENT_PARAM_VALUE, self.c().params()[k].id, v as f64) {
+			self.gui_shown(k, v); // (dropped: never applied)
+		}
+	}
+	/// the editor's value v of parameter k no longer shown (applied, or dropped), unless the editor
+	/// has set another since
+	fn gui_shown(&self, k: usize, v: f32) {
+		let _ = self.gui_val[k].compare_exchange(v.to_bits(), f32::NAN.to_bits(), Ordering::AcqRel, Ordering::Acquire);
 	}
 	/// the audio thread (or the flush): the editor's changes applied, and told to the host, at frame
 	/// 0; true if there were any
@@ -264,6 +277,9 @@ impl<'a> Shared<'a> {
 			match e.kind {
 				clap_sys::events::CLAP_EVENT_PARAM_VALUE => {
 					self.param(e.id, e.value);
+					if let Some(k) = self.index_of(e.id) {
+						self.gui_shown(k, e.value as f32);
+					}
 					let _ = out.try_push(ParamValueEvent::new(0, id, Pckn::match_all(), e.value));
 				}
 				clap_sys::events::CLAP_EVENT_PARAM_GESTURE_BEGIN => {

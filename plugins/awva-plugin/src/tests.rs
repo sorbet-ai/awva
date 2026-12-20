@@ -19,9 +19,15 @@ use clap_sys::plugin::clap_plugin;
 use clap_sys::process::{CLAP_PROCESS_SLEEP, clap_process, clap_process_status};
 use clap_sys::version::CLAP_VERSION;
 
+use awva_host::Component;
+
 use crate::Entry;
 
 pub static VA: EntryDescriptor = clack_plugin::clack_entry!(Entry, |_| Entry::new(&awva_va::awva_va_full));
+pub fn va() -> Component {
+	Component::new(&awva_va::awva_va_full).expect("va")
+}
+
 /// an event a test sends
 #[derive(Clone, Copy)]
 pub enum Ev {
@@ -279,11 +285,29 @@ impl Plug {
 		unsafe { (params.flush.expect("flush"))(self.p, &ins, &outs) };
 		out
 	}
+	pub fn value(&self, id: u32) -> f64 {
+		let params: &clap_plugin_params = self.ext(CLAP_EXT_PARAMS);
+		let mut v = f64::NAN;
+		// SAFETY: the extension's call
+		assert!(unsafe { (params.get_value.expect("get_value"))(self.p, id, &mut v) }, "a value for {id}");
+		v
+	}
 	/// the host's main-thread callback, if the plugin asked for one
 	pub fn callback(&self) {
 		if self.asked.callbacks.replace(0) > 0 {
 			// SAFETY: the plugin's call, on the main thread
 			unsafe { ((*self.p).on_main_thread.expect("on_main_thread"))(self.p) };
+		}
+	}
+	/// the shared part, as the editor has it (the plugin's own Rust side)
+	pub fn shared(&self) -> &crate::plugin::Shared<'static> {
+		// SAFETY: plugin_data is clack's PluginWrapper; its shared part lives as long as the plugin
+		unsafe {
+			clack_plugin::extensions::prelude::PluginWrapper::<crate::AwvaPlugin>::handle(self.p, |w| {
+				let s: *const crate::plugin::Shared<'_> = w.shared();
+				Ok(&*s.cast::<crate::plugin::Shared<'static>>())
+			})
+			.expect("the plugin's shared part")
 		}
 	}
 	pub fn voice_info(&self) -> clap_voice_info {
@@ -308,6 +332,13 @@ impl Drop for Plug {
 			(self.entry.deinit.expect("deinit"))();
 		}
 	}
+}
+
+/// a va parameter's index and id by its name
+pub fn param(name: &str) -> (usize, u32) {
+	let c = va();
+	let k = c.param_named(name).expect("a va parameter");
+	(k, c.params()[k].id)
 }
 
 #[test]
@@ -362,4 +393,20 @@ fn overlapping_notes_are_not_claimed() {
 	// (finding host-5) a newer note on a key ends the older one: not CLAP's overlapping notes
 	let p = Plug::new();
 	assert_eq!(p.voice_info().flags & clap_sys::ext::voice_info::CLAP_VOICE_INFO_SUPPORTS_OVERLAPPING_NOTES, 0);
+}
+
+#[test]
+fn a_value_the_editor_set_gives_way_to_the_hosts_next() {
+	// (finding host-2) the editor's value, applied, then the host's automation: the host reads its
+	// own value back, not the editor's for ever
+	let mut p = Plug::new();
+	assert!(p.activate(48000.0));
+	let (k, id) = param("res");
+	let s = p.shared();
+	s.gui_set(k, 0.75);
+	assert_eq!(p.value(id), 0.75, "the editor's, on its way");
+	let a = p.process(256, &[]);
+	assert!(a.out.contains(&Out::Value { id, v: 0.75 }), "told to the host");
+	p.process(256, &[Ev::Param { t: 0, id, v: 0.25 }]);
+	assert_eq!(p.value(id), 0.25, "the host's own");
 }

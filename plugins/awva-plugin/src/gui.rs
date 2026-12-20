@@ -116,8 +116,7 @@ impl crate::editor::Host for Link {
 	fn set(&mut self, i: i32, v: f32) {
 		let p = &self.s().c().params()[i as usize];
 		let v = settle(v as f64, p.min as f64, p.max as f64, p.kind) as f32;
-		crate::plugin::store_f32(&self.s().gui_val[i as usize], v);
-		self.s().gui_push(CLAP_EVENT_PARAM_VALUE, p.id, v as f64);
+		self.s().gui_set(i as usize, v);
 	}
 	fn end(&mut self, i: i32) {
 		self.s().gui_push(CLAP_EVENT_PARAM_GESTURE_END, self.id(i), 0.0);
