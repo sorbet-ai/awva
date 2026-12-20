@@ -34,6 +34,7 @@ use crate::audio::{AudioCallback, AudioConfig, AudioOut, AudioState, OutputDevic
 use crate::info::*;
 use crate::json::flag_of;
 #[cfg(feature = "testing")]
+#[cfg(feature = "testing")]
 use crate::json::{num_of, str_of};
 use crate::midi::{MidiIn, SLOTS, midi1_to_ump};
 use crate::platform::{AtomicF32, builtin_dir, make_dirs, now_ns};

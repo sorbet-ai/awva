@@ -53,14 +53,15 @@ pub struct Glitch {
 }
 
 /// an output endpoint, as devices() lists it (nothing opened): its id (WASAPI's endpoint id,
-/// CoreAudio's device UID, ALSA's PCM name), its name, its bus, the system's default, the rate a
-/// shared stream on it runs at (the system mixer's; 0 unknown)
+/// CoreAudio's device UID, ALSA's PCM name), its name, its bus, the system's default; a simulated
+/// one (the tests' fake list) its rate too, the rate its fake stream opens at
 #[derive(Clone, Debug, Default)]
 pub struct OutputDevice {
 	pub id: String,
 	pub name: String,
 	pub bus: Bus,
 	pub is_default: bool,
+	#[cfg(feature = "testing")]
 	pub rate: i32,
 }
 
@@ -624,6 +625,7 @@ impl AudioOut {
 				name: ioq::text(&d.name),
 				bus: Bus::of(d.bus),
 				is_default: d.is_default != 0,
+				#[cfg(feature = "testing")]
 				rate: d.shared_rate,
 			})
 			.collect()
