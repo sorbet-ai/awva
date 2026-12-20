@@ -151,14 +151,42 @@ struct Batched {
 
 const BATCH: usize = 2048;
 
+/// A port's messages to the audio thread: its ring's two ends, and a flag they share. The port's end
+/// (its one producer: the port's thread, or inject's): a full ring (the audio thread stalled) drops
+/// the message, and every one after it until the audio thread has taken what the ring held and
+/// ended every note (a Panic): a Note Off lost never leaves a note hanging.
+struct PortTx {
+	ring: Producer<MidiEv>,
+	lost: Arc<AtomicBool>,
+}
+/// the audio thread's end of a port
+struct PortRx {
+	ring: Consumer<MidiEv>,
+	lost: Arc<AtomicBool>,
+}
+
+fn port() -> (PortTx, PortRx) {
+	let (tx, rx) = ring::new(1024);
+	let lost = Arc::new(AtomicBool::new(false));
+	(PortTx { ring: tx, lost: lost.clone() }, PortRx { ring: rx, lost })
+}
+
+impl PortTx {
+	fn push(&mut self, e: MidiEv) {
+		if self.lost.load(Ordering::Acquire) || self.ring.push(e).is_err() {
+			self.lost.store(true, Ordering::Release);
+		}
+	}
+}
+
 /// the audio thread's (the UI thread's only while the audio is stopped)
 struct AudioSide {
 	/// the UI thread's commands
 	cmds: Consumer<Cmd>,
 	/// what goes back to the UI thread to be freed
 	rets: Producer<Ret>,
-	/// the MIDI: the ports' rings, then inject()'s
-	rings: Vec<Consumer<MidiEv>>,
+	/// the MIDI: the ports', then inject()'s
+	rings: Vec<PortRx>,
 	/// the samples as they go to the device, for the probe's thread
 	probe: Producer<(f32, f32)>,
 	player: Player,
@@ -244,11 +272,23 @@ impl Shared {
 		// MIDI: every ring's messages at their frames, in time order
 		let base = a.player.inst.as_ref().map_or(0, |i| i.frame());
 		let mut k = 0;
-		for ring in a.rings.iter_mut() {
+		let mut lost = false;
+		for port in a.rings.iter_mut() {
+			// (a port that lost messages: once what its ring held is taken, it may push again; nothing
+			// it pushes before that)
+			let was_lost = port.lost.load(Ordering::Acquire);
+			let mut taken = false;
 			while k < BATCH {
-				let Some(e) = ring.pop() else { break };
+				let Some(e) = port.ring.pop() else {
+					taken = true;
+					break;
+				};
 				a.batch[k] = Batched { ns: e.ns, seq: k as u32, w: e.w };
 				k += 1;
+			}
+			if was_lost && taken {
+				lost = true;
+				port.lost.store(false, Ordering::Release);
 			}
 		}
 		// (in arrival order, across the ports; a port's own in its order: the keys are unique, so the
@@ -267,6 +307,9 @@ impl Shared {
 			self.lat_sum.fetch_add(us, Ordering::Relaxed);
 			self.lat_min.fetch_min(us, Ordering::Relaxed);
 			self.lat_max.fetch_max(us, Ordering::Relaxed);
+		}
+		if lost {
+			a.player.panic(); // (every note ended: one whose Note Off was lost among them)
 		}
 		let res = a.player.render(l, r);
 		self.peak_l.max(res.peak_l);
@@ -341,9 +384,9 @@ pub struct Core {
 	/// what the audio thread gives back, to be freed here
 	rets: Consumer<Ret>,
 	/// the MIDI ports' rings, until MIDI starts (its sink has them then)
-	midi_rings: Vec<Producer<MidiEv>>,
+	midi_rings: Vec<PortTx>,
 	/// inject()'s ring
-	inject: Producer<MidiEv>,
+	inject: PortTx,
 	/// the probe's samples, until its thread starts
 	probe: Option<Consumer<(f32, f32)>>,
 	start_ns: u64,
@@ -386,7 +429,7 @@ impl Core {
 		}
 		let (cmds, cmds_rx) = ring::new(1024);
 		let (rets_tx, rets) = ring::new(1024);
-		let (mut midi_rings, rings): (Vec<_>, Vec<_>) = (0..=SLOTS).map(|_| ring::new(1024)).unzip();
+		let (mut midi_rings, rings): (Vec<_>, Vec<_>) = (0..=SLOTS).map(|_| port()).unzip();
 		let inject = midi_rings.pop().expect("SLOTS + 1 rings");
 		let (probe_tx, probe) = ring::new(1 << 17);
 		let shared = Arc::new(Shared {
@@ -552,12 +595,12 @@ impl Core {
 			midi.set_disabled(self.settings.midi_off.clone());
 			let sh = self.shared.clone();
 			// (each slot's calls come from one thread at a time: its lock is never contended)
-			let rings: Vec<Mutex<Producer<MidiEv>>> = std::mem::take(&mut self.midi_rings).into_iter().map(Mutex::new).collect();
+			let rings: Vec<Mutex<PortTx>> = std::mem::take(&mut self.midi_rings).into_iter().map(Mutex::new).collect();
 			midi.start(Box::new(move |slot, w, ns| {
 				let mut e = MidiEv { ns, w: [0; 4] };
 				let n = w.len().min(4);
 				e.w[..n].copy_from_slice(&w[..n]);
-				let _ = rings[slot].lock().unwrap_or_else(|e| e.into_inner()).push(e);
+				rings[slot].lock().unwrap_or_else(|e| e.into_inner()).push(e);
 				sh.midi_count.fetch_add(1, Ordering::Relaxed);
 			}));
 			self.midi = Some(midi);
@@ -865,7 +908,7 @@ impl Core {
 			let n = ump_words(w[i]).min(w.len() - i);
 			let mut e = MidiEv { ns: t, w: [0; 4] };
 			e.w[..n].copy_from_slice(&w[i..i + n]);
-			let _ = self.inject.push(e);
+			self.inject.push(e);
 			self.shared.midi_count.fetch_add(1, Ordering::Relaxed);
 			i += n;
 		}

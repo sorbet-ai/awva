@@ -22,6 +22,7 @@
 //     another rate while it plays, a note at once; a rate it doesn't take refused, the sound playing
 //     on; no restart counted as an xrun
 //   - the controller's MPE setup kept over a Panic and a rate change
+//   - a MIDI ring that overflows leaves no note hanging
 // The core is one per process: the checks that start it run in order, in one test.
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -727,12 +728,31 @@ fn setup_kept_checks(builtin: &Path, scratch: &Path) {
 	}
 }
 
-/// an audio thread that isn't taking commands (a null sink waking every 10 s), its command ring
-/// filled: an engine chosen then is refused, and the sound is still the engine playing (its instance
-/// alive: the UI's view of it is read)
+/// a port's ring overflowing (3000 messages at once, its ring holds 1024): the Note Off at the end
+/// is lost with the rest, and no note hangs (the notes ended); the port plays again after it
+fn overflow_checks(builtin: &Path, scratch: &Path) {
+	let mut core = start(serde_json::json!({
+		"no_audio": true, "midi": false, "settings": "", "builtin_dir": builtin, "engines_dir": scratch.join("none"),
+	}));
+	core.select_engine("builtin:sine").expect("sine plays");
+	let mut w = vec![0x2091_3c64]; // (Note On, member channel 2)
+	w.extend((0..3000u32).map(|k| 0x20d1_0000 | (k % 128) << 8)); // (its pressure)
+	w.push(0x2081_3c40); // (its Note Off)
+	core.ump(&w);
+	std::thread::sleep(Duration::from_millis(500));
+	let left = core.status().voices;
+	core.ump(&[0x2092_4064]);
+	assert!(left == 0 && sounds_at_once(&mut core), "a ring that overflowed leaves no note hanging ({left} voices), and plays on");
+	core.stop();
+}
+
+/// an audio thread that isn't taking commands (an endpoint waking every 10 s at most), its command
+/// ring filled: an engine chosen then is refused, and the sound is still the engine playing (its
+/// instance alive: the UI's view of it is read)
 fn stalled_audio_checks(builtin: &Path, scratch: &Path) {
 	let mut core = start(serde_json::json!({
-		"no_audio": true, "midi": false, "settings": "", "builtin_dir": builtin, "engines_dir": scratch.join("none"), "null_period": 480000,
+		"no_audio": true, "midi": false, "settings": "", "builtin_dir": builtin, "engines_dir": scratch.join("none"),
+		"simulate_bus": "usb", "simulate_wake_ms": 10000,
 	}));
 	core.select_engine("builtin:sine").expect("sine plays");
 	std::thread::sleep(Duration::from_millis(100)); // (past the stream's first wake-up)
@@ -772,5 +792,6 @@ fn the_core_and_its_audio_and_packages() {
 	stalled_audio_checks(&b, &s);
 	rate_checks(&b, &s);
 	setup_kept_checks(&b, &s);
+	overflow_checks(&b, &s);
 	let _ = std::fs::remove_dir_all(&s);
 }
