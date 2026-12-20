@@ -517,6 +517,34 @@ fn svf_hz(hz: f32, sr: f32, q: f32) -> SvfCoef {
 }
 
 impl Accordion {
+	/// every voice and the instrument's state as init() leaves them: silence (the parameters, their
+	/// smoothed copy and the preset are the sound's, kept)
+	fn silence(&mut self) {
+		self.g = INSTRUMENT_AT_REST;
+		self.bel = 0.0;
+		self.rev_g = 1.0;
+		self.rev_t = -1.0;
+		self.dir = 0;
+		self.pedal_dn = 0;
+		self.shake_arm = 1;
+		self.shake_t = 1.0;
+		self.rng = 0x2545_F491;
+		self.nseed = 0;
+		self.up = [0.0; NBUS];
+		self.chs = [[0.0; 2]; NBUS];
+		self.cas = [[0.0; 2]; NBUS];
+		self.bus = [[0.0; BLOCK]; NBUS];
+		self.gr1 = [0.0; 2];
+		self.gr2 = [0.0; 2];
+		for (v, (c, s)) in self.vc.iter_mut().zip(self.vs.iter_mut()).enumerate() {
+			*c = NOTE_AT_REST;
+			s.seed = 0;
+			s.lrng = 0x1656_67B1u32.wrapping_mul(v as u32 + 7).wrapping_add(4242);
+			s.note = 69.0;
+			reset_voice(s);
+		}
+	}
+
 	/// p, as a preset leaves it, takes effect (index: the factory preset, -1 a preset by name).
 	/// With notes sounding they glide into it: the DSP follows the parameters through its smoothed
 	/// copy (~55 ms), so registers cross-fade instead of stepping; when silent it switches at once.
@@ -875,40 +903,14 @@ unsafe impl Engine for Accordion {
 		self.fade_blocks = blocks48(FADE_BLOCKS, self.r48);
 		self.inv_sr = 1.0 / self.sr;
 		self.nvoices = voices;
-		self.g = INSTRUMENT_AT_REST;
-		self.bel = 0.0;
-		self.rev_g = 1.0;
-		self.rev_t = -1.0;
-		self.dir = 0;
-		self.pedal_dn = 0;
-		self.shake_arm = 1;
-		self.shake_t = 1.0;
-		self.rng = 0x2545_F491;
-		self.nseed = 0;
-		self.up = [0.0; NBUS];
-		self.chs = [[0.0; 2]; NBUS];
-		self.cas = [[0.0; 2]; NBUS];
-		self.bus = [[0.0; BLOCK]; NBUS];
-		self.gr1 = [0.0; 2];
-		self.gr2 = [0.0; 2];
-		for (v, (c, s)) in self.vc.iter_mut().zip(self.vs.iter_mut()).enumerate() {
-			*c = NOTE_AT_REST;
-			s.seed = 0;
-			s.lrng = 0x1656_67B1u32.wrapping_mul(v as u32 + 7).wrapping_add(4242);
-			s.note = 69.0;
-			reset_voice(s);
-		}
+		self.silence();
 		self.set_preset(DEFAULT_PRESET as i32);
 	}
 
 	fn reset(&mut self) {
-		// (adapter.h reset: init again, the preset and the parameters kept)
-		let saved = self.p;
-		let pr = self.preset;
-		let (sr, nv) = (self.sr as i32, self.nvoices);
-		self.init(core::ptr::null_mut(), core::ptr::null_mut(), sr, nv);
-		self.set_preset(pr);
-		self.p = saved;
+		// (no voice sounds: the sound as the parameters say at once, the preset kept)
+		self.silence();
+		self.params_loaded(self.preset);
 	}
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
@@ -1108,5 +1110,10 @@ mod tests {
 			let t = tau(rate);
 			assert!((t / t48 - 1.0).abs() < 0.02, "{rate} Hz: {t} s against {t48} s");
 		}
+	}
+
+	#[test]
+	fn presets_and_reset() {
+		awva_component::check::presets_and_reset::<super::Accordion>();
 	}
 }

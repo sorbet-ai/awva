@@ -4,8 +4,10 @@
 //! only). They drive the component through its C functions, as a host does.
 extern crate std;
 use crate::abi::{NscComponent, NscConfig};
-use awva_dsp::{BLOCK, INSTRUMENT_AT_REST, NOTE_AT_REST};
+use crate::engine::Engine;
+use awva_dsp::{BLOCK, INSTRUMENT_AT_REST, InstrumentControls, NOTE_AT_REST, NoteControls, write_param};
 use core::ffi::c_void;
+use std::boxed::Box;
 use std::vec::Vec;
 
 /// n bytes, 64-byte aligned (as a host places a region), each `fill` (-1: a fixed random pattern)
@@ -58,30 +60,44 @@ impl<'a> Instance<'a> {
 			unsafe { (self.c.set_preset)(h, preset) };
 		}
 	}
-	/// seconds of a phrase: every voice a note, pressed, timbre moving, released at 70%
+	/// seconds of a phrase (phrase())
 	fn play(&mut self, rate: i32, voices: usize, seconds: f32) -> Vec<f32> {
-		let blocks = (seconds * rate as f32 / BLOCK as f32) as usize;
-		let mut out = Vec::with_capacity(blocks * BLOCK);
-		let mut vc = std::vec![NOTE_AT_REST; voices];
-		let g = INSTRUMENT_AT_REST;
-		let mut buf = [0.0f32; BLOCK];
-		for b in 0..blocks {
-			let t = b as f32 / blocks as f32;
-			for (v, c) in vc.iter_mut().enumerate() {
-				c.pitch = 48.0 + 5.0 * v as f32;
-				let p = if t < 0.7 { (t * 8.0).min(0.8) } else { 0.0 };
-				c.pressure_rate = p - c.pressure;
-				c.pressure = p;
-				c.timbre = (t * 6.0 - 1.0).clamp(-1.0, 1.0);
-				c.velocity = 0.7;
-				c.gate = (p > 0.0) as u8;
-			}
+		let (c, h) = (self.c, self.hot.ptr());
+		phrase(rate, voices, seconds, |vc, g, buf| {
 			let o = [buf.as_mut_ptr()];
-			unsafe { (self.c.process_voices)(self.hot.ptr(), vc.as_ptr(), &g, o.as_ptr()) };
-			out.extend_from_slice(&buf);
-		}
-		out
+			unsafe { (c.process_voices)(h, vc.as_ptr(), g, o.as_ptr()) };
+		})
 	}
+}
+
+/// seconds of a phrase, block by block through `process`: every voice a note, pressed, timbre
+/// moving, released at 70%
+fn phrase(
+	rate: i32,
+	voices: usize,
+	seconds: f32,
+	mut process: impl FnMut(&[NoteControls], &InstrumentControls, &mut [f32; BLOCK]),
+) -> Vec<f32> {
+	let blocks = (seconds * rate as f32 / BLOCK as f32) as usize;
+	let mut out = Vec::with_capacity(blocks * BLOCK);
+	let mut vc = std::vec![NOTE_AT_REST; voices];
+	let g = INSTRUMENT_AT_REST;
+	let mut buf = [0.0f32; BLOCK];
+	for b in 0..blocks {
+		let t = b as f32 / blocks as f32;
+		for (v, c) in vc.iter_mut().enumerate() {
+			c.pitch = 48.0 + 5.0 * v as f32;
+			let p = if t < 0.7 { (t * 8.0).min(0.8) } else { 0.0 };
+			c.pressure_rate = p - c.pressure;
+			c.pressure = p;
+			c.timbre = (t * 6.0 - 1.0).clamp(-1.0, 1.0);
+			c.velocity = 0.7;
+			c.gate = (p > 0.0) as u8;
+		}
+		process(&vc, &g, &mut buf);
+		out.extend_from_slice(&buf);
+	}
+	out
 }
 
 /// engine.h init_writes_memory: init() over regions of any bytes leaves the bytes it leaves over
@@ -104,5 +120,124 @@ pub fn init_writes_memory(c: &NscComponent) {
 			let out = m.play(rate, voices as usize, 2.0);
 			assert!(out.iter().zip(&ref_out).all(|(a, b)| a.to_bits() == b.to_bits()), "preset {p}, fill {fill}: the same samples");
 		}
+	}
+}
+
+/// an engine as a host holds it: zeroed, its regions zero-filled
+struct Held<E: Engine> {
+	e: Box<E>,
+	stream: Region,
+	bulk: Region,
+}
+impl<E: Engine> Held<E> {
+	fn new(rate: i32, voices: usize) -> Held<E> {
+		let layout = std::alloc::Layout::new::<E>();
+		// SAFETY: an Engine is plain data: zeroed memory is a value (engine.rs)
+		let e = unsafe { Box::from_raw(std::alloc::alloc_zeroed(layout) as *mut E) };
+		let mut h =
+			Held { e, stream: Region::new(core::mem::size_of::<E::Stream>(), 0), bulk: Region::new(core::mem::size_of::<E::Bulk>(), 0) };
+		let (s, b) = (h.stream.ptr() as *mut E::Stream, h.bulk.ptr() as *mut E::Bulk);
+		h.e.init(s, b, rate, voices);
+		h
+	}
+	fn play(&mut self, rate: i32, seconds: f32) -> Vec<f32> {
+		let e = &mut self.e;
+		phrase(rate, e.voices(), seconds, |vc, g, buf| e.process(vc, g, buf))
+	}
+	/// seconds of silence: no note
+	fn quiet(&mut self, rate: i32, seconds: f32) {
+		let vc = std::vec![NOTE_AT_REST; self.e.voices()];
+		let mut buf = [0.0f32; BLOCK];
+		for _ in 0..(seconds * rate as f32 / BLOCK as f32) as usize {
+			self.e.process(&vc, &INSTRUMENT_AT_REST, &mut buf);
+		}
+	}
+}
+
+/// A preset and reset() as hosts use them (engine.rs):
+/// - a factory preset set while silent takes effect at once: whatever preset was before it (a
+///   second of silence before the change), the engine plays the same samples (no glide from it);
+/// - reset() is back to silence with the preset and the parameters kept: an engine reset after a
+///   phrase has the preset and every parameter it had, and plays the phrase bit for bit as one
+///   fresh from init with them loaded at once (no glide from another preset or from its own
+///   earlier values, nothing of the phrase left). For the first and the last factory preset,
+///   values loaded by name (index -1), and live writes of those values after the last preset.
+pub fn presets_and_reset<E: Engine>() {
+	let (rate, voices) = (48000, E::INFO.max_voices.min(10) as usize);
+	let last = E::PRESETS.len() as i32 - 1;
+	for k in [0, last].into_iter().filter(|_| last > 0) {
+		let mut a = Held::<E>::new(rate, voices);
+		a.e.set_preset(k);
+		a.quiet(rate, 1.0);
+		a.e.set_preset(k);
+		let mut b = Held::<E>::new(rate, voices);
+		b.e.set_preset(if k == 0 { last } else { 0 });
+		b.quiet(rate, 1.0);
+		b.e.set_preset(k);
+		let (ra, rb) = (a.play(rate, 2.0), b.play(rate, 2.0));
+		let first = ra.iter().zip(&rb).position(|(x, y)| x.to_bits() != y.to_bits());
+		assert!(first.is_none(), "preset {k} set while silent: as at once (first difference at sample {first:?})");
+	}
+	// the last preset's values (the defaults without presets), each moved by a quarter of its range
+	let values: Vec<f32> = {
+		let mut h = Held::<E>::new(rate, voices);
+		h.e.set_preset(last.max(0));
+		E::PARAMS
+			.iter()
+			.enumerate()
+			.map(|(i, d)| {
+				let (mut v, x) = (h.e.param(i), 0.25 * (d.max - d.min));
+				let to = if v + x <= d.max { v + x } else { v - x };
+				write_param(d, &mut v, to);
+				v
+			})
+			.collect()
+	};
+	#[derive(Clone, Copy, Debug)]
+	enum Case {
+		Preset(i32),
+		ByName,
+		Edits,
+	}
+	let mut cases = std::vec![Case::ByName, Case::Edits];
+	if last >= 0 {
+		cases.extend([Case::Preset(0), Case::Preset(last)]);
+	}
+	for case in cases {
+		// a: fresh from init with the sound loaded at once; b: the same sound (written live for
+		// Edits), a phrase, reset()
+		let mut a = Held::<E>::new(rate, voices);
+		let mut b = Held::<E>::new(rate, voices);
+		match case {
+			Case::Preset(k) => {
+				a.e.set_preset(k);
+				b.e.set_preset(k);
+			}
+			Case::ByName => {
+				a.e.load_params(&values, -1);
+				b.e.load_params(&values, -1);
+			}
+			Case::Edits => {
+				a.e.set_preset(last.max(0));
+				a.e.load_params(&values, a.e.preset());
+				b.e.set_preset(last.max(0));
+				for (i, v) in values.iter().enumerate() {
+					b.e.set_param(i, *v);
+				}
+			}
+		}
+		assert!(b.play(rate, 2.0).iter().any(|x| *x != 0.0), "{case:?}: the phrase sounds");
+		b.e.reset();
+		assert_eq!(b.e.active_voices(), 0, "{case:?}: silent after reset()");
+		assert_eq!(b.e.preset(), a.e.preset(), "{case:?}: the preset kept");
+		if let Case::ByName = case {
+			assert_eq!(b.e.preset(), -1, "{case:?}: a preset by name stays one");
+		}
+		for i in 0..E::PARAMS.len() {
+			assert_eq!(b.e.param(i).to_bits(), a.e.param(i).to_bits(), "{case:?}: parameter {i} kept");
+		}
+		let (ra, rb) = (a.play(rate, 2.0), b.play(rate, 2.0));
+		let first = ra.iter().zip(&rb).position(|(x, y)| x.to_bits() != y.to_bits());
+		assert!(first.is_none(), "{case:?}: after reset() the phrase as from init (first difference at sample {first:?})");
 	}
 }

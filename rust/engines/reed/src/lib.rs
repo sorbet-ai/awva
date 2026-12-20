@@ -680,6 +680,27 @@ const fn rt(rate: i32, cents: f32) -> RateTolerance {
 	RateTolerance { rate, cents, may_not_sound: false, why: RATE_FAULT }
 }
 
+impl Reed {
+	/// every voice and the instrument's state as init() leaves them: silence (the parameters are the
+	/// sound's, kept)
+	fn silence(&mut self) {
+		self.g = INSTRUMENT_AT_REST;
+		self.shake = 0.0;
+		self.dc1 = 0.0;
+		self.dcx = 0.0;
+		self.mix = [0.0; BLOCK];
+		// SAFETY: the host's bulk region, the engine's until the next init
+		let b = unsafe { &mut *self.bulk };
+		for (v, ((s, c), (main, tube))) in
+			self.vs.iter_mut().zip(self.vc.iter_mut()).zip(b.main.iter_mut().zip(b.tube.iter_mut())).enumerate()
+		{
+			*c = NOTE_AT_REST;
+			s.note_prev = 69.0;
+			reset_voice(s, v, main, tube);
+		}
+	}
+}
+
 // SAFETY: plain data (numbers, arrays and structs of them, a raw pointer): zeroed memory is a value
 unsafe impl Engine for Reed {
 	const INFO: EngineInfo = EngineInfo {
@@ -720,31 +741,13 @@ unsafe impl Engine for Reed {
 		self.sr = sample_rate as f32;
 		self.st = Steps::at(r48(self.sr));
 		self.nvoices = voices;
-		self.g = INSTRUMENT_AT_REST;
-		self.shake = 0.0;
 		self.growl_from = GTH;
 		self.life = LIFE_DEFAULT;
-		self.dc1 = 0.0;
-		self.dcx = 0.0;
-		self.mix = [0.0; BLOCK];
-		// SAFETY: the host's bulk region, the engine's until the next init
-		let b = unsafe { &mut *bulk };
-		for (v, ((s, c), (main, tube))) in
-			self.vs.iter_mut().zip(self.vc.iter_mut()).zip(b.main.iter_mut().zip(b.tube.iter_mut())).enumerate()
-		{
-			*c = NOTE_AT_REST;
-			s.note_prev = 69.0;
-			reset_voice(s, v, main, tube);
-		}
+		self.silence();
 	}
 
 	fn reset(&mut self) {
-		// (adapter.h reset: init again, the parameters kept)
-		let saved = [self.growl_from, self.life];
-		let (bulk, sr, nv) = (self.bulk, self.sr as i32, self.nvoices);
-		self.init(core::ptr::null_mut(), bulk, sr, nv);
-		self.growl_from = saved[0];
-		self.life = saved[1];
+		self.silence();
 	}
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
@@ -872,5 +875,10 @@ mod tests {
 			let f = corner(rate);
 			assert!((f / f48 - 1.0).abs() < 0.02, "{rate} Hz: {f} Hz against {f48} Hz");
 		}
+	}
+
+	#[test]
+	fn presets_and_reset() {
+		awva_component::check::presets_and_reset::<super::Reed>();
 	}
 }

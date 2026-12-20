@@ -1168,6 +1168,31 @@ fn svf_hz(hz: f32, sr: f32, q: f32) -> SvfCoef {
 }
 
 impl Wind {
+	/// every voice and the instrument's state as init() leaves them: silence (the parameters, their
+	/// smoothed copy and the preset are the sound's, kept)
+	fn silence(&mut self) {
+		self.g = INSTRUMENT_AT_REST;
+		self.shake = 0.0;
+		self.vph = 0.0;
+		self.hp_s = 0.0;
+		self.lp_s = 0.0;
+		self.f1s = SvfState { ic1: 0.0, ic2: 0.0 };
+		self.f2s = self.f1s;
+		self.nbs = self.f1s;
+		self.dc1 = 0.0;
+		self.dcx = 0.0;
+		self.mix = [0.0; BLOCK];
+		self.nmix = [0.0; BLOCK];
+		// SAFETY: the host's bulk region, the engine's until the next init
+		let b = unsafe { &mut *self.bulk };
+		for (v, ((c, s), (main, tube))) in
+			self.vc.iter_mut().zip(self.vs.iter_mut()).zip(b.main.iter_mut().zip(b.tube.iter_mut())).enumerate()
+		{
+			*c = NOTE_AT_REST;
+			s.note_prev = 69.0;
+			reset_voice(s, v, Some((main, tube)));
+		}
+	}
 	/// the instrument of p: its lowest note and tuning; a change of excitation kind silences the voices
 	fn instrument_changed(&mut self) {
 		let k = clampr(self.p[INSTRUMENT], 0.0, (NUM_INSTRUMENTS - 1) as f32) as usize;
@@ -1235,42 +1260,15 @@ unsafe impl Engine for Wind {
 		self.corr_sr = self.sr / 48000.0; // (exactly 1 at 48 kHz)
 		self.st = Steps::at(r48(self.sr));
 		self.nvoices = voices;
-		self.g = INSTRUMENT_AT_REST;
-		self.shake = 0.0;
-		self.vph = 0.0;
-		self.hp_s = 0.0;
-		self.lp_s = 0.0;
-		self.f1s = SvfState { ic1: 0.0, ic2: 0.0 };
-		self.f2s = self.f1s;
-		self.nbs = self.f1s;
-		self.dc1 = 0.0;
-		self.dcx = 0.0;
-		self.mix = [0.0; BLOCK];
-		self.nmix = [0.0; BLOCK];
-		// SAFETY: the host's bulk region, the engine's until the next init
-		let b = unsafe { &mut *bulk };
-		for (v, ((c, s), (main, tube))) in
-			self.vc.iter_mut().zip(self.vs.iter_mut()).zip(b.main.iter_mut().zip(b.tube.iter_mut())).enumerate()
-		{
-			*c = NOTE_AT_REST;
-			s.note_prev = 69.0;
-			reset_voice(s, v, Some((main, tube)));
-		}
 		self.kind = INSTRUMENTS[FACTORY[DEFAULT_PRESET][INSTRUMENT] as i32 as usize].kind;
+		self.silence();
 		self.set_preset(DEFAULT_PRESET as i32);
 	}
 
 	fn reset(&mut self) {
-		// (adapter.h reset: init again, the preset and the parameters kept)
-		let saved = self.p;
-		let pr = self.preset;
-		let (bulk, sr, nv) = (self.bulk, self.sr as i32, self.nvoices);
-		self.init(core::ptr::null_mut(), bulk, sr, nv);
-		self.set_preset(pr);
-		for (k, v) in saved.iter().enumerate() {
-			self.p[k] = *v;
-			self.changed(k);
-		}
+		// (no voice sounds: the sound as the parameters say at once, the preset kept)
+		self.silence();
+		self.params_loaded(self.preset);
 	}
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
@@ -1484,5 +1482,10 @@ mod tests {
 			let f = corner(rate);
 			assert!((f / f48 - 1.0).abs() < 0.02, "{rate} Hz: {f} Hz against {f48} Hz");
 		}
+	}
+
+	#[test]
+	fn presets_and_reset() {
+		awva_component::check::presets_and_reset::<super::Wind>();
 	}
 }

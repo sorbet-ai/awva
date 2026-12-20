@@ -161,13 +161,14 @@ TEST_CASE("reset: back to silence, preset and parameters kept, then as fresh") {
 		const Stats quiet = play(e, rest, blocks(0.2));
 		CHECK(quiet.peak < 2.5e-6f);
 		CHECK(e.active_voices() == 0);
-		// and from here exactly as a fresh engine with that preset and those values (made after
-		// this one is done: the independence of instances is a check of its own)
+		// and from here exactly as a fresh engine with that preset and those values loaded at once
+		// (no glide: nothing sounded since the reset; made after this one is done: the independence
+		// of instances is a check of its own)
 		Keys k1(e.voices());
 		std::vector<float> a, b;
 		play(e, k1, blocks(2.0), &a, [&](int n) { phrase(k1, n); });
 		sdk::Engine f = fresh(p);
-		for (int i = 0; i < f.num_params(); i++) f.set_param(i, want[static_cast<size_t>(i)]);
+		f.load_params(want.data(), p);
 		Keys k2(f.voices());
 		play(f, k2, blocks(0.2));
 		play(f, k2, blocks(2.0), &b, [&](int n) { phrase(k2, n); });

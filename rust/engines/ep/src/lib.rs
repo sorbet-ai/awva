@@ -1021,6 +1021,39 @@ fn process_voice(s: &mut VoiceState, c: &NoteControls, e: &Ctx, out: &mut [f32; 
 }
 
 impl Ep {
+	/// every voice and the instrument's state as init() leaves them: silence (the parameters, their
+	/// smoothed copy and the preset are the sound's, kept)
+	fn silence(&mut self) {
+		self.b1 = 0.0;
+		self.b2 = 0.0;
+		self.t1 = 0.0;
+		self.t2 = 0.0;
+		self.dc = 0.0;
+		self.wph1 = 0.0;
+		self.wph2 = 0.37;
+		self.wob = 0.0;
+		self.g = INSTRUMENT_AT_REST;
+		self.out = [0.0; BLOCK];
+		self.mix = [0.0; BLOCK];
+		for (v, (c, s)) in self.vc.iter_mut().zip(self.vs.iter_mut()).enumerate() {
+			*c = NOTE_AT_REST;
+			*s = VOICE_ZERO;
+			reset_voice(s);
+			s.note_prev = 69.0;
+			s.arm = 0;
+			s.rearm = 1;
+			s.held_prev = 0;
+			s.vpk = 0.0;
+			s.ppk = 0.0;
+			s.ty = 0.0;
+			s.ps = 0.0;
+			s.lrng = 0x1656_67B1u32.wrapping_mul(v as u32 + 7).wrapping_add(4242);
+			s.lva = 1.0;
+			s.lhd = 1.0;
+			s.lbt = 1.0;
+			s.ldc = 1.0;
+		}
+	}
 	/// derived master values (filters, grit); called after any parameter change
 	fn derive(&mut self) {
 		let ft = clampr(self.p[TONE], 200.0, 0.4 * self.sr);
@@ -1084,51 +1117,16 @@ unsafe impl Engine for Ep {
 		self.st = Steps::at(r48(self.sr));
 		self.w_hz = 6.2831853 / self.sr;
 		self.block_dt = BLOCK as f32 / self.sr;
-		self.b1 = 0.0;
-		self.b2 = 0.0;
-		self.t1 = 0.0;
-		self.t2 = 0.0;
-		self.dc = 0.0;
 		self.dc_c = 6.2831853 * 8.0 / self.sr; // 8 Hz DC blocker
-		self.wph1 = 0.0;
-		self.wph2 = 0.37;
-		self.wob = 0.0;
 		self.nvoices = voices;
-		self.g = INSTRUMENT_AT_REST;
-		self.out = [0.0; BLOCK];
-		self.mix = [0.0; BLOCK];
-		for (v, (c, s)) in self.vc.iter_mut().zip(self.vs.iter_mut()).enumerate() {
-			*c = NOTE_AT_REST;
-			*s = VOICE_ZERO;
-			reset_voice(s);
-			s.note_prev = 69.0;
-			s.arm = 0;
-			s.rearm = 1;
-			s.held_prev = 0;
-			s.vpk = 0.0;
-			s.ppk = 0.0;
-			s.ty = 0.0;
-			s.ps = 0.0;
-			s.lrng = 0x1656_67B1u32.wrapping_mul(v as u32 + 7).wrapping_add(4242);
-			s.lva = 1.0;
-			s.lhd = 1.0;
-			s.lbt = 1.0;
-			s.ldc = 1.0;
-		}
+		self.silence();
 		self.set_preset(DEFAULT_PRESET as i32);
 	}
 
 	fn reset(&mut self) {
-		// (adapter.h reset: init again, the preset and the parameters kept)
-		let saved = self.p;
-		let pr = self.preset;
-		let (sr, nv) = (self.sr as i32, self.nvoices);
-		self.init(core::ptr::null_mut(), core::ptr::null_mut(), sr, nv);
-		self.set_preset(pr);
-		for (k, v) in saved.iter().enumerate() {
-			self.p[k] = *v;
-			self.changed(k);
-		}
+		// (no voice sounds: the sound as the parameters say at once, the preset kept)
+		self.silence();
+		self.params_loaded(self.preset);
 	}
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
@@ -1313,5 +1311,10 @@ mod tests {
 			let t = tau(rate);
 			assert!((t / t48 - 1.0).abs() < 0.02, "{rate} Hz: {t} s against {t48} s");
 		}
+	}
+
+	#[test]
+	fn presets_and_reset() {
+		awva_component::check::presets_and_reset::<super::Ep>();
 	}
 }

@@ -726,6 +726,27 @@ fn process_voice(
 }
 
 impl Modal {
+	/// every voice and the instrument's state as init() leaves them: silence (the parameters, their
+	/// smoothed copy and the preset are the sound's, kept)
+	fn silence(&mut self) {
+		self.gyro = 0.0;
+		self.trem_phase = 0.0;
+		self.lim_gain = 1.0;
+		self.peak_prev = 0.0;
+		self.g = INSTRUMENT_AT_REST;
+		self.mix = [0.0; BLOCK];
+		self.delay = [0.0; BLOCK];
+		self.x = [0.0; BLOCK];
+		self.out = [0.0; BLOCK];
+		for (v, (c, s)) in self.vc.iter_mut().zip(self.vs.iter_mut()).enumerate() {
+			*c = NOTE_AT_REST;
+			reset_voice(s);
+			s.note_prev = 69.0;
+			s.pbase = 0.0;
+			s.rng = 0x9e37_79b9u32.wrapping_mul(v as u32 + 1);
+			s.active = 0;
+		}
+	}
 	/// the values derived from the parameters, after clamping every parameter into its range (NaN
 	/// becomes the minimum). Cheap; called after each live write and by set_preset.
 	fn params_changed(&mut self) {
@@ -821,38 +842,15 @@ unsafe impl Engine for Modal {
 		self.st = Steps::at(r48(self.sr));
 		self.inv_sr = 1.0 / self.sr;
 		self.w_hz = 6.2831853 / self.sr;
-		self.gyro = 0.0;
-		self.trem_phase = 0.0;
-		self.lim_gain = 1.0;
-		self.peak_prev = 0.0;
 		self.nvoices = voices;
-		self.g = INSTRUMENT_AT_REST;
-		self.mix = [0.0; BLOCK];
-		self.delay = [0.0; BLOCK];
-		self.x = [0.0; BLOCK];
-		self.out = [0.0; BLOCK];
-		for (v, (c, s)) in self.vc.iter_mut().zip(self.vs.iter_mut()).enumerate() {
-			*c = NOTE_AT_REST;
-			reset_voice(s);
-			s.note_prev = 69.0;
-			s.pbase = 0.0;
-			s.rng = 0x9e37_79b9u32.wrapping_mul(v as u32 + 1);
-			s.active = 0;
-		}
+		self.silence();
 		self.set_preset(DEFAULT_PRESET as i32);
 	}
 
 	fn reset(&mut self) {
-		// (adapter.h reset: init again, the preset and the parameters kept)
-		let saved = self.prm;
-		let p = self.preset;
-		let (sr, nv) = (self.sr as i32, self.nvoices);
-		self.init(core::ptr::null_mut(), core::ptr::null_mut(), sr, nv);
-		self.set_preset(p);
-		for (k, v) in saved.iter().enumerate() {
-			self.prm[k] = *v;
-			self.changed(k);
-		}
+		// (no voice sounds: the sound as the parameters say at once, the preset kept)
+		self.silence();
+		self.params_loaded(self.preset);
 	}
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
@@ -1034,5 +1032,10 @@ mod tests {
 			let t = tau(rate);
 			assert!((t / t48 - 1.0).abs() < 0.02, "{rate} Hz: {t} s against {t48} s");
 		}
+	}
+
+	#[test]
+	fn presets_and_reset() {
+		awva_component::check::presets_and_reset::<super::Modal>();
 	}
 }

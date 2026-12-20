@@ -529,9 +529,13 @@ TEST_CASE("reset: back to silence, the parameters and the preset kept, then as a
 		const Rendered quiet = render(in, {}, frames_of(0.2, rate));
 		CHECK(quiet.peak < 1e-5f);
 		const Rendered a = render(in, perf, frames_of(perf_seconds(), rate));
+		// (as a fresh instance with those values loaded at once: nothing sounded since the reset,
+		// so nothing glides)
 		Instance f;
 		start(f, rate, p);
-		for (int i = 0; i < d.num_params; i++) comp().set_param(f.state(), i, want[static_cast<size_t>(i)]);
+		const int np = d.num_params - 1; // (the engine's: "output", the last, is the component's)
+		REQUIRE(comp().load_values(f.state(), want.data(), np) == 1);
+		comp().set_param(f.state(), np, want[static_cast<size_t>(np)]);
 		(void)render(f, {}, frames_of(0.2, rate));
 		const Rendered b = render(f, perf, frames_of(perf_seconds(), rate));
 		CHECK(same_bits(a.out, b.out));

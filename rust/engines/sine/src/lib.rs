@@ -128,6 +128,22 @@ const fn p(name: &'static core::ffi::CStr, min: f32, max: f32, def: f32, text: a
 	ParamDesc { name, group: c"expression", min, max, kind: ParamKind::Continuous, def, text }
 }
 
+impl Sine {
+	/// every voice and the instrument's state as init() leaves them: silence (the parameters are the
+	/// sound's, kept)
+	fn silence(&mut self) {
+		self.g = INSTRUMENT_AT_REST;
+		for v in 0..self.nvoices {
+			self.vc[v] = NOTE_AT_REST;
+			let st = &mut self.vs[v];
+			st.c = 1.0;
+			st.s = 0.0;
+			st.amp = 0.0;
+			st.reset_expr();
+		}
+	}
+}
+
 // SAFETY: plain data (numbers and arrays of them): zeroed memory is a value
 unsafe impl Engine for Sine {
 	const INFO: EngineInfo = EngineInfo {
@@ -159,27 +175,15 @@ unsafe impl Engine for Sine {
 		self.sr = sample_rate as f32;
 		self.amp_coef = 1.0 / (1.0 + 0.005 * self.sr); // one-pole, about 5 ms
 		self.nvoices = voices;
-		self.g = INSTRUMENT_AT_REST;
 		// the expression's defaults (each at 0: the plain sine)
 		for (i, d) in Self::PARAMS.iter().enumerate() {
 			self.p[i] = d.def;
 		}
-		for v in 0..self.nvoices {
-			self.vc[v] = NOTE_AT_REST;
-			let st = &mut self.vs[v];
-			st.c = 1.0;
-			st.s = 0.0;
-			st.amp = 0.0;
-			st.reset_expr();
-		}
+		self.silence();
 	}
 
 	fn reset(&mut self) {
-		// (adapter.h reset: init again, the parameters kept)
-		let saved = self.p;
-		let (sr, nv) = (self.sr as i32, self.nvoices);
-		self.init(core::ptr::null_mut(), core::ptr::null_mut(), sr, nv);
-		self.p = saved;
+		self.silence();
 	}
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
@@ -327,4 +331,12 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 	}
 	#[cfg(not(target_arch = "arm"))]
 	loop {}
+}
+
+#[cfg(test)]
+mod tests {
+	#[test]
+	fn presets_and_reset() {
+		awva_component::check::presets_and_reset::<super::Sine>();
+	}
 }

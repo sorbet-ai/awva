@@ -1328,6 +1328,36 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 }
 
 impl Brass {
+	/// every voice and the instrument's state as init() leaves them: silence (the parameters, their
+	/// smoothed copy and the preset are the sound's, kept)
+	fn silence(&mut self) {
+		self.shake_pk = 0.0;
+		self.shake = 0.0;
+		self.dc = 0.0;
+		self.g = INSTRUMENT_AT_REST;
+		// SAFETY: the host's bulk region, the engine's until the next init
+		let bk = unsafe { &mut *self.bulk };
+		for (v, (s, bore)) in self.vs.iter_mut().zip(bk.bore.iter_mut()).enumerate() {
+			*s = VOICE_ZERO;
+			reset_voice(s, bore);
+			s.rng = 0x9E37_79B9u32.wrapping_mul(v as u32 + 1).wrapping_add(12345);
+			s.nrng = 0x85EB_CA6Bu32.wrapping_mul(v as u32 + 3).wrapping_add(999);
+			s.ph = s.rng.wrapping_mul(2_654_435_761);
+			s.ph2 = s.ph.wrapping_add(0x3000_0000);
+			s.vib_ph = 0.17 * v as f32;
+			s.vib_ph -= s.vib_ph as i32 as f32;
+			s.flut_ph = 0.31 * v as f32;
+			s.flut_ph -= s.flut_ph as i32 as f32;
+			s.lrng = 0x1656_67B1u32.wrapping_mul(v as u32 + 7).wrapping_add(4242);
+			growl::init(&mut s.gv, v as u32 + 5);
+			s.note_prev = 69.0;
+			s.active = 0;
+		}
+		let nv = self.nvoices;
+		for c in self.vc[..nv].iter_mut() {
+			*c = NOTE_AT_REST;
+		}
+	}
 	fn update_derived(&mut self) {
 		self.lv_c = svf_from_g(math::tan0(self.pi_sr * CTRL as f32 * fmin(self.p[LV_HZ], 400.0)), 0.5); // critically damped
 	}
@@ -1393,48 +1423,16 @@ unsafe impl Engine for Brass {
 		self.block_dt = BLOCK as f32 / sr;
 		self.st = Steps::at(r48(sr));
 		self.ty_c = svf_from_g(math::tan0(self.pi_sr * BLOCK as f32 * 12.0), 0.5); // 12 Hz
-		self.shake_pk = 0.0;
-		self.shake = 0.0;
-		self.dc = 0.0;
 		self.dc_c = 2.0 * 3.14159265 * 12.0 / sr;
 		self.nvoices = voices;
-		self.g = INSTRUMENT_AT_REST;
-		// SAFETY: the host's bulk region, the engine's until the next init
-		let bk = unsafe { &mut *bulk };
-		for (v, (s, bore)) in self.vs.iter_mut().zip(bk.bore.iter_mut()).enumerate() {
-			*s = VOICE_ZERO;
-			reset_voice(s, bore);
-			s.rng = 0x9E37_79B9u32.wrapping_mul(v as u32 + 1).wrapping_add(12345);
-			s.nrng = 0x85EB_CA6Bu32.wrapping_mul(v as u32 + 3).wrapping_add(999);
-			s.ph = s.rng.wrapping_mul(2_654_435_761);
-			s.ph2 = s.ph.wrapping_add(0x3000_0000);
-			s.vib_ph = 0.17 * v as f32;
-			s.vib_ph -= s.vib_ph as i32 as f32;
-			s.flut_ph = 0.31 * v as f32;
-			s.flut_ph -= s.flut_ph as i32 as f32;
-			s.lrng = 0x1656_67B1u32.wrapping_mul(v as u32 + 7).wrapping_add(4242);
-			growl::init(&mut s.gv, v as u32 + 5);
-			s.note_prev = 69.0;
-			s.active = 0;
-		}
-		let nv = self.nvoices;
-		for c in self.vc[..nv].iter_mut() {
-			*c = NOTE_AT_REST;
-		}
+		self.silence();
 		self.set_preset(DEFAULT_PRESET as i32);
 	}
 
 	fn reset(&mut self) {
-		// (adapter.h reset: init again, the preset and the parameters kept)
-		let saved = self.p;
-		let pr = self.preset;
-		let (bulk, sr, nv) = (self.bulk, self.sr as i32, self.nvoices);
-		self.init(core::ptr::null_mut(), bulk, sr, nv);
-		self.set_preset(pr);
-		for (k, v) in saved.iter().enumerate() {
-			self.p[k] = *v;
-			self.changed(k);
-		}
+		// (no voice sounds: the sound as the parameters say at once, the preset kept)
+		self.silence();
+		self.params_loaded(self.preset);
 	}
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
@@ -1692,5 +1690,10 @@ mod tests {
 			let t = tau(rate);
 			assert!((t / t48 - 1.0).abs() < 0.02, "{rate} Hz: {t} s against {t48} s");
 		}
+	}
+
+	#[test]
+	fn presets_and_reset() {
+		awva_component::check::presets_and_reset::<super::Brass>();
 	}
 }

@@ -837,6 +837,37 @@ fn process_voice(s: &mut VoiceState, c: &NoteControls, e: &Ctx, b: &mut Bufs) {
 }
 
 impl Va {
+	/// every voice and the instrument's state as init() leaves them: silence (the parameters, their
+	/// smoothed copy and the preset are the sound's, kept)
+	fn silence(&mut self) {
+		self.shake_pk = 0.0;
+		self.shake = 0.0;
+		self.gyro = 0.0;
+		self.dc = 0.0;
+		self.g = INSTRUMENT_AT_REST;
+		for (v, s) in self.vs.iter_mut().enumerate() {
+			*s = VOICE_ZERO;
+			reset_voice(s);
+			s.rng = 0x9E37_79B9u32.wrapping_mul(v as u32 + 1).wrapping_add(12345);
+			s.lrng = 0x1656_67B1u32.wrapping_mul(v as u32 + 7).wrapping_add(4242);
+			s.lac = 1.0;
+			s.lat = 1.0;
+			// free running analog oscillators: different start phases per voice
+			s.ph_a = s.rng.wrapping_mul(2_654_435_761);
+			s.ph_b = s.ph_a;
+			s.ph_c = s.rng.wrapping_mul(40503);
+			s.vib_ph = 0.13 * v as f32;
+			s.vib_ph -= s.vib_ph as i32 as f32;
+			s.pwm_ph = 0.29 * v as f32;
+			s.pwm_ph -= s.pwm_ph as i32 as f32;
+			s.note_prev = 69.0;
+			s.active = 0;
+		}
+		let nv = self.nvoices;
+		for c in self.vc[..nv].iter_mut() {
+			*c = NOTE_AT_REST;
+		}
+	}
 	/// values derived from the parameters (rates are not smoothed: they cannot click)
 	fn update_derived(&mut self) {
 		self.vib_inc = self.p[VIB_HZ] * self.block_dt;
@@ -909,49 +940,16 @@ unsafe impl Engine for Va {
 		self.block_dt = BLOCK as f32 / sr;
 		self.st = Steps::at(r48(sr));
 		self.ty_c = svf_from_g(math::tan0(self.pi_sr * BLOCK as f32 * 12.0), 0.5); // 12 Hz
-		self.shake_pk = 0.0;
-		self.shake = 0.0;
-		self.gyro = 0.0;
-		self.dc = 0.0;
 		self.dc_c = 2.0 * 3.14159265 * 12.0 / sr; // 12 Hz
 		self.nvoices = voices;
-		self.g = INSTRUMENT_AT_REST;
-		for (v, s) in self.vs.iter_mut().enumerate() {
-			*s = VOICE_ZERO;
-			reset_voice(s);
-			s.rng = 0x9E37_79B9u32.wrapping_mul(v as u32 + 1).wrapping_add(12345);
-			s.lrng = 0x1656_67B1u32.wrapping_mul(v as u32 + 7).wrapping_add(4242);
-			s.lac = 1.0;
-			s.lat = 1.0;
-			// free running analog oscillators: different start phases per voice
-			s.ph_a = s.rng.wrapping_mul(2_654_435_761);
-			s.ph_b = s.ph_a;
-			s.ph_c = s.rng.wrapping_mul(40503);
-			s.vib_ph = 0.13 * v as f32;
-			s.vib_ph -= s.vib_ph as i32 as f32;
-			s.pwm_ph = 0.29 * v as f32;
-			s.pwm_ph -= s.pwm_ph as i32 as f32;
-			s.note_prev = 69.0;
-			s.active = 0;
-		}
-		let nv = self.nvoices;
-		for c in self.vc[..nv].iter_mut() {
-			*c = NOTE_AT_REST;
-		}
+		self.silence();
 		self.set_preset(DEFAULT_PRESET as i32);
 	}
 
 	fn reset(&mut self) {
-		// (adapter.h reset: init again, the preset and the parameters kept)
-		let saved = self.p;
-		let pr = self.preset;
-		let (sr, nv) = (self.sr as i32, self.nvoices);
-		self.init(core::ptr::null_mut(), core::ptr::null_mut(), sr, nv);
-		self.set_preset(pr);
-		for (k, v) in saved.iter().enumerate() {
-			self.p[k] = *v;
-			self.changed(k);
-		}
+		// (no voice sounds: the sound as the parameters say at once, the preset kept)
+		self.silence();
+		self.params_loaded(self.preset);
 	}
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
@@ -1137,5 +1135,10 @@ mod tests {
 		}
 		let after = (last - held) as f32 / bps;
 		assert!(after <= Va::INFO.tail_seconds, "silent {after} s after the release, the tail is {} s", Va::INFO.tail_seconds);
+	}
+
+	#[test]
+	fn presets_and_reset() {
+		awva_component::check::presets_and_reset::<super::Va>();
 	}
 }

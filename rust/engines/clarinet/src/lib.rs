@@ -1217,6 +1217,29 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 }
 
 impl Clarinet {
+	/// every voice and the instrument's state as init() leaves them: silence (the parameters, their
+	/// smoothed copy and the preset are the sound's, kept)
+	fn silence(&mut self) {
+		self.hist = [0.0; HIST];
+		self.t1 = 0.0;
+		self.t2 = 0.0;
+		self.dc = 0.0;
+		self.g = INSTRUMENT_AT_REST;
+		// SAFETY: the host's bulk region, the engine's until the next init
+		let b = unsafe { &mut *self.bulk };
+		for (v, s) in self.vs.iter_mut().enumerate() {
+			*s = VOICE_ZERO;
+			reset_voice(s, lines(b, v));
+			s.nrng = 0x85EB_CA6Bu32.wrapping_mul(v as u32 + 3).wrapping_add(999);
+			s.rng = 0x9E37_79B9u32.wrapping_mul(v as u32 + 1).wrapping_add(12345);
+			s.note_prev = 69.0;
+			s.active = 0;
+		}
+		let nv = self.nvoices;
+		for c in self.vc[..nv].iter_mut() {
+			*c = NOTE_AT_REST;
+		}
+	}
 	fn update_derived(&mut self) {
 		self.lv_c = svf_from_g(math::tan0(self.pi_sr * CTRL as f32 * clampr(self.p[LV_HZ], 1.0, 400.0)), 0.5);
 	}
@@ -1329,7 +1352,6 @@ unsafe impl Engine for Clarinet {
 			3 => DEC3.len(),
 			_ => DEC4.len(),
 		} as i32;
-		self.hist = [0.0; HIST];
 		let sr = sample_rate as f32 * self.os as f32;
 		self.sr = sr;
 		self.dt = 1.0 / sr;
@@ -1338,40 +1360,16 @@ unsafe impl Engine for Clarinet {
 		self.glide_n = NoteGlide::blocks_for(GLIDE_S, sr, BLOCK as i32);
 		self.st = Steps::at(r48(sr));
 		self.ty_c = svf_from_g(math::tan0(self.pi_sr * BLOCK as f32 * 12.0), 0.5);
-		self.t1 = 0.0;
-		self.t2 = 0.0;
-		self.dc = 0.0;
 		self.dc_c = 2.0 * PI * 12.0 / sr;
 		self.nvoices = voices;
-		self.g = INSTRUMENT_AT_REST;
-		// SAFETY: the host's bulk region, the engine's until the next init
-		let b = unsafe { &mut *bulk };
-		for (v, s) in self.vs.iter_mut().enumerate() {
-			*s = VOICE_ZERO;
-			reset_voice(s, lines(b, v));
-			s.nrng = 0x85EB_CA6Bu32.wrapping_mul(v as u32 + 3).wrapping_add(999);
-			s.rng = 0x9E37_79B9u32.wrapping_mul(v as u32 + 1).wrapping_add(12345);
-			s.note_prev = 69.0;
-			s.active = 0;
-		}
-		let nv = self.nvoices;
-		for c in self.vc[..nv].iter_mut() {
-			*c = NOTE_AT_REST;
-		}
+		self.silence();
 		self.set_preset(DEFAULT_PRESET as i32);
 	}
 
 	fn reset(&mut self) {
-		// (adapter.h reset: init again, the preset and the parameters kept)
-		let saved = self.p;
-		let pr = self.preset;
-		let (bulk, sr, nv) = (self.bulk, (self.sr / self.os as f32) as i32, self.nvoices);
-		self.init(core::ptr::null_mut(), bulk, sr, nv);
-		self.set_preset(pr);
-		for (k, v) in saved.iter().enumerate() {
-			self.p[k] = *v;
-			self.changed(k);
-		}
+		// (no voice sounds: the sound as the parameters say at once, the preset kept)
+		self.silence();
+		self.params_loaded(self.preset);
 	}
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
@@ -1522,5 +1520,10 @@ mod tests {
 			let t = tau(rate);
 			assert!((t / t48 - 1.0).abs() < 0.02, "{rate} Hz: {t} s against {t48} s");
 		}
+	}
+
+	#[test]
+	fn presets_and_reset() {
+		awva_component::check::presets_and_reset::<super::Clarinet>();
 	}
 }

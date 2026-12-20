@@ -457,7 +457,7 @@ pub struct Bowed {
 	e_ph: [f32; 2],
 	/// tap delays at the end of the previous block (samples)
 	e_d: [f32; 2],
-	/// ramped section level
+	/// the section level at the end of the previous block (the next block ramps from it)
 	e_lvl: f32,
 	vs: [VoiceState; MAX_VOICES],
 	/// string output of the current voice
@@ -579,8 +579,7 @@ struct Steps {
 	timbre: f32,
 	body: f32,
 	dc: f32,
-	/// the section's level, the shake
-	ensemble: f32,
+	/// the shake
 	shake: f32,
 }
 
@@ -596,7 +595,6 @@ impl Steps {
 			timbre: step48(0.15, r48),
 			body: step48(0.005, r48),
 			dc: step48(0.016, r48),
-			ensemble: step48(0.2, r48),
 			shake: step48(0.3, r48),
 		}
 	}
@@ -1276,15 +1274,54 @@ fn process_voice(
 }
 
 impl Bowed {
+	/// every voice, the strings, the section and the instrument's state as init() leaves them:
+	/// silence (the parameters, their smoothed copy, the section's level and the preset are the
+	/// sound's, kept)
+	fn silence(&mut self) {
+		self.shake = 1.0;
+		self.g = INSTRUMENT_AT_REST;
+		self.ew = 0;
+		self.e_ph = [0.0, 0.43];
+		self.e_d = [600.0, 600.0];
+		// SAFETY: the host's regions, the engine's until the next init
+		let (st, bk) = unsafe { (&mut *self.stream, &mut *self.bulk) };
+		bk.ens.fill(0.0);
+		for (v, ((c, s), (neck, bridge))) in
+			self.vc.iter_mut().zip(self.vs.iter_mut()).zip(st.neck.iter_mut().zip(st.bridge.iter_mut())).enumerate()
+		{
+			*c = NOTE_AT_REST;
+			*s = VOICE_ZERO;
+			s.seed = 0x9e37_79b9u32.wrapping_mul(v as u32 + 1);
+			s.lrng = 0x1656_67B1u32.wrapping_mul(v as u32 + 7).wrapping_add(4242);
+			s.note_prev = 69.0;
+			s.note_body = 69.0;
+			s.dn = 100.0;
+			s.corr = 0.003;
+			s.dcr = 0.999;
+			s.vib_ph = 0.137 * v as f32 - (0.137 * v as f32) as i32 as f32;
+			reset_voice(s, neck, bridge);
+		}
+	}
+	/// p, as a preset leaves it, takes effect (index: the factory preset, -1 a preset by name).
+	/// Sounding voices continue with it: they glide in through the smoothed copy; when silent it
+	/// switches at once.
+	fn params_loaded(&mut self, index: i32) {
+		self.preset = index;
+		if !self.vs.iter().any(|s| s.active != 0) {
+			self.ps = self.p;
+			self.e_lvl = clampf(self.p[ENS], 0.0, 1.5);
+		}
+	}
 	/// section: two more players read from a delay of the mix, each with its own slow delay wander
 	/// (pitch wander = the delay's slope) and timing offset
 	fn process_section(&mut self, output: &mut [f32; BLOCK]) {
 		// SAFETY: the host's bulk region (init)
 		let ens = unsafe { &mut (*self.bulk).ens };
 		let p = &self.ps;
+		// the level follows the smoothed copy (its glide), a ramp across the block
 		let target = clampf(p[ENS], 0.0, 1.5);
 		let lvl0 = self.e_lvl;
-		self.e_lvl += self.st.ensemble * (target - self.e_lvl);
+		self.e_lvl = target;
 		let mut w = self.ew;
 		if lvl0 < 1e-4 && target <= 0.0 {
 			// solo: keep the delay line filled, nothing else
@@ -1369,43 +1406,15 @@ unsafe impl Engine for Bowed {
 		self.hp_k = 6.2831853 * 25.0 / self.sr; // DC blocker, 25 Hz
 		self.dc_k = 6.2831853 * 4.0 / self.sr; // loss filter DC path, 4 Hz
 		self.ts_k = 6.2831853 * 1300.0 / self.sr; // tone shelf corner
-		self.shake = 1.0;
 		self.nvoices = voices;
-		self.g = INSTRUMENT_AT_REST;
+		self.silence();
 		self.set_preset(DEFAULT_PRESET as i32);
-		self.ps = self.p;
-		self.ew = 0;
-		self.e_ph = [0.0, 0.43];
-		self.e_d = [600.0, 600.0];
-		self.e_lvl = self.p[ENS];
-		// SAFETY: the host's regions, the engine's until the next init
-		let (st, bk) = unsafe { (&mut *stream, &mut *bulk) };
-		bk.ens.fill(0.0);
-		for (v, ((c, s), (neck, bridge))) in
-			self.vc.iter_mut().zip(self.vs.iter_mut()).zip(st.neck.iter_mut().zip(st.bridge.iter_mut())).enumerate()
-		{
-			*c = NOTE_AT_REST;
-			*s = VOICE_ZERO;
-			s.seed = 0x9e37_79b9u32.wrapping_mul(v as u32 + 1);
-			s.lrng = 0x1656_67B1u32.wrapping_mul(v as u32 + 7).wrapping_add(4242);
-			s.note_prev = 69.0;
-			s.note_body = 69.0;
-			s.dn = 100.0;
-			s.corr = 0.003;
-			s.dcr = 0.999;
-			s.vib_ph = 0.137 * v as f32 - (0.137 * v as f32) as i32 as f32;
-			reset_voice(s, neck, bridge);
-		}
 	}
 
 	fn reset(&mut self) {
-		// (adapter.h reset: init again, the preset and the parameters kept)
-		let saved = self.p;
-		let pr = self.preset;
-		let (stream, bulk, sr, nv) = (self.stream, self.bulk, self.sr as i32, self.nvoices);
-		self.init(stream, bulk, sr, nv);
-		self.set_preset(pr);
-		self.p = saved;
+		// (no voice sounds: the sound as the parameters say at once, the preset kept)
+		self.silence();
+		self.params_loaded(self.preset);
 	}
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
@@ -1483,10 +1492,9 @@ unsafe impl Engine for Bowed {
 		self.preset
 	}
 	fn set_preset(&mut self, index: i32) {
-		// sounding voices continue with the new parameters: they glide in through the smoothed copy
 		let i = if index < 0 || index >= NUM_PRESETS as i32 { 0 } else { index as usize };
 		self.p = FACTORY[i];
-		self.preset = i as i32;
+		self.params_loaded(i as i32);
 	}
 	fn param(&self, i: usize) -> f32 {
 		self.p.get(i).copied().unwrap_or(0.0)
@@ -1498,7 +1506,7 @@ unsafe impl Engine for Bowed {
 		for (p, v) in self.p.iter_mut().zip(values) {
 			*p = *v;
 		}
-		self.preset = index;
+		self.params_loaded(index);
 	}
 }
 
@@ -1578,5 +1586,10 @@ mod tests {
 			let t = tau(rate);
 			assert!((t / t48 - 1.0).abs() < 0.02, "{rate} Hz: {t} s against {t48} s");
 		}
+	}
+
+	#[test]
+	fn presets_and_reset() {
+		awva_component::check::presets_and_reset::<super::Bowed>();
 	}
 }
