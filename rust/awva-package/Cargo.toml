@@ -12,4 +12,4 @@ name = "awva-package"
 path = "src/main.rs"
 
 [dependencies]
-awva-component = { path = "../awva-component" }
+awva-component = { path = "../awva-component", features = ["pc"] } # (pc: its preset reader, every host's)

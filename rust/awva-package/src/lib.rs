@@ -6,7 +6,7 @@
 //! component/include/nsc/package.h; the golden vectors (component/tests/packages/, written here)
 //! hold the two to the same verdicts in the same words, byte for byte.
 //!   format   the container, its checks, the relocator, the writer
-//!   json     the manifest's and the preset files' JSON (no dependency outside this workspace)
+//!   json     the manifest's JSON (no dependency outside this workspace)
 //!   pack     the packager's commands: module, host, package, show
 pub mod format;
 pub mod json;

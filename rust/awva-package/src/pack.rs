@@ -16,6 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use awva_component::preset::{self, Preset};
+
 use crate::format::*;
 use crate::json::{self, Value};
 
@@ -789,7 +791,8 @@ pub fn package(a: &PackageArgs) -> Res<String> {
 	m.set("images", Value::Arr(images.iter().map(|(t, _, _)| Value::str(t)).collect()));
 	m.set("format", Value::str(PACKAGE_FORMAT));
 	let manifest = m.pretty() + "\n";
-	// the presets, in name order: what every host's reader (awva/preset.h) refuses is refused here
+	// the presets, in name order: what every host's reader (awva/preset.h, awva-component's preset)
+	// refuses is refused here, by that reader
 	let mut presets: Vec<(String, PathBuf)> = Vec::new();
 	if let Some(dir) = &a.presets {
 		let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -803,15 +806,16 @@ pub fn package(a: &PackageArgs) -> Res<String> {
 	presets.extend(a.preset.iter().cloned());
 	presets.sort();
 	let mut texts = Vec::new();
+	let mut p = Box::new(Preset::new());
 	for (stem, f) in &presets {
 		let text = read(f)?;
-		let pj = std::str::from_utf8(&text).ok().and_then(|t| json::parse(t).ok()).ok_or_else(|| format!("{}: not JSON", f.display()))?;
-		if pj.get("format").and_then(Value::as_str) != Some("awva-preset/1") {
-			return Err(format!("{}: not an awva-preset/1 file", f.display()));
+		match preset::read(&text, &mut p) {
+			preset::Error::None => {}
+			preset::Error::NoFormat => return Err(format!("{}: not an awva-preset/1 file", f.display())),
+			e => return Err(format!("{}: not a preset ({})", f.display(), preset::error_name(e).to_string_lossy())),
 		}
-		let of = pj.get("engine").map(|e| e.get("id").and_then(Value::as_str).unwrap_or("None")).unwrap_or("None");
-		if of != id || !matches!(pj.get("engine"), Some(Value::Obj(_))) {
-			return Err(format!("{}: a preset of {of}, the package is {id}", f.display()));
+		if !p.engine.is(id.as_bytes()) {
+			return Err(format!("{}: a preset of {}, the package is {id}", f.display(), String::from_utf8_lossy(p.engine.as_bytes())));
 		}
 		texts.push((stem.clone(), text));
 	}
@@ -894,6 +898,52 @@ pub fn show(path: &Path) -> Res<String> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// a fresh folder for one test, in the system's temporary folder
+	fn scratch(name: &str) -> PathBuf {
+		let d = std::env::temp_dir().join(format!("awva-package-{}-{name}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&d);
+		std::fs::create_dir_all(&d).expect("a folder");
+		d
+	}
+
+	/// a presets-only package of "x" with these preset files (stem, text)
+	fn presets_package(name: &str, files: &[(&str, &str)]) -> Res<String> {
+		let d = scratch(name);
+		let mut preset = Vec::new();
+		for (stem, text) in files {
+			let f = d.join(format!("{stem}.preset.json"));
+			std::fs::write(&f, text).expect("written");
+			preset.push((stem.to_string(), f));
+		}
+		let a = PackageArgs {
+			out: d.join("x.awvapkg"),
+			images: Vec::new(),
+			manifest: None,
+			engine: Some("x".into()),
+			label: None,
+			awva: None,
+			presets: None,
+			preset,
+		};
+		package(&a)
+	}
+
+	#[test]
+	fn a_preset_every_host_refuses_is_refused() {
+		let ok = r#"{"format": "awva-preset/1", "engine": {"id": "x", "params_hash": "0123abcd"}, "params": {"a": 1}}"#;
+		assert!(presets_package("preset-ok", &[("01-a", ok)]).is_ok());
+		for (what, text) in [
+			("a hash that isn't 8 hex digits", r#"{"format": "awva-preset/1", "engine": {"id": "x", "params_hash": "12"}}"#),
+			("a value that isn't a number", r#"{"format": "awva-preset/1", "engine": {"id": "x"}, "params": {"a": "s"}}"#),
+			("an id too long", r#"{"format": "awva-preset/1", "engine": {"id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}}"#),
+			("no format", r#"{"engine": {"id": "x"}}"#),
+			("another engine's", r#"{"format": "awva-preset/1", "engine": {"id": "y"}}"#),
+			("an engine that isn't an object", r#"{"format": "awva-preset/1", "engine": "x"}"#),
+		] {
+			assert!(presets_package("preset-bad", &[("01-a", text)]).is_err(), "{what}");
+		}
+	}
 
 	#[test]
 	fn names_and_versions() {

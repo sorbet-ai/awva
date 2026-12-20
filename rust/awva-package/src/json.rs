@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
-//! The JSON the packager reads and writes: the manifest (nsc_manifest's, then the package's), and
-//! the preset files it checks. An object keeps its keys in their order; a number keeps its text.
-//! Written as two-space indented text (one key or item a line).
+//! The JSON the packager reads and writes: the manifest (nsc_manifest's, then the package's). An
+//! object keeps its keys in their order; a number keeps its text. Written as two-space indented
+//! text (one key or item a line).
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
