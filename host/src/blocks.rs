@@ -44,6 +44,10 @@ impl Default for Blocks {
 	}
 }
 
+/// silence, for a host deciding an instance has nothing more to play: an idle engine's output may
+/// stay at a floor its filters decay to (about 1e-36, above the subnormals), 600 dB under full scale
+pub const QUIET: f32 = 1e-30;
+
 /// a subnormal sample as zero, its sign kept: hosts and validators reject subnormals, and they are
 /// below anything audible (the engine's own arithmetic is left as it is: nsc.h)
 pub fn flush(x: f32) -> f32 {
@@ -61,6 +65,11 @@ impl Blocks {
 	/// the events queued dropped (a panic)
 	pub fn drop_events(&mut self) {
 		self.count = 0;
+	}
+	/// nothing to play until a new event: none queued, and the rest of the block playing is silence
+	/// (under QUIET: a host may then stop calling, CLAP's sleep)
+	pub fn idle(&self) -> bool {
+		self.count == 0 && self.buf.iter().all(|c| c[self.pos..].iter().all(|&x| x.abs() < QUIET))
 	}
 	/// the absolute frame of the next sample out
 	pub fn frame(&self) -> u64 {
@@ -140,6 +149,21 @@ mod tests {
 		// buffers of 40 frames: block 1 (frames 32 .. 63) is rendered at frame 32, in the first buffer,
 		// before the events of frames 40 .. 63 come: they go to block 2, late
 		assert_eq!(blocks_seen(&[40, 40, 48], &[0, 31, 35, 45, 70]), [(0, 0), (0, 31), (1, 3), (2, -19), (2, 6)]);
+	}
+
+	#[test]
+	fn idle_is_nothing_queued_and_the_rest_of_the_block_silent() {
+		let mut b = Blocks::default();
+		assert!(b.idle());
+		b.push(40, [0x2090_4000, 0, 0, 0], -1);
+		assert!(!b.idle(), "an event waits for its block");
+		let (mut l, mut r) = ([0.0; 40], [0.0; 40]);
+		b.play(&mut l, &mut r, |_, block, _, out| out[1][31] = block as f32); // (block 1: its last frame sounds)
+		assert!(!b.idle(), "the rest of block 1 isn't silence");
+		let (mut l, mut r) = ([0.0; 24], [0.0; 24]);
+		b.play(&mut l, &mut r, |_, _, _, _| unreachable!("no block starts in frames 40 .. 63"));
+		assert_eq!(r[23], 1.0);
+		assert!(b.idle(), "block 1 played out");
 	}
 
 	#[test]

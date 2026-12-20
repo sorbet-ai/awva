@@ -90,6 +90,36 @@ int notes_test() {
 	}
 	check(finite && peak > 0.001, "it sounds (peak " + std::to_string(peak) + "), every sample finite");
 	check(!same_bits(a, play(plain, frames, 256)), "the expressions change the sound");
+	// a host that lets an idle instance sleep: the performance twice, a silence between (the second
+	// wakes it). Asleep, its time stops: it plays on as if the silence had been shorter by the time
+	// it slept, bit for bit (an engine's free-running parts too: a motor's phase, flicker noise),
+	// every NOTE_END sent, and no call says its output was constant when it wasn't
+	// (each performance long enough for the whole tail, and the half second an instance settles in)
+	const uint64_t span = 4800 + 42074 + 60000 + std::min<uint64_t>(tail, 48000 * 30) + 72000;
+	std::vector<Timed> twice = clap;
+	for (const Timed& t : clap) twice.push_back({t.frame + span, t.bytes});
+	std::vector<Skipped> skipped;
+	note_ends = 0;
+	false_silence = 0;
+	const std::vector<float> sleeping = play(twice, 2 * span, 256, 48000, false, nullptr, 1, &skipped);
+	const int ends = note_ends;
+	uint64_t between = 0, all = 0; // (the frames it slept before the second performance; in all)
+	for (const Skipped& k : skipped) between += k.at < span + clap.front().frame ? k.n : 0, all += k.n;
+	std::vector<float> awake_part; // (its output while it was awake)
+	for (uint64_t f = 0, k = 0; f < 2 * span; f++) {
+		while (k < skipped.size() && f >= skipped[k].at + skipped[k].n) k++;
+		if (k < skipped.size() && f >= skipped[k].at) continue;
+		awake_part.push_back(sleeping[2 * f]), awake_part.push_back(sleeping[2 * f + 1]);
+	}
+	std::vector<Timed> shorter = clap; // (the same, the silence shorter by `between`)
+	for (const Timed& t : clap) shorter.push_back({t.frame + span - between, t.bytes});
+	std::vector<float> ref = play(shorter, 2 * span - between, 256);
+	ref.resize(awake_part.size());
+	check(between > 0 && same_bits(awake_part, ref, &first) && ends == 6 && false_silence == 0,
+	    "an idle instance sleeps (CLAP_PROCESS_SLEEP: " + std::to_string(between) + " frames between the performances, " + std::to_string(all) +
+	        " in all) and plays on as if the silence were that much shorter, bit for bit; every NOTE_END sent (" + std::to_string(ends) +
+	        "), its silence said truly");
+	if (!same_bits(awake_part, ref)) std::printf("     first difference at sample %zu\n", first);
 	return 0;
 }
 

@@ -219,6 +219,10 @@ impl<'a> Shared<'a> {
 			store_f32(v, at(i));
 		}
 		self.pending.st.store(2, Ordering::Release);
+		// (a sleeping instance takes it at the flush the host schedules)
+		if let Some(hp) = self.host.get_extension::<HostParams>() {
+			hp.request_flush(&self.host);
+		}
 	}
 
 	// --- the editor's changes -----------------------------------------------------------------
@@ -231,10 +235,13 @@ impl<'a> Shared<'a> {
 			hp.request_flush(&self.host);
 		}
 	}
-	/// the audio thread (or the flush): the editor's changes applied, and told to the host, at frame 0
-	pub fn gui_drain(&self, out: &mut OutputEvents) {
+	/// the audio thread (or the flush): the editor's changes applied, and told to the host, at frame
+	/// 0; true if there were any
+	pub fn gui_drain(&self, out: &mut OutputEvents) -> bool {
 		use clack_plugin::events::event_types::{ParamGestureBeginEvent, ParamGestureEndEvent, ParamValueEvent};
+		let mut any = false;
 		while let Some(e) = self.gui.pop() {
+			any = true;
 			let Some(id) = ClapId::from_raw(e.id) else { continue };
 			match e.kind {
 				clap_sys::events::CLAP_EVENT_PARAM_VALUE => {
@@ -249,6 +256,7 @@ impl<'a> Shared<'a> {
 				}
 			}
 		}
+		any
 	}
 }
 

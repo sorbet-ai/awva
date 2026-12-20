@@ -99,6 +99,7 @@ struct Events {
 	}
 };
 inline int note_ends = 0;
+inline int false_silence = 0; // calls whose output said it was constant (the constant mask) and wasn't
 inline std::vector<int32_t> ended_ids;
 inline bool out_sorted = true;
 inline uint32_t last_out = 0;
@@ -145,14 +146,17 @@ struct Instance {
 		params->flush(p, &in, &kOut);
 		return true;
 	}
-	void process(uint64_t at, uint32_t n, Events& ev, float* l, float* r) {
+	clap_process_status process(uint64_t at, uint32_t n, Events& ev, float* l, float* r) {
 		ev.seal();
 		clap_input_events ie = ev.in();
 		float* chans[2] = {l, r};
 		clap_audio_buffer ob = {chans, nullptr, 2, 0, 0};
 		clap_process pr = {static_cast<int64_t>(at), n, nullptr, nullptr, &ob, 0, 1, &ie, &kOut};
 		last_out = 0;
-		p->process(p, &pr);
+		const clap_process_status st = p->process(p, &pr);
+		for (int c = 0; c < 2; c++)
+			if (ob.constant_mask & (1u << c)) false_silence += !std::all_of(chans[c], chans[c] + n, [&](float x) { return x == chans[c][0]; });
+		return st;
 	}
 };
 constexpr clap_id kMonoId = 1;
@@ -168,9 +172,16 @@ template <class E> void push(std::vector<Timed>& v, uint64_t frame, const E& e) 
 	v.push_back(std::move(t));
 }
 
-// host blocks: n > 0 that many frames, 0 random 1..1024 (seeded)
+// a host block the host didn't call the plugin for (it slept): its first frame and its frames
+struct Skipped {
+	uint64_t at;
+	uint32_t n;
+};
+// host blocks: n > 0 that many frames, 0 random 1..1024 (seeded). skipped: a host that lets the
+// plugin sleep (CLAP_PROCESS_SLEEP: no call until a block with an event, silence meanwhile), and
+// the blocks it skipped
 inline std::vector<float> play(const std::vector<Timed>& events, uint64_t frames, int block, double rate = 48000, bool mono = false,
-    const awva_voice_source* source = nullptr, uint32_t seed = 1) {
+    const awva_voice_source* source = nullptr, uint32_t seed = 1, std::vector<Skipped>* skipped = nullptr) {
 	Instance in;
 	if (!in.p) return {};
 	if (mono) in.set_param(kMonoId, 1.0);
@@ -185,6 +196,7 @@ inline std::vector<float> play(const std::vector<Timed>& events, uint64_t frames
 	size_t k = 0;
 	uint64_t at = 0;
 	Events ev;
+	bool asleep = false;
 	while (at < frames) {
 		const uint32_t n = static_cast<uint32_t>(std::min<uint64_t>(block > 0 ? static_cast<uint64_t>(block) : 1 + rng() % 1024, frames - at));
 		ev.clear();
@@ -192,7 +204,12 @@ inline std::vector<float> play(const std::vector<Timed>& events, uint64_t frames
 			ev.store.push_back(events[k].bytes);
 			reinterpret_cast<clap_event_header*>(ev.store.back().data())->time = static_cast<uint32_t>(events[k].frame - at);
 		}
-		in.process(at, n, ev, l.data(), r.data());
+		if (asleep && ev.store.empty()) {
+			std::fill_n(l.begin(), n, 0.0f), std::fill_n(r.begin(), n, 0.0f);
+			skipped->push_back({at, n});
+		} else {
+			asleep = in.process(at, n, ev, l.data(), r.data()) == CLAP_PROCESS_SLEEP && skipped;
+		}
 		for (uint32_t i = 0; i < n; i++) {
 			out[(at + i) * 2] = l[i];
 			out[(at + i) * 2 + 1] = r[i];

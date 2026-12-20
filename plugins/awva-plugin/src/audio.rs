@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 
 use clack_extensions::params::PluginAudioProcessorParams;
 use clack_plugin::prelude::*;
+use clack_plugin::process::ConstantMask;
 use clap_sys::events::{
 	CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, CLAP_EVENT_MIDI2, CLAP_EVENT_NOTE_CHOKE, CLAP_EVENT_NOTE_EXPRESSION, CLAP_EVENT_NOTE_OFF,
 	CLAP_EVENT_NOTE_ON, CLAP_EVENT_PARAM_VALUE, CLAP_NOTE_EXPRESSION_BRIGHTNESS, CLAP_NOTE_EXPRESSION_PRESSURE,
@@ -16,6 +17,7 @@ use clap_sys::events::{
 
 use awva_host::Blocks;
 use awva_host::abi::{NscGlobals, NscVoice};
+use awva_host::blocks::QUIET;
 
 use crate::plugin::{MainThread, Shared};
 use crate::ports::VoiceSource;
@@ -46,6 +48,9 @@ struct Note {
 }
 const FREE: Note = Note { used: false, held: false, superseded: false, token: -1, id: -1, port: 0, channel: 0, key: 0 };
 const NOTES: usize = 128;
+/// an instance sleeps (CLAP_PROCESS_SLEEP) after this long with nothing to play and nothing changed:
+/// an engine's smoothing of a change is done well within it
+const SETTLE_SECONDS: f64 = 0.5;
 
 /// The audio thread's part
 pub struct Audio<'a> {
@@ -56,6 +61,8 @@ pub struct Audio<'a> {
 	source: Option<VoiceSource>,
 	vc: Vec<NscVoice>,
 	g: NscGlobals,
+	/// frames since anything happened (an event, a change, a sound): it sleeps once it is settled
+	quiet: u64,
 }
 
 /// the notes the component handed back since the last block: their NOTE_END, at frame t of the call
@@ -197,12 +204,20 @@ impl<'a> Audio<'a> {
 			}
 		});
 	}
-	/// a loaded preset or state, applied before the block: the host is told on the main thread
-	fn apply_pending(&self) {
-		if self.s.apply_pending() {
+	/// nothing can sound until the host's next event: no event waits for its block, the engine is
+	/// idle, every released note has had its NOTE_END (and no voice source plays without events)
+	fn idle(&self) -> bool {
+		self.source.is_none() && self.blocks.idle() && self.s.inst.active_voices() == 0 && !self.notes.iter().any(|n| n.used && !n.held)
+	}
+	/// a loaded preset or state, applied before the block: the host is told on the main thread;
+	/// true if there was one
+	fn apply_pending(&self) -> bool {
+		let applied = self.s.apply_pending();
+		if applied {
 			self.s.rescan.store(true, Ordering::Release);
 			self.s.host.request_callback();
 		}
+		applied
 	}
 }
 
@@ -237,6 +252,7 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 			vc: vec![unsafe { std::mem::zeroed::<NscVoice>() }; s.nv as usize],
 			// SAFETY: as vc
 			g: unsafe { std::mem::zeroed::<NscGlobals>() },
+			quiet: 0,
 		};
 		s.active.store(true, Ordering::Release);
 		Ok(a)
@@ -255,9 +271,9 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 		}
 		let start = self.blocks.frame(); // the call's first frame: its events' times count from it
 		let mut out = Some(events.output);
-		self.apply_pending();
+		let mut stirred = self.apply_pending() || !events.input.is_empty();
 		if let Some(o) = out.as_deref_mut() {
-			self.s.gui_drain(o);
+			stirred |= self.s.gui_drain(o);
 		}
 		// the notes and MIDI of the whole call first (each waits for its block), then the audio, a
 		// parameter applied at its time
@@ -286,7 +302,19 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 			self.s.param(v.param_id, v.value);
 		}
 		self.render(l, r, done, n, &mut out);
-		Ok(ProcessStatus::Continue)
+		// silence is said (the constant mask); an instance idle and unchanged for SETTLE_SECONDS lets
+		// the host sleep it until its next event (its time then goes on from where it slept: as if
+		// the silence had been shorter)
+		// SAFETY: the host's two channels of n frames (checked above), written by render
+		let out = unsafe { [std::slice::from_raw_parts(l, n as usize), std::slice::from_raw_parts(r, n as usize)] };
+		let zero = out.iter().all(|c| c.iter().all(|&x| x == 0.0));
+		if let Some(mut port) = audio.output_port(0) {
+			port.set_constant_mask(if zero { ConstantMask::FULLY_CONSTANT } else { ConstantMask::FULLY_DYNAMIC });
+		}
+		let quiet = out.iter().all(|c| c.iter().all(|&x| x.abs() < QUIET)); // (asleep, the host plays exact zeros)
+		self.quiet = if quiet && !stirred && self.idle() { self.quiet + n as u64 } else { 0 };
+		let settled = self.quiet as f64 >= SETTLE_SECONDS * self.s.sr.load(Ordering::Acquire) as f64;
+		Ok(if settled { ProcessStatus::Sleep } else { ProcessStatus::Continue })
 	}
 
 	fn deactivate(self, main: &MainThread<'a>) {
@@ -300,19 +328,25 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 	fn reset(&mut self) {
 		self.s.inst.reset();
 		self.clear();
+		self.quiet = 0;
 	}
 }
 
 impl<'a> PluginAudioProcessorParams for Audio<'a> {
 	fn flush(&mut self, input: &InputEvents, output: &mut OutputEvents) {
-		self.apply_pending();
-		self.s.gui_drain(output);
-		params_in(self.s, input);
+		let applied = self.apply_pending();
+		if self.s.gui_drain(output) | params_in(self.s, input) | applied {
+			// (a sleeping instance runs again until the change has settled)
+			self.quiet = 0;
+			self.s.host.request_process();
+		}
 	}
 }
 
-/// the parameter values of a flush (the audio thread, or the main thread while inactive)
-pub fn params_in(s: &Shared, input: &InputEvents) {
+/// the parameter values of a flush (the audio thread, or the main thread while inactive): true if
+/// there were any
+pub fn params_in(s: &Shared, input: &InputEvents) -> bool {
+	let mut any = false;
 	for e in input.iter() {
 		// SAFETY: the host's event header
 		let h = unsafe { &*e.as_raw() };
@@ -320,8 +354,10 @@ pub fn params_in(s: &Shared, input: &InputEvents) {
 			// SAFETY: a parameter value event (its type checked)
 			let v = unsafe { &*(h as *const clap_event_header).cast::<clap_event_param_value>() };
 			s.param(v.param_id, v.value);
+			any = true;
 		}
 	}
+	any
 }
 
 /// clack's audio buffers (prelude's Audio is this module's processor's name)
