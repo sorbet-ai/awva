@@ -48,6 +48,9 @@ impl MidiSetup {
 				c.msb = v;
 			} else if cc == 100 {
 				c.lsb = v;
+			} else if cc == 99 || cc == 98 {
+				// an NRPN chosen: the data entry after it is no RPN's (the engine's decoder too)
+				(c.msb, c.lsb) = (127, 127);
 			} else if (cc == 6 || cc == 38) && c.msb == 0 && (c.lsb == 0 || c.lsb == 6) {
 				let d = if c.lsb == 0 { &mut c.range } else { &mut c.mcm };
 				d[if cc == 6 { 0 } else { 1 }] = v;
@@ -64,6 +67,13 @@ impl MidiSetup {
 				d[1] = w[1];
 			}
 		}
+	}
+
+	/// the bend range recorded for a channel (data entry MSB, LSB; None: none)
+	#[cfg(test)]
+	fn range(&self, ch: usize) -> Option<[u8; 2]> {
+		let r = self.ch[ch].range;
+		(r[2] != 0).then_some([r[0], r[1]])
 	}
 
 	/// the setup again, into a new instance at its frame f
@@ -210,5 +220,27 @@ impl Player {
 			self.fx.reset();
 		}
 		res
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// a MIDI 1.0 control change on channel 1, in UMP
+	fn cc(s: &mut MidiSetup, c: u32, v: u32) {
+		s.see(&[0x20b0_0000 | c << 8 | v, 0, 0, 0]);
+	}
+
+	#[test]
+	fn an_nrpns_data_entry_is_no_bend_range() {
+		let mut s = MidiSetup::default();
+		cc(&mut s, 101, 0);
+		cc(&mut s, 100, 0);
+		cc(&mut s, 6, 12); // (RPN 0, the bend range: 12)
+		cc(&mut s, 99, 1);
+		cc(&mut s, 98, 2);
+		cc(&mut s, 6, 40); // (an NRPN's data entry)
+		assert_eq!(s.range(0), Some([12, 0]), "the bend range as RPN 0 set it");
 	}
 }
