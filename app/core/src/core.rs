@@ -38,7 +38,7 @@ use crate::midi::{MidiIn, SLOTS};
 use crate::offline::ump_words;
 use crate::platform::{AtomicF32, exe_dir, list_dir, make_dirs, now_ns, read_file, write_file};
 use crate::player::Player;
-use crate::safety::{MASTER_MAX_DB, MASTER_MIN_DB, START_DEFAULT_DB, START_MAX_DB};
+use crate::safety::{START_DEFAULT_DB, START_MAX_DB, master_db};
 use crate::settings::Settings;
 use crate::spread::StepSpread;
 use crate::wav::WavWriter;
@@ -572,7 +572,7 @@ impl Core {
 		audio.configure(&cfg);
 		self.config = cfg;
 		self.audio = Some(audio);
-		let db = self.settings.master_db.map_or(START_DEFAULT_DB, |db| db.min(START_MAX_DB));
+		let db = self.settings.master_db.map_or(START_DEFAULT_DB, |db| master_db(db).min(START_MAX_DB));
 		// the master effects as they were left (by name; one not there, or not a number: its default)
 		for (i, p) in fx::params().iter().enumerate() {
 			let v = self.settings.effects.get(text(p.name)).and_then(|&v| fx::stored_value(i, v));
@@ -807,9 +807,9 @@ impl Core {
 	pub fn panic(&mut self) -> Result<(), String> {
 		self.send(Cmd::Panic)
 	}
-	/// the master level, dB (-60 .. +6; -60 is silence)
+	/// the master level, dB (-60 .. +6; -60 is silence, as is NaN)
 	pub fn set_master_db(&mut self, db: f32) -> Result<(), String> {
-		let db = db.clamp(MASTER_MIN_DB, MASTER_MAX_DB);
+		let db = master_db(db);
 		self.send(Cmd::Master(db))?;
 		self.master_db = db;
 		self.settings.master_db = Some(db);

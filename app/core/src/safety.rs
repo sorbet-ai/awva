@@ -19,6 +19,12 @@ pub const MASTER_MAX_DB: f32 = 6.0;
 pub const START_MAX_DB: f32 = -12.0;
 pub const START_DEFAULT_DB: f32 = -18.0;
 
+/// a master level as the chain takes it: MASTER_MIN_DB .. MASTER_MAX_DB, NaN silence (clamp passes a
+/// NaN through)
+pub fn master_db(db: f32) -> f32 {
+	if db.is_nan() { MASTER_MIN_DB } else { clamp(db, MASTER_MIN_DB, MASTER_MAX_DB) }
+}
+
 pub fn db_to_gain(db: f32) -> f32 {
 	if db <= MASTER_MIN_DB { 0.0 } else { 10.0f32.powf(db / 20.0) }
 }
@@ -178,12 +184,12 @@ impl Safety {
 		self.start_ramp(seconds);
 	}
 	pub fn set_target_db(&mut self, db: f32) {
-		self.target_db = clamp(db, MASTER_MIN_DB, MASTER_MAX_DB);
+		self.target_db = master_db(db);
 		self.start_ramp(0.020);
 	}
 	/// the level at once, no ramp (offline renders)
 	pub fn set_now_db(&mut self, db: f32) {
-		self.target_db = clamp(db, MASTER_MIN_DB, MASTER_MAX_DB);
+		self.target_db = master_db(db);
 		self.gain = db_to_gain(self.target_db);
 		self.ramp_left = 0;
 	}

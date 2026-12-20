@@ -5,7 +5,7 @@
 // makes (plugins/build/app/engines: plugins/build.sh app; AWVA_BUILTIN another folder):
 //   - the safety chain: below the ceiling the samples pass bit for bit (delayed); a signal 18 dB
 //     over it comes out under -1 dBTP (its 4x-interpolated peaks); a NaN block is muted and counted;
-//     the master level starts faded in
+//     the master level starts faded in; a NaN level is silence
 //   - the controller's MPE setup reaches a new engine: an MCM and a bend range sent before an engine
 //     switch give the same output as sent to that engine directly
 //   - a burst of MIDI is spread over the engine's steps, in order, every Note Off taken
@@ -38,7 +38,7 @@ use awva_core::nsc;
 use awva_core::offline::mpe_controller_performance;
 use awva_core::platform::{LIBRARY_SUFFIX, read_file, write_file};
 use awva_core::player::Player;
-use awva_core::safety::{CEILING, DELAY, START_MAX_DB, Safety, db_to_gain};
+use awva_core::safety::{CEILING, DELAY, MASTER_MIN_DB, START_MAX_DB, Safety, db_to_gain};
 use awva_core::settings::Settings;
 use awva_core::spread::{PER_STEP, StepSpread};
 use awva_core::{AudioMode, Bus, Core, Learned, Options, Theme};
@@ -122,6 +122,20 @@ fn safety_chain() {
 		l[17] = f32::NAN;
 		let res = s.process(&mut l, &mut r);
 		assert!(res.fault && l.iter().chain(&r).all(|&x| x == 0.0), "a block with a NaN is muted and reported");
+	}
+	{
+		// a level that is NaN: silence, never a NaN out (to the target, and at once)
+		let mut s = Safety::default();
+		s.prepare(rate);
+		s.set_now_db(0.0);
+		s.set_target_db(f32::NAN);
+		let (mut l, mut r) = (vec![0.5f32; n], vec![0.5f32; n]);
+		s.process(&mut l, &mut r);
+		let to_target = l.iter().chain(&r).all(|x| x.is_finite()) && l[n - 1] == 0.0;
+		s.set_now_db(f32::NAN);
+		let (mut l, mut r) = (vec![0.5f32; 256], vec![0.5f32; 256]);
+		s.process(&mut l, &mut r);
+		assert!(to_target && l[DELAY..].iter().chain(&r[DELAY..]).all(|&x| x == 0.0), "a NaN level is silence");
 	}
 	{
 		// the start fades in, and the startup level can't be loud
@@ -877,6 +891,15 @@ fn data_folder_checks(builtin: &Path, scratch: &Path) {
 	assert!(unsaved, "settings that can't be written: the status says so");
 }
 
+/// a master level that is NaN (the API's, the CLI's --master-db nan): silence, said as -60 dB
+fn nan_level_checks(builtin: &Path, scratch: &Path) {
+	let mut core = start(serde_json::json!({"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": scratch.join("none")}));
+	core.set_master_db(f32::NAN).expect("a level");
+	let db = core.status().master_db;
+	core.stop();
+	assert_eq!(db, MASTER_MIN_DB, "a NaN level is silence");
+}
+
 /// an audio thread that isn't taking commands (an endpoint waking every 10 s at most), its command
 /// ring filled: an engine chosen then is refused, and the sound is still the engine playing (its
 /// instance alive: the UI's view of it is read)
@@ -926,5 +949,6 @@ fn the_core_and_its_audio_and_packages() {
 	overflow_checks(&b, &s);
 	saved_sound_checks(&b, &s);
 	data_folder_checks(&b, &s);
+	nan_level_checks(&b, &s);
 	let _ = std::fs::remove_dir_all(&s);
 }
