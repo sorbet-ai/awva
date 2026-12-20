@@ -4,11 +4,9 @@
 //! before its next block), the state as the component's awva-preset/1 with the plugin's own key;
 //! the state and preset-load extensions, and the preset-discovery factory that lists the factory
 //! presets.
+use serde_json::{Value, json};
 use std::ffi::{CStr, CString};
 use std::io::{Read, Write};
-use std::sync::atomic::Ordering;
-
-use serde_json::{Value, json};
 
 use clack_extensions::preset_discovery::HostPresetLoad;
 use clack_extensions::preset_discovery::prelude::*;
@@ -16,9 +14,9 @@ use clack_extensions::state::PluginStateImpl;
 use clack_plugin::prelude::*;
 use clack_plugin::stream::{InputStream, OutputStream};
 
-use awva_host::{Component, Instance, cstr, fx, text};
+use awva_host::{Component, cstr, fx, text};
 
-use crate::plugin::{MainThread, VENDOR};
+use crate::plugin::{Load, MainThread, VENDOR};
 
 /// the most a state or a preset file may be (anything bigger isn't ours)
 const MAX_TEXT: usize = 1 << 20;
@@ -26,16 +24,12 @@ const MAX_TEXT: usize = 1 << 20;
 const PLUGIN_KEY: &str = "awva-plugin";
 
 impl MainThread<'_> {
-	/// a preset file's values (every parameter; output: keep_output), read into the scratch instance
-	/// so the live one isn't touched: None if it isn't this engine's preset
+	/// a preset file's values (every parameter; output: keep_output), read in the scratch instance
+	/// so the one playing isn't touched: None if it isn't this engine's preset
 	fn read_preset(&self, json: &[u8], keep_output: f32) -> Option<Vec<f32>> {
 		let s = self.shared;
-		let (sr, mut scratch) = (s.sr.load(Ordering::Acquire), self.scratch.borrow_mut());
-		match scratch.as_mut() {
-			Some(sx) => sx.init(sr, s.nv).ok()?,
-			None => *scratch = Some(Instance::new(s.c(), sr, s.nv).ok()?),
-		}
-		let sx = scratch.as_mut()?;
+		let mut scratch = self.scratch.borrow_mut();
+		let sx = s.scratch(&mut scratch)?;
 		sx.load_preset(json).ok()?;
 		let mut values = sx.values();
 		if let Some(o) = s.out_index {
@@ -43,41 +37,24 @@ impl MainThread<'_> {
 		}
 		Some(values)
 	}
-	/// a preset file into the plugin: exactly as the component reads it while inactive, else its
-	/// values by the audio thread before its next block
-	fn load_preset_text(&self, json: &[u8], output: f32, leg: i32) -> bool {
-		let s = self.shared;
+	/// a preset file into the plugin, as the component reads it (its values, its heroes), with an
+	/// output level and mono: false if it isn't this engine's preset
+	fn load_preset_text(&self, json: &[u8], output: f32, mono: Option<bool>) -> bool {
 		let Some(values) = self.read_preset(json, output) else { return false };
-		if let Some(live) = s.home().as_mut() {
-			let _ = live.inst.load_preset(json); // (read above: it loads)
-			if let Some(o) = s.out_index {
-				live.inst.set_param(o, output);
-			}
-			if leg >= 0 {
-				s.mono.store(leg != 0, Ordering::Release);
-				live.inst.set_mono(leg != 0);
-			}
-		} else {
-			self.load_values(-1, leg, &values);
-			return true;
-		}
-		self.rescan_values();
+		self.load_sound(Load::file(json, values, mono));
 		true
 	}
 	/// the state: the sound as the component writes it (awva-preset/1), with the plugin's own key
+	/// (a preset the editor chose is loaded first; a load waiting for the audio thread is the sound)
 	pub fn save(&self) -> Vec<u8> {
+		self.take_editor_preset();
 		let s = self.shared;
-		let f = s.factory.load(Ordering::Acquire);
-		let title = usize::try_from(f).ok().and_then(|f| s.c().presets().get(f)).map_or(s.c().name(), |p| text(p.name));
-		let Ok(Value::Object(mut sound)) = serde_json::from_slice(&s.view.save_preset(title)) else { return Vec::new() };
-		let output = s.out_index.map_or(1.0, |o| s.view.param(o));
+		let Some((file, output, mono, f)) = s.sound(&mut self.scratch.borrow_mut()) else { return Vec::new() };
+		let Ok(Value::Object(mut sound)) = serde_json::from_slice(&file) else { return Vec::new() };
 		// (the master effects by name, as the board's parameter target 1 has them)
 		let effects: serde_json::Map<String, Value> =
 			fx::params().iter().zip(s.fx_values()).map(|(p, v)| (text(p.name).to_string(), json!(v))).collect();
-		sound.insert(
-			PLUGIN_KEY.into(),
-			json!({"output": output, "mono": s.mono.load(Ordering::Acquire), "factory_preset": f, "effects": effects}),
-		);
+		sound.insert(PLUGIN_KEY.into(), json!({"output": output, "mono": mono, "factory_preset": f, "effects": effects}));
 		serde_json::to_vec_pretty(&sound).unwrap_or_default()
 	}
 	/// a state into the plugin: false if it isn't this engine's
@@ -87,37 +64,21 @@ impl MainThread<'_> {
 		let own = sound.get(PLUGIN_KEY);
 		let field = |k: &str| own.and_then(|o| o.get(k));
 		let output = field("output").and_then(Value::as_f64).map_or(1.0, |v| v as f32);
-		let leg = field("mono").and_then(Value::as_bool).unwrap_or(false) as i32;
+		let mono = Some(field("mono").and_then(Value::as_bool).unwrap_or(false));
 		let fac =
 			field("factory_preset").and_then(Value::as_i64).filter(|&f| f >= 0 && f < s.d().num_presets as i64).map_or(-1, |f| f as i32);
-
 		// (another engine's state, or not a preset: refused, nothing changed)
-		if self.read_preset(st, output).is_none() {
-			return false;
-		}
+		let Some(values) = self.read_preset(st, output) else { return false };
 		// the master effects first: the sound's load tells the host to read the values again
 		self.load_effects(field("effects"));
-		// a sound made from a factory preset: restored the way it was made, the preset by its index
-		// (so the component has it as its preset again: its heroes, preset()) and then the values
-		// that differ from it, as edits after it
+		// a sound made from a factory preset: restored the way it was made, the preset (so the
+		// component has it as its preset again: its heroes, preset()) and then its values; else the
+		// preset file it is
 		if fac >= 0 {
-			let Some(mut values) = self.read_preset(st, output) else { return false }; // (another engine's, or not a preset)
-			if let Some(sx) = self.scratch.borrow_mut().as_mut() {
-				sx.set_preset(fac);
-				for (i, v) in values.iter_mut().enumerate() {
-					if Some(i) != s.out_index && sx.param(i).to_bits() == v.to_bits() {
-						*v = f32::NAN; // (the preset's own)
-					}
-				}
-			}
-			self.load_values(fac, leg, &values);
-			s.factory.store(fac, Ordering::Release);
-			return true;
+			self.load_sound(Load::preset(fac, values, mono));
+		} else {
+			self.load_sound(Load::file(st, values, mono));
 		}
-		if !self.load_preset_text(st, output, leg) {
-			return false; // (another engine's, or not a preset)
-		}
-		s.factory.store(fac, Ordering::Release);
 		true
 	}
 	/// a state's master effects: each by name, one it doesn't name at its default
@@ -167,24 +128,14 @@ fn read_file(path: &CStr) -> Vec<u8> {
 impl PluginPresetLoadImpl for MainThread<'_> {
 	/// a factory preset by index (preset-discovery lists them), or a preset file by its path
 	fn load_from_location(&self, location: Location, key: Option<&CStr>) -> Result<(), PluginError> {
-		let s = self.shared;
 		let ok = match location {
 			Location::Plugin => {
-				let i = key.and_then(|k| k.to_str().ok()).and_then(|k| k.parse::<i64>().ok()).unwrap_or(-1);
-				let ok = key.is_some_and(|k| !k.is_empty()) && i >= 0 && i < s.d().num_presets as i64;
-				if ok {
-					self.load_values(i as i32, -1, &[]);
-					s.factory.store(i as i32, Ordering::Release);
-				}
-				ok
+				let i = key.and_then(|k| k.to_str().ok()).filter(|k| !k.is_empty()).and_then(|k| k.parse::<i32>().ok());
+				i.is_some_and(|i| self.load_factory(i))
 			}
 			Location::File { path } => {
 				let t = read_file(path);
-				let ok = !t.is_empty() && self.load_preset_text(&t, s.output_now(), -1); // (the output level and mono kept)
-				if ok {
-					s.factory.store(-1, Ordering::Release);
-				}
-				ok
+				!t.is_empty() && self.load_preset_text(&t, self.shared.output_now(), None) // (the output level and mono kept)
 			}
 		};
 		if let Some(hl) = self.host.get_extension::<HostPresetLoad>() {

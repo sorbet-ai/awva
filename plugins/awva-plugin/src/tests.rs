@@ -11,12 +11,16 @@ use clack_plugin::entry::EntryDescriptor;
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::events::*;
 use clap_sys::ext::params::{CLAP_EXT_PARAMS, clap_host_params, clap_param_clear_flags, clap_param_rescan_flags, clap_plugin_params};
+use clap_sys::ext::preset_load::{CLAP_EXT_PRESET_LOAD, clap_plugin_preset_load};
+use clap_sys::ext::state::{CLAP_EXT_STATE, clap_plugin_state};
 use clap_sys::ext::voice_info::{CLAP_EXT_VOICE_INFO, clap_plugin_voice_info, clap_voice_info};
 use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
+use clap_sys::factory::preset_discovery::CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN;
 use clap_sys::host::clap_host;
 use clap_sys::id::clap_id;
 use clap_sys::plugin::clap_plugin;
 use clap_sys::process::{CLAP_PROCESS_SLEEP, clap_process, clap_process_status};
+use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::CLAP_VERSION;
 
 use awva_host::Component;
@@ -146,6 +150,24 @@ static HOST_PARAMS: clap_host_params = clap_host_params { rescan: Some(rescan), 
 unsafe extern "C" fn host_extension(_: *const clap_host, id: *const c_char) -> *const c_void {
 	// SAFETY: the plugin's NUL-terminated id
 	if unsafe { CStr::from_ptr(id) } == CLAP_EXT_PARAMS { (&raw const HOST_PARAMS).cast() } else { std::ptr::null() }
+}
+
+unsafe extern "C" fn read(s: *const clap_istream, buf: *mut c_void, size: u64) -> i64 {
+	// SAFETY: ctx is a (bytes, position) of the test's; buf has size bytes
+	unsafe {
+		let (b, at) = &mut *((*s).ctx as *mut (&[u8], usize));
+		let n = (b.len() - *at).min(size as usize);
+		std::ptr::copy_nonoverlapping(b[*at..].as_ptr(), buf.cast(), n);
+		*at += n;
+		n as i64
+	}
+}
+unsafe extern "C" fn write(s: *const clap_ostream, buf: *const c_void, size: u64) -> i64 {
+	// SAFETY: ctx is a Vec<u8> of the test's; buf has size bytes
+	unsafe {
+		(*((*s).ctx as *mut Vec<u8>)).extend_from_slice(std::slice::from_raw_parts(buf.cast::<u8>(), size as usize));
+	}
+	size as i64
 }
 
 /// what a process call gave
@@ -293,6 +315,27 @@ impl Plug {
 		assert!(unsafe { (params.get_value.expect("get_value"))(self.p, id, &mut v) }, "a value for {id}");
 		v
 	}
+	pub fn save(&self) -> Vec<u8> {
+		let st: &clap_plugin_state = self.ext(CLAP_EXT_STATE);
+		let mut bytes: Vec<u8> = Vec::new();
+		let os = clap_ostream { ctx: (&mut bytes as *mut Vec<u8>).cast(), write: Some(write) };
+		// SAFETY: the extension's call
+		assert!(unsafe { (st.save.expect("save"))(self.p, &os) });
+		bytes
+	}
+	pub fn load(&self, bytes: &[u8]) -> bool {
+		let st: &clap_plugin_state = self.ext(CLAP_EXT_STATE);
+		let mut ctx: (&[u8], usize) = (bytes, 0);
+		let is = clap_istream { ctx: (&mut ctx as *mut (&[u8], usize)).cast(), read: Some(read) };
+		// SAFETY: the extension's call
+		unsafe { (st.load.expect("load"))(self.p, &is) }
+	}
+	/// preset-load from the plugin's own location (a factory preset by its load key)
+	pub fn load_factory(&self, key: &CStr) -> bool {
+		let pl: &clap_plugin_preset_load = self.ext(CLAP_EXT_PRESET_LOAD);
+		// SAFETY: the extension's call
+		unsafe { (pl.from_location.expect("from_location"))(self.p, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, std::ptr::null(), key.as_ptr()) }
+	}
 	/// the host's main-thread callback, if the plugin asked for one
 	pub fn callback(&self) {
 		if self.asked.callbacks.replace(0) > 0 {
@@ -394,6 +437,96 @@ fn overlapping_notes_are_not_claimed() {
 	// (finding host-5) a newer note on a key ends the older one: not CLAP's overlapping notes
 	let p = Plug::new();
 	assert_eq!(p.voice_info().flags & clap_sys::ext::voice_info::CLAP_VOICE_INFO_SUPPORTS_OVERLAPPING_NOTES, 0);
+}
+
+/// a preset file of va's with heroes of its own (none of them the engine's first)
+pub fn file_with_heroes() -> Vec<u8> {
+	let i = awva_host::Instance::new(va(), 48000, 10).expect("va");
+	let mut j: serde_json::Value = serde_json::from_slice(&i.save_preset("mine")).expect("a preset file");
+	j["heroes"] = serde_json::json!(["drift", "sub"]);
+	serde_json::to_vec(&j).expect("json")
+}
+/// the heroes a saved state names
+pub fn heroes_of(state: &[u8]) -> Vec<String> {
+	let j: serde_json::Value = serde_json::from_slice(state).expect("a state");
+	j["heroes"].as_array().expect("heroes").iter().map(|h| h.as_str().expect("a name").to_string()).collect()
+}
+/// factory preset i's load key (preset-discovery's)
+pub fn key(i: usize) -> std::ffi::CString {
+	std::ffi::CString::new(format!("{i:03}")).expect("a key")
+}
+
+#[test]
+fn a_state_saved_while_a_load_waits_is_the_loaded_one() {
+	// (finding host-3) a state loaded while active waits for the audio thread; a save meanwhile
+	// writes the loaded sound, not the old one under the new one's name
+	let src = Plug::new();
+	assert!(src.load_factory(&key(5)));
+	src.flush(&[Ev::Param { t: 0, id: param("res").1, v: 0.3 }]);
+	let state = src.save();
+	let mut p = Plug::new();
+	assert!(p.activate(48000.0));
+	assert!(p.load(&state));
+	let waiting = p.save();
+	p.process(256, &[]);
+	assert_eq!(String::from_utf8_lossy(&waiting), String::from_utf8_lossy(&p.save()), "the loaded sound");
+	assert_eq!(String::from_utf8_lossy(&waiting), String::from_utf8_lossy(&state));
+}
+
+#[test]
+fn a_preset_files_heroes_survive_a_new_rate() {
+	// (finding abi-2) the file's heroes, loaded while inactive, kept through init at the host's rate
+	let mut p = Plug::new();
+	assert!(p.load(&file_with_heroes()));
+	assert_eq!(heroes_of(&p.save()), ["drift", "sub"]);
+	assert!(p.activate(44100.0));
+	assert_eq!(heroes_of(&p.save()), ["drift", "sub"]);
+}
+
+#[test]
+fn a_preset_file_loaded_while_active_brings_its_heroes() {
+	// (finding abi-2) loaded while active: the audio thread loads the file itself, heroes and all
+	let mut p = Plug::new();
+	assert!(p.activate(48000.0));
+	assert!(p.load(&file_with_heroes()));
+	p.process(256, &[]);
+	assert_eq!(heroes_of(&p.save()), ["drift", "sub"]);
+}
+
+#[test]
+fn a_value_read_while_a_load_waits_is_the_loaded_ones() {
+	// (finding host-3) every value of a factory preset waiting for the audio thread reads as the
+	// preset's (not the old sound's where the load had no value of its own); a deactivation before
+	// the audio thread took it applies it
+	let c = va();
+	let mut sx = awva_host::Instance::new(c, 48000, 10).expect("va");
+	sx.set_preset(5);
+	let five = sx.values();
+	let mut p = Plug::new();
+	assert!(p.activate(48000.0));
+	assert!(p.load_factory(&key(5)));
+	let ids: Vec<u32> = c.params().iter().map(|q| q.id).collect();
+	let read = |p: &Plug| ids.iter().map(|&id| p.value(id) as f32).collect::<Vec<_>>();
+	assert_eq!(read(&p), five, "waiting");
+	p.deactivate();
+	assert_eq!((read(&p), p.shared().view.values()), (five.clone(), five), "applied at deactivate");
+}
+
+#[test]
+fn the_editors_preset_choice_is_the_preset_at_once() {
+	// (finding host-11) Prev/Next step from the preset the editor chose, before the host's callback
+	// loads it; then the waiting load's, then the instance's
+	let mut p = Plug::new();
+	assert!(p.activate(48000.0));
+	let s = p.shared();
+	s.gui_select(3);
+	assert_eq!(s.preset(), 3, "chosen");
+	s.gui_select(4);
+	assert_eq!(s.preset(), 4, "Next again, before the callback");
+	p.callback();
+	assert_eq!((s.preset(), s.view.preset()), (4, 0), "waiting for the audio thread");
+	p.process(256, &[]);
+	assert_eq!((s.preset(), s.view.preset()), (4, 4), "loaded");
 }
 
 #[test]

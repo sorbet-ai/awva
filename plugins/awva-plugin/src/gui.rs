@@ -105,7 +105,7 @@ impl crate::editor::Host for Link {
 		self.s().c()
 	}
 	fn preset(&self) -> i32 {
-		self.s().factory.load(Ordering::Acquire)
+		self.s().preset()
 	}
 	fn value(&self, i: i32) -> f32 {
 		self.s().value(i as usize) as f32
@@ -122,10 +122,7 @@ impl crate::editor::Host for Link {
 		self.s().gui_push(CLAP_EVENT_PARAM_GESTURE_END, self.id(i), 0.0);
 	}
 	fn select_preset(&mut self, i: i32) {
-		// (loaded by the main thread, at the host's callback: the editor's thread may be its own)
-		let s = self.s();
-		s.gui_preset.store(i, Ordering::Release);
-		s.host.request_callback();
+		self.s().gui_select(i);
 	}
 	fn mono(&self) -> bool {
 		self.s().mono.load(Ordering::Acquire)

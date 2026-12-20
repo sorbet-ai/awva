@@ -297,15 +297,18 @@ impl<'a> Audio<'a> {
 	fn idle(&self) -> bool {
 		self.source.is_none() && self.blocks.idle() && self.live.inst.active_voices() == 0 && !self.notes.iter().any(|n| n.used && !n.held)
 	}
-	/// a loaded preset or state, applied before the block: the host is told on the main thread;
-	/// true if there was one
+	/// a load waiting for the audio thread, applied before the block (the host is told on the main
+	/// thread): true if there was one, or one is being written (the next call takes it)
 	fn apply_pending(&mut self) -> bool {
-		let applied = self.s.apply_pending(&mut self.live.inst);
-		if applied {
-			self.s.rescan.store(true, Ordering::Release);
-			self.s.host.request_callback();
+		match self.s.apply_pending(&mut self.live.inst) {
+			Some(true) => {
+				self.s.rescan.store(true, Ordering::Release);
+				self.s.host.request_callback();
+				true
+			}
+			Some(false) => false,
+			None => true,
 		}
-		applied
 	}
 }
 
@@ -395,7 +398,7 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 	fn deactivate(mut self, main: &MainThread<'a>) {
 		let s = self.s;
 		s.active.store(false, Ordering::Release);
-		let applied = s.apply_pending(&mut self.live.inst); // (a load the audio thread didn't get to)
+		let applied = s.finish_pending(&mut self.live.inst); // (a load the audio thread didn't get to)
 		*s.home() = Some(self.live);
 		if applied {
 			main.rescan_values();

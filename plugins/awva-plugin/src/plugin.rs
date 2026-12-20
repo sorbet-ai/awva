@@ -7,11 +7,11 @@
 //!   MainThread   presets, state, the editor, the host's rescans (state.rs, ports.rs, gui.rs)
 //!   Audio        an active plugin's audio thread: notes, blocks, process() (audio.rs)
 use std::cell::{Cell, RefCell};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use awva_host::abi::NscDesc;
-use awva_host::{Component, Consumer, InitError, Instance, Producer, View, fx, ring};
+use awva_host::{Component, Consumer, InitError, Instance, Producer, View, fx, ring, text};
 use clack_extensions::params::{HostParams, ParamRescanFlags};
 use clack_plugin::prelude::*;
 
@@ -37,13 +37,60 @@ fn nan_values(n: usize) -> Box<[AtomicU32]> {
 	(0..n).map(|_| AtomicU32::new(f32::NAN.to_bits())).collect()
 }
 
-/// A preset or a state loaded on the main thread while the plugin is active: the audio thread
-/// applies it before its next block. st: 0 free, 1 being written, 2 ready, 3 being applied
+/// A sound loaded on the main thread (a preset, a preset file, a state), as the thread that plays
+/// makes it: a preset file the component loads itself (its values and its heroes), or a factory
+/// preset; then every value where it differs (the output level, the edits after a preset); and mono
+pub struct Load {
+	file: Option<Vec<u8>>,
+	preset: i32,
+	/// every parameter's value after it, by index
+	values: Vec<f32>,
+	mono: Option<bool>,
+}
+
+impl Load {
+	/// a preset file, its values (every parameter's: read from it, the output level the plugin's)
+	pub fn file(text: &[u8], values: Vec<f32>, mono: Option<bool>) -> Load {
+		Load { file: Some(text.to_vec()), preset: -1, values, mono }
+	}
+	/// factory preset i, then values (every parameter's)
+	pub fn preset(i: i32, values: Vec<f32>, mono: Option<bool>) -> Load {
+		Load { file: None, preset: i, values, mono }
+	}
+	/// into an instance (its thread's): the component's own calls, so it has the sound as it was
+	/// made (its preset, its heroes)
+	pub fn apply(&self, inst: &mut Instance) {
+		if let Some(f) = &self.file {
+			let _ = inst.load_preset(f); // (read before it was made: it loads)
+		}
+		if self.preset >= 0 {
+			inst.set_preset(self.preset);
+		}
+		for (i, &v) in self.values.iter().enumerate() {
+			if inst.param(i).to_bits() != v.to_bits() {
+				inst.set_param(i, v);
+			}
+		}
+		if let Some(m) = self.mono {
+			inst.set_mono(m);
+		}
+	}
+}
+
+/// A load waiting for the audio thread (the plugin active); it stays here, applied, until the
+/// next one replaces it (nothing is freed on the audio thread)
+#[derive(Default)]
 pub struct Pending {
-	pub st: AtomicI32,
-	pub preset: AtomicI32,        // -1: none
-	pub mono: AtomicI32,          // -1: unchanged
-	pub values: Box<[AtomicU32]>, // by index; NaN: unchanged
+	load: Option<Load>,
+	/// the audio thread applied it
+	taken: bool,
+}
+
+impl Pending {
+	/// the load not yet applied
+	fn waiting(&self) -> Option<&Load> {
+		self.load.as_ref().filter(|_| !self.taken)
+	}
 }
 
 /// One of the editor's changes, for the host (CLAP_EVENT_PARAM_GESTURE_BEGIN, _VALUE, _GESTURE_END)
@@ -74,11 +121,11 @@ pub struct Shared<'a> {
 	pub sr: AtomicI32,
 	pub active: AtomicBool,
 	pub mono: AtomicBool,
-	/// the factory preset the sound started from (preset-load, or a state); -1: none
-	pub factory: AtomicI32,
 	/// the component's "output" parameter (not a preset's: the state keeps it)
 	pub out_index: Option<usize>,
-	pub pending: Pending,
+	/// a load waiting for the audio thread: the main thread writes it, the audio thread takes it
+	/// when it can (try_lock: it never waits)
+	pending: Mutex<Pending>,
 	/// the audio thread applied a loaded preset or state: the host reads the values again
 	pub rescan: AtomicBool,
 	/// the editor's changes, its thread -> the audio thread (or the params flush: Live's end); 512
@@ -87,8 +134,8 @@ pub struct Shared<'a> {
 	/// the editor's values not yet applied (NaN: none): set with its change, cleared when the audio
 	/// thread (or the flush) applies it
 	pub gui_val: Box<[AtomicU32]>,
-	/// a preset the editor chose, for the main thread (-1: none)
-	pub gui_preset: AtomicI32,
+	/// a preset the editor chose, for the main thread to load (-1: none)
+	gui_preset: AtomicI32,
 	/// the next CLAP note's id in the component (nsc_event.note_id; ours, as a host's may be -1)
 	pub next_token: AtomicI32,
 	/// the test extension's voice source (voice_controls.h), set while inactive
@@ -116,9 +163,8 @@ impl<'a> Shared<'a> {
 			sr: AtomicI32::new(48000),
 			active: AtomicBool::new(false),
 			mono: AtomicBool::new(false),
-			factory: AtomicI32::new(inst.preset()), // (the preset init() leaves: the engine's default, -1 for none)
 			out_index: c.param_named("output"),
-			pending: Pending { st: AtomicI32::new(0), preset: AtomicI32::new(-1), mono: AtomicI32::new(-1), values: nan_values(n) },
+			pending: Mutex::new(Pending::default()),
 			rescan: AtomicBool::new(false),
 			gui: Mutex::new(gui_tx),
 			gui_val: nan_values(n),
@@ -147,54 +193,62 @@ impl<'a> Shared<'a> {
 		if id == MONO_ID { None } else { self.c().param_index(id) }
 	}
 
-	/// a preset, mono and values (NaN: unchanged) into the instance (its thread's)
-	pub fn apply(&self, inst: &mut Instance, preset: i32, leg: i32, values: impl Fn(usize) -> f32) {
-		if preset >= 0 && preset < self.d().num_presets {
-			inst.set_preset(preset);
-		}
-		if leg >= 0 {
-			self.mono.store(leg != 0, Ordering::Release);
-			inst.set_mono(leg != 0);
-		}
-		for i in 0..self.num_params() {
-			let v = values(i);
-			if !v.is_nan() {
-				inst.set_param(i, v);
-			}
-		}
+	fn pending(&self) -> MutexGuard<'_, Pending> {
+		self.pending.lock().unwrap_or_else(|e| e.into_inner())
 	}
-	/// the loaded preset or state, by the audio thread before its next block (or the main thread at
-	/// deactivate): true if there was one
-	pub fn apply_pending(&self, inst: &mut Instance) -> bool {
-		if self.pending.st.compare_exchange(2, 3, Ordering::AcqRel, Ordering::Acquire).is_err() {
-			return false;
-		}
-		let p = &self.pending;
-		self.apply(inst, p.preset.load(Ordering::Acquire), p.mono.load(Ordering::Acquire), |i| load_f32(&p.values[i]));
-		p.st.store(0, Ordering::Release);
+	/// a load into the instance (its thread's)
+	fn apply_load(&self, inst: &mut Instance, l: &Load) {
+		l.apply(inst);
+		self.mono.store(inst.mono(), Ordering::Release);
+	}
+	/// the waiting load, by the thread that plays (the audio thread before its next block): true if
+	/// there was one; None: the main thread is writing one (it waits for the next call)
+	pub fn apply_pending(&self, inst: &mut Instance) -> Option<bool> {
+		let mut p = match self.pending.try_lock() {
+			Ok(p) => p,
+			Err(TryLockError::Poisoned(e)) => e.into_inner(),
+			Err(TryLockError::WouldBlock) => return None,
+		};
+		Some(self.take_pending(&mut p, inst))
+	}
+	/// the waiting load, by the main thread at deactivate (the audio thread gone): true if there
+	/// was one
+	pub fn finish_pending(&self, inst: &mut Instance) -> bool {
+		self.take_pending(&mut self.pending(), inst)
+	}
+	fn take_pending(&self, p: &mut Pending, inst: &mut Instance) -> bool {
+		let Some(l) = p.waiting() else { return false };
+		self.apply_load(inst, l);
+		p.taken = true;
 		true
 	}
-	/// a value as the host should see it: the editor's not yet applied, then a loaded state not yet
-	/// applied, then the instance's
+	/// a value as the host should see it: the editor's not yet applied, then a waiting load's,
+	/// then the instance's
 	pub fn value(&self, k: usize) -> f64 {
 		let g = load_f32(&self.gui_val[k]);
 		if !g.is_nan() {
 			return g as f64;
 		}
-		if self.pending.st.load(Ordering::Acquire) == 2 {
-			let v = load_f32(&self.pending.values[k]);
-			if !v.is_nan() {
-				return v as f64;
-			}
+		let p = self.pending();
+		match p.waiting() {
+			Some(l) => l.values[k] as f64,
+			None => self.view.param(k) as f64,
 		}
-		self.view.param(k) as f64
 	}
 	pub fn mono_value(&self) -> f64 {
-		let m = self.pending.mono.load(Ordering::Acquire);
-		if self.pending.st.load(Ordering::Acquire) == 2 && m >= 0 {
-			return m as f64;
+		let p = self.pending();
+		let m = p.waiting().and_then(|l| l.mono).unwrap_or(self.mono.load(Ordering::Acquire));
+		if m { 1.0 } else { 0.0 }
+	}
+	/// the factory preset the sound is (-1: none): the editor's choice not yet loaded, then a
+	/// waiting load's, then the instance's
+	pub fn preset(&self) -> i32 {
+		let g = self.gui_preset.load(Ordering::Acquire);
+		if g >= 0 {
+			return g;
 		}
-		if self.mono.load(Ordering::Acquire) { 1.0 } else { 0.0 }
+		let p = self.pending();
+		p.waiting().map_or_else(|| self.view.preset(), |l| l.preset)
 	}
 	pub fn output_now(&self) -> f32 {
 		self.out_index.map_or(1.0, |i| self.value(i) as f32)
@@ -216,9 +270,8 @@ impl<'a> Shared<'a> {
 			return;
 		}
 		if id == MONO_ID {
-			let on = value >= 0.5;
-			self.mono.store(on, Ordering::Release);
-			inst.set_mono(on);
+			inst.set_mono(value >= 0.5);
+			self.mono.store(inst.mono(), Ordering::Release);
 			return;
 		}
 		if let Some(i) = self.index_of(id) {
@@ -232,38 +285,50 @@ impl<'a> Shared<'a> {
 			hp.rescan(host, ParamRescanFlags::VALUES);
 		}
 	}
-	/// the main thread (host: its handle there): a preset, mono and values, now while inactive,
+	/// the main thread (host: its handle there): a sound, into the instance now while inactive,
 	/// else by the audio thread before its next block
-	pub fn load_values(&self, host: &HostMainThreadHandle, preset: i32, leg: i32, values: &[f32]) {
-		let at = |i: usize| values.get(i).copied().unwrap_or(f32::NAN);
+	pub fn load(&self, host: &HostMainThreadHandle, l: Load) {
 		if let Some(live) = self.home().as_mut() {
-			self.apply(&mut live.inst, preset, leg, at);
+			self.apply_load(&mut live.inst, &l);
 		} else {
-			self.pend(preset, leg, at);
+			let mut p = self.pending();
+			p.load = Some(l); // (the one it replaces freed here)
+			p.taken = false;
+			drop(p);
+			// (a sleeping instance takes it at the flush the host schedules)
+			if let Some(hp) = self.host.get_extension::<HostParams>() {
+				hp.request_flush(&self.host);
+			}
 			return;
 		}
 		self.rescan_values(host);
 	}
-	/// a preset, mono and values for the audio thread, before its next block
-	fn pend(&self, preset: i32, leg: i32, at: impl Fn(usize) -> f32) {
-		loop {
-			// take the slot (the audio thread holds it only while applying it)
-			let st = self.pending.st.load(Ordering::Acquire);
-			if (st == 0 || st == 2) && self.pending.st.compare_exchange_weak(st, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-				break;
-			}
-			std::hint::spin_loop();
+	/// the sound as a preset file titled with its factory preset's name (the engine's, for none),
+	/// its output level and mono, and the factory preset: the instance's, or a waiting load's (made
+	/// in scratch: an instance at the plugin's rate, a scratch one of the main thread's)
+	pub fn sound(&self, scratch: &mut Option<Instance>) -> Option<(Vec<u8>, f32, bool, i32)> {
+		let title = |p: i32| usize::try_from(p).ok().and_then(|p| self.c().presets().get(p)).map_or(self.c().name(), |p| text(p.name));
+		let mono = self.mono.load(Ordering::Acquire);
+		let p = self.pending();
+		let Some(l) = p.waiting() else {
+			let preset = self.view.preset();
+			let output = self.out_index.map_or(1.0, |o| self.view.param(o));
+			return Some((self.view.save_preset(title(preset)), output, mono, preset));
+		};
+		let sx = self.scratch(scratch)?;
+		l.apply(sx);
+		let preset = sx.preset();
+		Some((sx.save_preset(title(preset)), self.out_index.map_or(1.0, |o| l.values[o]), l.mono.unwrap_or(mono), preset))
+	}
+	/// the main thread's scratch instance, as new at the plugin's rate (for reading presets without
+	/// touching the one playing)
+	pub fn scratch<'s>(&self, scratch: &'s mut Option<Instance>) -> Option<&'s mut Instance> {
+		let sr = self.sr.load(Ordering::Acquire);
+		match scratch {
+			Some(sx) => sx.init(sr, self.nv).ok()?,
+			None => *scratch = Some(Instance::new(self.c(), sr, self.nv).ok()?),
 		}
-		self.pending.preset.store(preset, Ordering::Release);
-		self.pending.mono.store(leg, Ordering::Release);
-		for (i, v) in self.pending.values.iter().enumerate() {
-			store_f32(v, at(i));
-		}
-		self.pending.st.store(2, Ordering::Release);
-		// (a sleeping instance takes it at the flush the host schedules)
-		if let Some(hp) = self.host.get_extension::<HostParams>() {
-			hp.request_flush(&self.host);
-		}
+		scratch.as_mut()
 	}
 
 	// --- the editor's changes -----------------------------------------------------------------
@@ -285,6 +350,12 @@ impl<'a> Shared<'a> {
 		if !self.gui_push(clap_sys::events::CLAP_EVENT_PARAM_VALUE, self.c().params()[k].id, v as f64) {
 			self.gui_shown(k, v); // (dropped: never applied)
 		}
+	}
+	/// the editor's thread: factory preset i chosen, loaded by the main thread at the host's callback
+	/// (the editor's thread may be its own); the preset at once (preset())
+	pub fn gui_select(&self, i: i32) {
+		self.gui_preset.store(i, Ordering::Release);
+		self.host.request_callback();
 	}
 	/// the editor's value v of parameter k no longer shown (applied, or dropped), unless the editor
 	/// has set another since
@@ -345,9 +416,32 @@ impl<'a> MainThread<'a> {
 	pub fn rescan_values(&self) {
 		self.shared.rescan_values(&self.host);
 	}
-	/// a preset, mono and values: now while inactive, else by the audio thread before its next block
-	pub fn load_values(&self, preset: i32, leg: i32, values: &[f32]) {
-		self.shared.load_values(&self.host, preset, leg, values);
+	/// a sound: now while inactive, else by the audio thread before its next block
+	pub fn load_sound(&self, l: Load) {
+		self.shared.load(&self.host, l);
+	}
+	/// factory preset i, the output level and mono kept: false for no such preset
+	pub fn load_factory(&self, i: i32) -> bool {
+		let s = self.shared;
+		let output = s.output_now();
+		let mut scratch = self.scratch.borrow_mut();
+		let Some(sx) = s.scratch(&mut scratch).filter(|_| i >= 0 && i < s.d().num_presets) else { return false };
+		sx.set_preset(i);
+		let mut values = sx.values();
+		drop(scratch);
+		if let Some(o) = s.out_index {
+			values[o] = output;
+		}
+		self.load_sound(Load::preset(i, values, None));
+		true
+	}
+	/// a preset the editor chose: loaded, then no longer the editor's to show
+	pub fn take_editor_preset(&self) {
+		let p = self.shared.gui_preset.load(Ordering::Acquire);
+		if p >= 0 {
+			self.load_factory(p);
+			let _ = self.shared.gui_preset.compare_exchange(p, -1, Ordering::AcqRel, Ordering::Acquire);
+		}
 	}
 }
 
@@ -357,11 +451,6 @@ impl<'a> PluginMainThread<'a, Shared<'a>> for MainThread<'a> {
 		if self.shared.rescan.swap(false, Ordering::AcqRel) {
 			self.rescan_values();
 		}
-		// a preset the editor chose
-		let p = self.shared.gui_preset.swap(-1, Ordering::AcqRel);
-		if p >= 0 {
-			self.load_values(p, -1, &[]);
-			self.shared.factory.store(p, Ordering::Release);
-		}
+		self.take_editor_preset();
 	}
 }
