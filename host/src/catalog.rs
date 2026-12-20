@@ -9,8 +9,8 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use awva_component::preset;
 use awva_package::Package;
-use serde_json::Value;
 
 use crate::component::{Component, text};
 use crate::files;
@@ -248,16 +248,14 @@ fn add_presets(e: &mut Entry, c: Component, files: &[(&str, &[u8])]) {
 			e.refused.push((tag.into(), why));
 			continue;
 		}
-		let text = String::from_utf8_lossy(text).into_owned();
-		let j = serde_json::from_str::<Value>(&text).ok();
-		let title = j.as_ref().and_then(|j| j.get("title")).and_then(Value::as_str).unwrap_or("");
-		let name = if title.is_empty() { tag.to_string() } else { title.to_string() };
-		let heroes = j
-			.as_ref()
-			.and_then(|j| j.get("heroes"))
-			.and_then(Value::as_array)
-			.map(|h| h.iter().filter_map(Value::as_str).map(String::from).collect())
-			.unwrap_or_default();
+		// (its title and heroes, read by the components' own reader: the file just loaded)
+		let mut read = Box::new(preset::Preset::EMPTY);
+		let _ = preset::read(text, &mut read);
+		let utf8 = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+		let title = utf8(read.title.as_bytes());
+		let name = if title.is_empty() { tag.to_string() } else { title };
+		let heroes: Vec<String> = read.heroes[..read.num_heroes].iter().map(|h| utf8(h.as_bytes())).collect();
+		let text = utf8(text);
 		let mut listed = false;
 		for q in &e.presets {
 			let Preset::Factory { name: factory_name, index } = q else { continue };

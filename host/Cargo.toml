@@ -13,7 +13,8 @@ publish.workspace = true
 awva-component = { workspace = true, features = ["pc"] }
 awva-fx.workspace = true
 awva-package.workspace = true
-serde_json.workspace = true
 
 [dev-dependencies]
+# (a preset file edited in a test)
+serde_json.workspace = true
 awva-va = { path = "../rust/engines/va", features = ["pc"] }
