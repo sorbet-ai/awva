@@ -15,7 +15,9 @@
 #              over. --fresh empties the slot first.
 #   the Mac    (ci.mac, an ssh host, when this is not a Mac) the same in ~/ci-work/<repo>/; the
 #              commit goes there with git push to ~/ci-work/<repo>.git, on a ref of the run's own
-#              (refs/ci/<id>/<job>, deleted after), never as a copy of files
+#              (refs/ci/<id>/<job>, deleted after), never as a copy of files; one push at a time
+#              from this machine (<ci.work>/<repo>/push-mac.lock: pushes that make the same tags
+#              at once fail)
 # ci.work is `git config ci.work` (default ~/.cache/ci-work). Builds and tests run 4 at once
 # (JOBS=4). A job that this machine cannot run ends SKIPPED (exit 77), which is not a pass.
 #
@@ -66,26 +68,37 @@ ci_init() {
 
 ci_wants() { case " $want " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 
+# ci_take <lock>: the lock for this run, or a failure while another run holds it. A lock is a
+# folder made by mkdir (atomic) holding "<host> <pid> <run>"; one whose run is gone (no process of
+# its pid on its host) is taken over; one being made (no owner yet) or another host's is not.
+# (ci_take, ci_lease and ci_sync are the Mac's too, sent there as they are: bash 3.2.)
+ci_take() {
+  local host pid
+  if mkdir "$1" 2> /dev/null; then
+    echo "$(hostname) $$ $run" > "$1/owner"
+    return 0
+  fi
+  if read -r host pid _ 2> /dev/null < "$1/owner" && [ "$host" = "$(hostname)" ] && ! kill -0 "$pid" 2> /dev/null; then
+    rm -rf "$1"
+    ci_take "$1"
+    return
+  fi
+  return 1
+}
+
 # ci_lease <dir>: the first slot of <dir> (<dir>, <dir>.2, ...) no other run holds, leased to this
-# one: $slot. A lease is <slot>.lock, made by mkdir (atomic), holding "<host> <pid> <run>".
-# (These three are the Mac's too, sent there as they are: bash 3.2.)
+# one (its lock: <slot>.lock): $slot
 ci_lease() {
-  local n=1 s host pid
+  local n=1 s
+  mkdir -p "$(dirname "$1")"
   while :; do
     s="$1"
     [ "$n" = 1 ] || s="$1.$n"
-    mkdir -p "$(dirname "$s")"
-    if mkdir "$s.lock" 2> /dev/null; then
-      echo "$(hostname) $$ $run" > "$s.lock/owner"
+    if ci_take "$s.lock"; then
       slot="$s"
       return 0
     fi
-    # a lease whose run is gone is free; one being made (no owner yet) or another host's is not
-    if read -r host pid _ 2> /dev/null < "$s.lock/owner" && [ "$host" = "$(hostname)" ] && ! kill -0 "$pid" 2> /dev/null; then
-      rm -rf "$s.lock"
-    else
-      n=$((n + 1))
-    fi
+    n=$((n + 1))
   done
 }
 
@@ -110,7 +123,9 @@ ci_sync() {
   set --
   # shellcheck disable=SC2154 # set by ci/local.sh
   for k in $keep; do set -- "$@" -e "$k"; done
-  git -C "$c" clean -ffdxq "$@"
+  # (Git Bash would make an argument /build a Windows path, C:/Program Files/Git/build: no
+  # conversion, or git clean removes the caches)
+  MSYS_NO_PATHCONV=1 git -C "$c" clean -ffdxq "$@"
   git -C "$c" submodule --quiet foreach --recursive git clean -ffdxq
 }
 
@@ -136,8 +151,17 @@ ci_mac() {
     return
   fi
   mac="$(git config --get ci.mac)" || { echo "no Mac: set one with git config ci.mac <ssh host>" >&2; return 77; }
-  "$ssh_cmd" -o BatchMode=yes "$mac" "mkdir -p ci-work && { [ -d ci-work/$name.git ] || git init --quiet --bare ci-work/$name.git; }"
-  GIT_SSH_COMMAND="$ssh_cmd" git push --quiet --force "$mac:ci-work/$name.git" "$commit:$ref" '+refs/tags/*:refs/tags/*'
+  # the commit and the tags to the Mac's repository, one push at a time (two that make the same
+  # tags at once fail)
+  local lock="$work/$name/push-mac.lock" rc=0
+  mkdir -p "$work/$name"
+  until ci_take "$lock"; do sleep 1; done
+  {
+    "$ssh_cmd" -o BatchMode=yes "$mac" "mkdir -p ci-work && { [ -d ci-work/$name.git ] || git init --quiet --bare ci-work/$name.git; }" &&
+      GIT_SSH_COMMAND="$ssh_cmd" git push --quiet --force "$mac:ci-work/$name.git" "$commit:$ref" '+refs/tags/*:refs/tags/*'
+  } || rc=$?
+  rm -rf "$lock"
+  [ "$rc" = 0 ] || return "$rc"
   {
     if declare -F ci_mac_stdin > /dev/null; then ci_mac_stdin "$j"; fi
     cat << 'MAC'
@@ -145,7 +169,7 @@ set -euo pipefail
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" JOBS=4
 MAC
     declare -p name commit run fresh keep j ref
-    declare -f ci_lease ci_sync
+    declare -f ci_take ci_lease ci_sync
     cat << 'MAC'
 ci_lease "$HOME/ci-work/$name/$j"
 trap 'rm -rf "$slot.lock"; git --git-dir="$HOME/ci-work/$name.git" update-ref -d "$ref"' EXIT
@@ -165,17 +189,20 @@ ci_job() {
   ci_wants "$j" || return 0
   t0=$(date +%s)
   echo "  $j: started ($logs/$j.log)"
-  # in the background (a subshell) and waited for: set -e stays on in it (a `cmd || rc=$?` would
-  # turn it off)
-  case "$where" in
-  here) ci_here "$j" "$@" ;;
-  windows)
-    [ "$os" = windows ] || { echo "no Windows here: $j not run"; exit 77; }
-    ci_here "$j" "$@"
-    ;;
-  mac) ci_mac "$j" "$@" ;;
-  *) echo "ci_job: no place $where (here, windows, mac)"; exit 2 ;;
-  esac > "$logs/$j.log" 2>&1 &
+  # in a subshell in the background, waited for: set -e stays on in it (a `cmd || rc=$?` would turn
+  # it off); a ( ) subshell, so that its EXIT trap (the slot's lease) runs: an asynchronous `case`
+  # does not run one
+  (
+    case "$where" in
+    here) ci_here "$j" "$@" ;;
+    windows)
+      [ "$os" = windows ] || { echo "no Windows here: $j not run"; exit 77; }
+      ci_here "$j" "$@"
+      ;;
+    mac) ci_mac "$j" "$@" ;;
+    *) echo "ci_job: no place $where (here, windows, mac)"; exit 2 ;;
+    esac
+  ) > "$logs/$j.log" 2>&1 &
   wait $! || rc=$?
   echo "$rc $(($(date +%s) - t0))" > "$logs/$j.status"
   case "$rc" in 0) echo "  $j: passed" ;; 77) echo "  $j: SKIPPED (see its log)" ;; *) echo "  $j: FAILED (exit $rc)" ;; esac
