@@ -7,14 +7,16 @@
 #   1. The dependencies and the validators (plugins/fetch_deps.sh --validators: the submodules, the
 #      SDKs, clap-validator built from its fork's source, pluginval).
 #   2. The plugin in Rust (plugins/awva-plugin, the pinned Rust of plugins/rust-toolchain.toml):
-#      rustfmt, clippy, its tests.
+#      rustfmt, clippy, its tests; its third-party licences (tools/notices.sh plugins: cargo-about over
+#      plugins/Cargo.lock): every crate's licence known and accepted (tools/licences/about.toml), the
+#      notices for the archive.
 #   3. Every engine as CLAP, VST3 and (macOS) AU, and the app's core (plugins/build.sh build).
 #   4. The bit-identity proofs (ctest -L plugin; the editor's screenshots and host test among them),
 #      the CPU load and latency table with its check (awva_bench), and the app's core checks (ctest
 #      -L app: app.<engine>.equals_plugin, every engine's output against its CLAP's, bit for bit).
 #   5. clap-validator and pluginval (strictness 10) on the plugins, on macOS auval -strict.
-#   6. With SIGNING=true the plugins signed (plugins/tools/sign.sh), the release archive
-#      (plugins/tools/package.sh: dist/awva-plugins-<version>-<platform>.zip), on macOS notarized.
+#   6. The release archive (plugins/tools/package.sh: dist/awva-plugins-<version>-<platform>.zip), its
+#      bundles signed (tools/sign.sh; with SIGNING=true: Authenticode, or Developer ID and notarized).
 # Outputs: plugins/build/{bench,validate,editor_shots}/, dist/.
 # Linux runs the tests that open windows under one Xvfb.
 # Usage: ci/plugins.sh        JOBS: the build's parallel jobs (default: the CPU count)
@@ -24,15 +26,15 @@ root="$PWD"
 xvfb=()
 case "$(uname -s)" in
 MINGW* | MSYS* | CYGWIN*)
-  need cmake ctest ninja clang git python cargo rustup
+  need cmake ctest ninja clang git python cargo rustup curl unzip cygpath
   platform=windows-x64
   ;;
 Darwin)
-  need cmake ctest ninja git python3 cargo rustup lipo ditto codesign
+  need cmake ctest ninja git python3 cargo rustup curl lipo ditto codesign
   platform=macos-universal
   ;;
 *)
-  need cmake ctest ninja clang clang++ git python3 cargo rustup xvfb-run pkg-config
+  need cmake ctest ninja clang clang++ git python3 cargo rustup curl xvfb-run pkg-config
   platform=linux-x64
   export CC=clang CXX=clang++
   # one Xvfb for the parallel tests. -noreset: by default Xvfb resets when its last client leaves
@@ -60,6 +62,9 @@ echo "::group::the plugin in Rust (rustfmt, clippy, its tests)"
   cargo test --workspace --locked -j "$jobs"
 )
 echo "::endgroup::"
+echo "::group::the third-party licences (cargo about: every crate's licence known and accepted)"
+tools/notices.sh plugins
+echo "::endgroup::"
 
 echo "::group::build"
 JOBS="$jobs" plugins/build.sh build
@@ -85,7 +90,5 @@ echo "::group::validators"
 if [ -n "${SSH_CONNECTION:-}" ]; then auval_direct=0; else auval_direct=1; fi
 AUVAL_DIRECT="${AUVAL_DIRECT:-$auval_direct}" "${xvfb[@]+"${xvfb[@]}"}" tools/validate.sh
 echo "::endgroup::"
-if [ "${SIGNING:-false}" = true ]; then tools/sign.sh; fi
-zip="$root/$(tools/package.sh "$platform")"
-if [ "${SIGNING:-false}" = true ] && [ "$platform" = macos-universal ]; then tools/notarize.sh "$zip"; fi
-echo "plugins archive: dist/$(basename "$zip")"
+zip="$(tools/package.sh "$platform")"
+echo "plugins archive: $zip"

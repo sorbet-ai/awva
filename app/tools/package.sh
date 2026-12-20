@@ -6,7 +6,7 @@
 # NOTICE and THIRD-PARTY-NOTICES.txt) and the bundle's archive and installer, from the app's build
 # (app/target: the app and awva_app_cli, the core inside each), the built-in engines
 # (plugins/build/app/engines: plugins/build.sh app) and the third-party notices
-# (app/target/THIRD-PARTY-NOTICES.txt: app/tools/notices.sh).
+# (app/target/THIRD-PARTY-NOTICES.txt: tools/notices.sh app).
 #   windows-x64      app/build/awva/: awva.exe, awva_app_cli.exe, the Windows MIDI Services SDK's DLL
 #                    and .pri (MIDI 2.0: ioquay-sys puts them beside the executables), engines/*.dll,
 #                    the Microsoft C++ runtime app-local (msvcp140, vcruntime140, vcruntime140_1:
@@ -19,7 +19,7 @@
 #                    -> dist/awva-app-<version>-macos-universal.zip and .dmg
 #   linux-x64        app/build/awva/: awva, awva_app_cli, engines/*.so
 #                    -> dist/awva-app-<version>-linux-x64.tar.gz
-# Signing (app/tools/sign.sh): with SIGNING=true, Authenticode (the binaries, then the .msi) and
+# Signing (tools/sign.sh): with SIGNING=true, Authenticode (the binaries, then the .msi) and
 # Developer ID (the bundle, then the .dmg, notarized, both stapled); else macOS ad hoc.
 # The app finds the engines beside it (macOS: ../Resources/engines), and so does the CLI.
 # Usage: app/tools/package.sh <platform> [ui]   ui: the app's executable (default app/target/release/awva,
@@ -32,25 +32,18 @@ engines="$root/plugins/build/app/engines"
 out="$root/app/build"
 version="$(sed -n 's/^version = "\([0-9.]*\)".*/\1/p' "$root/app/Cargo.toml" | head -1)"
 notices="$root/app/target/THIRD-PARTY-NOTICES.txt"
-[ -s "$notices" ] || { echo "package.sh: no $notices (app/tools/notices.sh makes it)" >&2; exit 1; }
-sign="$root/app/tools/sign.sh"
+[ -s "$notices" ] || { echo "package.sh: no $notices (tools/notices.sh app makes it)" >&2; exit 1; }
+sign="$root/tools/sign.sh"
+# shellcheck source=tools/pinned.sh
+. "$root/tools/pinned.sh"
 "$sign" check >&2
 mkdir -p "$out" "$root/dist"
 licences() { cp "$root/LICENSE" "$root/NOTICE" "$notices" "$1/"; } # <dir>
-# WiX 5.0.2 (MS-RL; WiX 6 and later carry the Open Source Maintenance Fee), the NuGet package pinned
-# (version, sha256), in ~/.cache/awva-tools; it runs on .NET 6 or later
+# WiX 5.0.2 (MS-RL; WiX 6 and later carry the Open Source Maintenance Fee), its NuGet package pinned
+# (tools/pinned.sh); it runs on .NET 6 or later
 wix() {
-  local v=5.0.2 sum=f30ef0c74e2a986126539c5780be93ac24e8136eaf723b1937b26272703ae173 d t got
-  d="${XDG_CACHE_HOME:-$HOME/.cache}/awva-tools/wix-$v"
-  if [ ! -x "$d/tools/net6.0/any/wix.exe" ]; then
-    t="$(mktemp -d)"
-    curl -fsSL --retry 3 -o "$t/wix.zip" "https://api.nuget.org/v3-flatcontainer/wix/$v/wix.$v.nupkg"
-    got="$(sha256sum "$t/wix.zip" | cut -d' ' -f1)"
-    [ "$got" = "$sum" ] || { echo "package.sh: WiX $v: sha256 $got, expected $sum" >&2; exit 1; }
-    mkdir -p "$t/x" && (cd "$t/x" && unzip -q ../wix.zip)
-    mkdir -p "$(dirname "$d")" && rm -rf "$d" && mv "$t/x" "$d" && rm -rf "$t"
-  fi
-  echo "$d/tools/net6.0/any/wix.exe"
+  pinned wix-5.0.2 https://api.nuget.org/v3-flatcontainer/wix/5.0.2/wix.5.0.2.nupkg \
+    f30ef0c74e2a986126539c5780be93ac24e8136eaf723b1937b26272703ae173 tools/net6.0/any/wix.exe
 }
 case "$platform" in
 windows-x64)
@@ -128,7 +121,7 @@ END
     archs="$(lipo -archs "$f")"
     case "$archs" in *arm64*x86_64* | *x86_64*arm64*) ;; *) echo "package.sh: not universal ($archs): $f" >&2; exit 1 ;; esac
   done
-  "$sign" macos-bundle "$b" "$root/app/tools/awva.entitlements" >&2
+  "$sign" macos-bundle --entitlements "$root/app/tools/awva.entitlements" "$b" >&2
   # the disk image: the app and a link to /Applications (signed, notarized and stapled with
   # SIGNING=true, and the app stapled with it), then the zip of the app as it is now
   d="dist/awva-app-$version-$platform.dmg"

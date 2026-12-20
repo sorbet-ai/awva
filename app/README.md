@@ -184,7 +184,7 @@ built-in engines from `plugins/build/app/engines` (`AWVA_BUILTIN` another folder
 cd app
 cargo test --workspace --release       # the core's checks, the generated files, the screen
 cargo build --release                  # target/release/awva and awva_app_cli (put engines/ beside them)
-tools/notices.sh                       # target/THIRD-PARTY-NOTICES.txt (the bundle's; below)
+../tools/notices.sh app                # target/THIRD-PARTY-NOTICES.txt (the bundle's; below)
 tools/package.sh windows-x64           # app/build/awva/, dist/awva-app-<version>-windows-x64.zip and .msi
 tools/package.sh macos-universal       # app/build/awva.app, dist/...-macos-universal.zip and .dmg (from
                                        # target/universal/awva: ci/app.sh builds both architectures
@@ -219,19 +219,23 @@ has `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES.txt`.
 
 ### Third-party licences
 
-`tools/notices.sh` writes `target/THIRD-PARTY-NOTICES.txt` from `Cargo.lock` with cargo-about (its
-release binary, pinned): every crate the app links on any platform it ships for, its licence and the
-licence's text, and the parts that are not Rust (`tools/licences/notices.hbs`). A crate whose
-licence cannot be read, or is not one `tools/licences/about.toml` accepts, fails it, and with it the
-job "app": a new licence goes into `about.toml` only once it is known to be fine to ship.
+`../tools/notices.sh app` writes `target/THIRD-PARTY-NOTICES.txt` from `Cargo.lock` with cargo-about
+(its release binary, pinned): every crate the app links on any platform it ships for, its licence and
+the licence's text, and the parts that are not Rust (`../tools/licences/app.hbs`). A crate whose
+licence cannot be read, or is not one `../tools/licences/about.toml` accepts, fails it, and with it
+the job "app": a new licence goes into `about.toml` only once it is known to be fine to ship. The
+plugins' notices are made the same way, under the same policy (`../tools/notices.sh plugins`).
 
 ### Signing
 
-`tools/sign.sh`, run by `tools/package.sh`, is written in and off: `SIGNING=true` turns it on, and
+`../tools/sign.sh`, run by `tools/package.sh` (and by the plugins' `tools/package.sh`: one signing
+script for both, with the same credentials), is written in and off: `SIGNING=true` turns it on, and
 then every credential below must be in the environment (it stops and names the missing ones).
 `ci/local.sh` takes them from fnox (`SIGNING=true ci/local.sh`; the profile `git config
-ci.fnox-profile`, default `signing`; the Mac's job gets them over ssh's stdin); GitHub's workflow
-from the repository's secrets of the same names (and `SIGNING: "true"` in `ci.yml`).
+ci.fnox-profile`, default `signing`; the Mac's jobs get them over ssh's stdin); GitHub's workflow
+from the repository's secrets of the same names (and `SIGNING: "true"` in `ci.yml`). None of them is
+ever on a command line: the certificate's password reaches openssl through the environment, and the
+notary password notarytool's own prompt (a profile in the run's temporary keychain).
 
 - **Windows** (Authenticode, through Azure Artifact Signing: a certificate's key must live in an HSM
   now, so no `.pfx` can be had): `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` (an app

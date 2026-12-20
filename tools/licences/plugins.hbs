@@ -1,0 +1,33 @@
+Third-party software in the awva plugins
+========================================
+
+The awva plugins are Copyright 2026 Sorbet AI, under the Apache License 2.0 (LICENSE, NOTICE). They
+include the software below, each part under its own licence. The source of every Rust crate is on
+crates.io (or at the repository named), at the version given; that includes any crate under
+MPL-2.0, whose source files stay under it.
+
+Besides the Rust crates (generated from plugins/Cargo.lock by cargo-about):
+- DM Sans (the typeface, compiled into the editor), SIL Open Font License 1.1: its notice and
+  licence are at the end.
+- The C and C++ the CLAP, VST3 and AU binaries are built with (the CLAP SDK, clap-wrapper with fmt
+  and the PreSonus extensions header, the VST3 SDK, on macOS the AudioUnitSDK) and the fastapprox
+  notice of awva's engines: NOTICE names each, and licenses/ has each one's licence text.
+
+Licences used
+-------------
+{{#each overview}}
+- {{{name}}} ({{id}}): {{count}} crate(s)
+{{/each}}
+
+{{#each licenses}}
+--------------------------------------------------------------------------------
+{{{name}}} ({{id}})
+
+Used by:
+{{#each used_by}}
+- {{crate.name}} {{crate.version}}{{#if crate.repository}} ({{crate.repository}}){{/if}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

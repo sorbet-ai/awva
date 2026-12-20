@@ -4,8 +4,9 @@ Copyright 2026 Sorbet AI
 The source of the plugins (plugins/) and the app (app/) is licensed, as all of awva, under the
 Apache License, Version 2.0 (LICENSE at the repository's root).
 
-The plugin and app binaries are built from it and from these other works (each one's licence text is in
-the release archive's licenses/ directory):
+The plugin and app binaries are built from it and from these other works (each one's licence text
+is in the release archive: the Rust crates' and DM Sans' in THIRD-PARTY-NOTICES.txt, the others' in
+licenses/ in the plugins' archive):
 
 - awva's engines and their component (this repository's dsp/, sdk/, component/), Copyright 2026
   Sorbet AI, Apache-2.0. Per its NOTICE it
@@ -26,12 +27,13 @@ the release archive's licenses/ directory):
   (github.com/sorbet-ai/miniaudio), Copyright 2025 David Reid, public domain or MIT No Attribution.
   On Windows the app ships Microsoft's Windows MIDI Services SDK (Windows.Devices.Midi2.dll, .pri),
   Copyright (c) Microsoft Corporation, MIT.
-- The plugins' Rust crates (plugins/Cargo.lock: clack, baseview, softbuffer, tiny-skia, rustybuzz,
-  ttf-parser, png and their dependencies), each under its own permissive licence (MIT, Apache-2.0,
-  BSD-2-Clause, BSD-3-Clause, Zlib, ISC, Unicode-3.0): licenses/rust/ has each crate's licence
-  files, and CRATES.md lists them with their licences.
-- DM Sans (the plugins' editor's font, in the binaries: app/assets/fonts), Copyright 2014 The DM
-  Sans Project Authors, SIL Open Font License 1.1 (licenses/DMSans-OFL.txt).
+- The Rust crates (plugins/Cargo.lock: clack, baseview, softbuffer, tiny-skia, rustybuzz,
+  ttf-parser, png and their dependencies; app/Cargo.lock: GPUI and its), each under its own licence,
+  every one of them one tools/licences/about.toml accepts: THIRD-PARTY-NOTICES.txt lists each crate
+  with its licence's text (tools/notices.sh).
+- DM Sans (the font of the plugins' editor and of the app, in the binaries: app/assets/fonts),
+  Copyright 2014 The DM Sans Project Authors, SIL Open Font License 1.1 (at the end of
+  THIRD-PARTY-NOTICES.txt).
 - On Linux the plugins load the system's libX11, libX11-xcb, libxcb and xkbcommon (MIT) at run
   time; none of them is in the archive.
 

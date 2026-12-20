@@ -12,11 +12,11 @@
 # "changes", ci/changes.sh): the plugins' proofs, app.<engine>.equals_plugin among them (each
 # engine's app output against its CLAP's, bit for bit), the validators, their archive; the app (Rust:
 # its core and its UI on GPUI) checked, its tests and screenshots, its bundle, a smoke run of it, its
-# archive. A tag v<version> (the
-# version must be plugins/CMakeLists.txt's) publishes the plugins' archives as a GitHub release.
-# Plugin and app signing and notarization are written in but off: SIGNING below, 'true' once the
-# secrets exist (plugins/README.md and app/README.md, "Signing"; plugins/tools/sign.sh, notarize.sh
-# and app/tools/sign.sh name them). The app's job also makes its installers (.msi, .dmg).
+# archive. The app's job also makes its installers (.msi, .dmg). A tag v<version> (the version must
+# be the plugins' and the app's) publishes the plugins' archives and the app's archives and
+# installers as a GitHub release (job "release", ci/release.sh).
+# Plugin and app signing and notarization (one script, tools/sign.sh, which names the secrets) are
+# written in but off: SIGNING below, 'true' once the secrets exist (app/README.md, "Signing").
 name: ci
 # Runs on a push to main, a tag v*, and a pull request (its branch's pushes run as the pull request:
 # a branch without one runs nothing, so no work in progress mails a failed or cancelled run).
@@ -117,17 +117,26 @@ jobs:
               libasound2-dev libgtk-3-dev liblzma-dev libxi-dev
           fi
           rustup toolchain install stable --profile minimal && rustup default stable # (clap-validator: Rust 1.95 or later)
+      - name: .NET 10 (Artifact Signing's client, when signing)
+        if: runner.os == 'Windows' && env.SIGNING == 'true'
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
       - name: plugins
         env:
           JOBS: 4
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          WINDOWS_SIGNING_ENDPOINT: ${{ secrets.WINDOWS_SIGNING_ENDPOINT }}
+          WINDOWS_SIGNING_ACCOUNT: ${{ secrets.WINDOWS_SIGNING_ACCOUNT }}
+          WINDOWS_SIGNING_PROFILE: ${{ secrets.WINDOWS_SIGNING_PROFILE }}
           MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
           MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
           MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
           MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
           MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
-          WINDOWS_CERTIFICATE_PFX_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_PFX_BASE64 }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: ci/plugins.sh
       - uses: actions/upload-artifact@v6
         if: always()
@@ -140,7 +149,7 @@ jobs:
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v6
         with:
-          name: package-${{ matrix.platform }}
+          name: release-plugins-${{ matrix.platform }}
           path: dist/awva-plugins-*.zip
   app:
     needs: changes
@@ -200,11 +209,11 @@ jobs:
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v6
         with:
-          name: app-${{ matrix.platform }}
+          name: release-app-${{ matrix.platform }}
           path: dist/awva-app-*
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: plugins
+    needs: [plugins, app]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -212,7 +221,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
         with:
-          pattern: package-*
+          pattern: release-*
           path: dist
           merge-multiple: true
       - env:

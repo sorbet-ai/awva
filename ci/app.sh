@@ -14,11 +14,11 @@
 #      against a fixed core (tests/screens.rs): the screenshots against their goldens
 #      (app/awva-app/tests/goldens/<os>/; all of them into app/target/screens/<os>/), every window size
 #      and state, the keys, the pointer.
-#   3. The third-party licences (app/tools/notices.sh: cargo-about over app/Cargo.lock): every
-#      crate's licence known and accepted (app/tools/licences/about.toml), the notices for the bundle.
+#   3. The third-party licences (tools/notices.sh app: cargo-about over app/Cargo.lock): every
+#      crate's licence known and accepted (tools/licences/about.toml), the notices for the bundle.
 #   4. The app and its CLI built (macOS: arm64 and x86_64, joined), bundled, archived and its
 #      installer made (app/tools/package.sh: dist/awva-app-<version>-<platform>.*: Windows .zip and
-#      .msi, macOS .zip and .dmg, Linux .tar.gz; signed with SIGNING=true: app/tools/sign.sh); the
+#      .msi, macOS .zip and .dmg, Linux .tar.gz; signed with SIGNING=true: tools/sign.sh); the
 #      installer opened as the OS would (Windows: the .msi's administrative install; macOS: the .dmg
 #      attached, the app's signature checked) and its files against the bundle's; then a smoke run
 #      of the bundle: no audio device, no MIDI, no window (an engine fault or an early exit fails
@@ -68,7 +68,7 @@ cargo test --workspace --release --locked -j "$jobs"
 echo "::endgroup::"
 
 echo "::group::the third-party licences (cargo about: every crate's licence known and accepted)"
-"$root/app/tools/notices.sh"
+"$root/tools/notices.sh" app
 echo "::endgroup::"
 
 echo "::group::the app"

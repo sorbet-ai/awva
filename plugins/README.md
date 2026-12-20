@@ -221,26 +221,25 @@ The supported sample rates are the engines': 11.025 to 192 kHz (`nsc_desc.min_ra
 
 ## Signing
 
-The plugins job (`ci/plugins.sh`, in `.github/workflows/ci.yml`) has:
-- macOS code signing, hardened runtime, notarization and stapling (`tools/sign.sh`, `tools/notarize.sh`);
-- Windows Authenticode signing (`tools/sign.sh`).
+The plugins are signed by the app's signing script, `../tools/sign.sh`, which `tools/package.sh` runs on the archive's bundles:
+- macOS: Developer ID with the hardened runtime, each bundle; then the archive notarized and each bundle stapled;
+- Windows: Authenticode through Azure Artifact Signing, each binary (a `.clap`, the binary in a `.vst3`).
 
-They are off: `SIGNING: "false"` in the workflow. To turn them on, add these secrets and set `SIGNING` to `"true"`:
-- **macOS:** `MACOS_CERTIFICATE_P12_BASE64`, `MACOS_CERTIFICATE_PASSWORD`, `MACOS_SIGNING_IDENTITY`, `MACOS_NOTARY_APPLE_ID`, `MACOS_NOTARY_TEAM_ID`, `MACOS_NOTARY_PASSWORD`.
-- **Windows:** `WINDOWS_CERTIFICATE_PFX_BASE64`, `WINDOWS_CERTIFICATE_PASSWORD`.
+It is off: `SIGNING: "false"` in the workflow, and `ci/local.sh` runs unsigned unless `SIGNING=true`. It takes the same credentials as the app, by the same names, from the repository's secrets or from fnox: [../app/README.md](../app/README.md), "Signing", lists them.
 
-Until then, the macOS bundles are signed ad hoc, and macOS will quarantine them when they are downloaded.
+Until then, the macOS bundles are signed ad hoc (with the hardened runtime, as a signed build), and macOS will quarantine them when they are downloaded; the Windows binaries are not signed.
 
 
 ## Releases
 
-A tag `v<version>` must match `project(... VERSION ...)` in `plugins/CMakeLists.txt` (`ci/release.sh`). It publishes a GitHub release with:
+A tag `v<version>` must match both `project(... VERSION ...)` in `plugins/CMakeLists.txt` and the app's version in `app/Cargo.toml` (`ci/release.sh`). It publishes a GitHub release, "awva v<version>", with:
 - `awva-plugins-<version>-windows-x64.zip` (CLAP, VST3);
 - `awva-plugins-<version>-macos-universal.zip` (CLAP, VST3, AU);
 - `awva-plugins-<version>-linux-x64.zip` (CLAP, VST3);
+- the app's: `awva-app-<version>-windows-x64.msi` and `.zip`, `awva-app-<version>-macos-universal.dmg` and `.zip`, `awva-app-<version>-linux-x64.tar.gz` ([../app/README.md](../app/README.md));
 - `SHA256SUMS`.
 
-Each archive holds the licence texts in `licenses/`.
+Each plugins archive holds `THIRD-PARTY-NOTICES.txt` (the Rust crates and DM Sans: `../tools/notices.sh plugins`, the CI's licence check) and the other licence texts in `licenses/`.
 
 ## Licensing
 
@@ -253,7 +252,7 @@ Each archive holds the licence texts in `licenses/`.
 | awva (engines, component, SDK) | this repository | every binary | Apache-2.0; includes fastapprox's fastpow2 (BSD-3-Clause) and Faust fast.lib coefficients (Apache-2.0) |
 | CLAP SDK | 1.2.10 | every binary (headers) | MIT |
 | clap-wrapper (with fmt and the PreSonus extensions header) | Sorbet AI's fork of 0.17.0 (`third_party/clap-wrapper`) | VST3, AU | MIT (fmt: MIT; PreSonus header: public domain) |
-| the plugin's Rust crates: clack (CLAP), baseview (the editor's window), softbuffer, tiny-skia, rustybuzz and ttf-parser, png, and theirs | `Cargo.lock` | every binary | MIT, Apache-2.0, BSD-2/3-Clause, Zlib, ISC, Unicode-3.0 (each crate's: the archive's `licenses/rust/CRATES.md`) |
+| the plugin's Rust crates: clack (CLAP), baseview (the editor's window), softbuffer, tiny-skia, rustybuzz and ttf-parser, png, and theirs | `Cargo.lock` | every binary | each one that `../tools/licences/about.toml` accepts (each crate's, with its text: the archive's `THIRD-PARTY-NOTICES.txt`) |
 | DM Sans (the editor's font) | `../app/assets/fonts` | every binary | OFL-1.1 |
 | VST3 SDK (base, pluginterfaces, public.sdk) | 3.8.0 (build 66) | VST3 | MIT |
 | AudioUnitSDK | 1.1.0 | AU | Apache-2.0 |
