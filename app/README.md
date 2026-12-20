@@ -84,7 +84,7 @@ The app reads them from:
 - Windows: `%APPDATA%\awva\engines\`
 - macOS: `~/Library/Application Support/awva/engines/`
 
-**The container** (awva's `component/include/nsc/package.h`, packed by `component/tools/nsc_pack.py`):
+**The container** (awva's `component/include/nsc/package.h`, read and written by the crate `rust/awva-package`):
 
 | part | |
 |---|---|
@@ -125,8 +125,9 @@ Each package is its own entry, even if it has the same engine id as a built-in o
 A package is written as `<name>.awvapkg.tmp` and then renamed, so the app never sees half of one.
 
 **Making one:** `app/tools/iterate.sh` (below) for an engine change. Or awva's packager directly:
-`nsc_pack.py host <library> <manifest.json> <tag> <toolchain> <x.nscm>`, then
-`nsc_pack.py package <x.awvapkg> --image <tag>=<x.nscm> --manifest <manifest.json> --label <text> --awva <commit>`.
+`awva-package host <library> <manifest.json> <tag> <toolchain> <x.nscm>`, then
+`awva-package package <x.awvapkg> --image <tag>=<x.nscm> --manifest <manifest.json> --label <text> --awva <commit>`
+(`rust/awva-package`, docs/packages.md).
 
 **Checking one without the app or a device:**
 - `plugins/build/app/awva_app_cli list` lists every engine and package, with why one is refused.

@@ -3,7 +3,6 @@
 [package]
 name = "awva-bowed"
 description = "bowed strings: friction-driven waveguide strings, a modal body, a section (no_std)"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

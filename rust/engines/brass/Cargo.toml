@@ -3,7 +3,6 @@
 [package]
 name = "awva-brass"
 description = "brass: a lip source and a physical bore, bell, mutes (no_std)"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

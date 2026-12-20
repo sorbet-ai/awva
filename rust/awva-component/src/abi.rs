@@ -10,7 +10,10 @@ pub const NSC_ABI: u32 = 8;
 pub const NSC_MAGIC: u32 = 0x3143_534e; // "NSC1"
 pub const NSC_BLOCK: usize = 32;
 pub const NSC_MAX_HEROES: usize = 8;
+/// nsc_param_kind: a continuous value, a value of whole steps, an on/off one
 pub const NSC_PARAM_CONTINUOUS: i32 = 0;
+pub const NSC_PARAM_STEPS: i32 = 1;
+pub const NSC_PARAM_TOGGLE: i32 = 2;
 pub const NSC_MODE_MONO: i32 = 1;
 pub const NSC_MODE_KEEP_DENORMALS: i32 = 2;
 

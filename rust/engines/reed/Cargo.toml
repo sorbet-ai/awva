@@ -3,7 +3,6 @@
 [package]
 name = "awva-reed"
 description = "single reed, clarinet to saxophone: one physical model, timbre morphs the bore (no_std)"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

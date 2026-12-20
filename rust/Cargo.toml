@@ -1,21 +1,24 @@
 # SPDX-FileCopyrightText: 2026 Sorbet AI
 # SPDX-License-Identifier: Apache-2.0
 #
-# The engines in Rust (docs/rust.md): no_std crates, no dependencies outside this workspace.
+# The engines in Rust (docs/rust.md), and the package format: no dependencies outside this workspace
+# (an embedded host builds them offline), no version of their own (awva's is the hosts' workspace's,
+# ../Cargo.toml), awva's one toolchain (../rust-toolchain.toml).
 #   awva-dsp         the engines' shared helpers: controls, parameters, the numeric helpers
 #   awva-component   an engine as an nsc_component (component/include/nsc/nsc.h, ABI 8): the
 #                    embedded profile (a board module's) and, with the feature "pc", the MIDI side
 #                    and the preset files (a PC's)
 #   engines/<name>   one engine (awva-<name>): with the feature "module" it is a board module
 #                    (built as a staticlib for thumbv7em-none-eabi, linked by the board's module.ld)
+#   awva-package     the engine package (.awvapkg): read, checked, written; the packager (std:
+#                    the binary awva-package; docs/packages.md)
 #   awva-rs          every engine for the PC in one staticlib (component/CMakeLists.txt links it
 #                    into the component libraries, the SDK and the hosts)
 [workspace]
 resolver = "3"
-members = ["awva-dsp", "awva-component", "engines/accordion", "engines/bowed", "engines/brass", "engines/clarinet", "engines/ep", "engines/modal", "engines/reed", "engines/sine", "engines/va", "engines/wind", "awva-rs"]
+members = ["awva-dsp", "awva-component", "awva-package", "engines/accordion", "engines/bowed", "engines/brass", "engines/clarinet", "engines/ep", "engines/modal", "engines/reed", "engines/sine", "engines/va", "engines/wind", "awva-rs"]
 
 [workspace.package]
-version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false

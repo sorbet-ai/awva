@@ -1,15 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //
-// The engine package (nsc/package.h, docs/packages.md) as tools/nsc_pack.py writes it from this
-// build: a component's package (its library as this PC's image, its preset files, the manifest)
-// and a presets-only one, read back with package.h's own checks.
+// The engine package (nsc/package.h, docs/packages.md): the golden vectors (tests/packages/, written
+// by the Rust crate awva-package, which reads them too: package.h and the crate give the same
+// verdicts in the same words), and the packages the packager (awva-package) writes from this
+// build: a component's (its library as this PC's image, its preset files, the manifest) and a
+// presets-only one, read back with package.h's own checks.
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -85,7 +89,72 @@ TEST_CASE("package: MOVW/MOVT relocations take the halves of the address plus th
 	CHECK_FALSE(nscpkg::check_relocs(words({30 | 3u << 30, addr}).data(), 2, 64, why));
 }
 
-#ifdef NSC_TEST_PACKAGES // (the packages are written by tools/nsc_pack.py: a build with Python)
+namespace {
+
+std::vector<uint8_t> vector_file(const std::string& name) {
+	std::ifstream f(std::string(NSC_PACKAGE_VECTORS) + "/" + name, std::ios::binary);
+	REQUIRE_MESSAGE(f.good(), name);
+	return std::vector<uint8_t>(std::istreambuf_iterator<char>(f), {});
+}
+
+// the vectors' targets (rust/awva-package/tests/vectors.rs): an embedded host's, and a PC's
+const nscpkg::Target kVectorBoard = {"armv7em-fpv5-d16-softfp", "armv7em", "fpv5-d16", "softfp", 24 * 1024, 100 * 1024, 160 * 1024, 4096, 10};
+const nscpkg::Target kVectorPC = {"x86_64-linux", "x86_64-linux", "", "", 0xffffffffu, 0xffffffffu, 0xffffffffu, 0, 1};
+
+std::string verdict(bool ok, const nscpkg::Reason& why) { return ok ? "ok" : why.text; }
+
+} // namespace
+
+TEST_CASE("package: the golden vectors get the crate's verdicts, word for word (tests/packages/vectors.txt)") {
+	std::ifstream f(std::string(NSC_PACKAGE_VECTORS) + "/vectors.txt");
+	REQUIRE(f.good());
+	int checked = 0;
+	for (std::string line; std::getline(f, line);) {
+		if (line.empty() || line[0] == '#') continue;
+		std::vector<std::string> w;
+		std::stringstream ss(line);
+		for (std::string x; std::getline(ss, x, '\t');) w.push_back(x);
+		REQUIRE(w.size() >= 3);
+		INFO(line);
+		const std::vector<uint8_t> b = vector_file(w[1]);
+		nscpkg::Reason why;
+		if (w[0] == "package") {
+			CHECK(verdict(nscpkg::check_package(b.data(), b.size(), static_cast<uint32_t>(b.size()), why), why) == w[2]);
+			checked++;
+			continue;
+		}
+		REQUIRE(w.size() >= 4);
+		const nscpkg::Target& t = w[2] == "board" ? kVectorBoard : kVectorPC;
+		nscpkg::Section s;
+		if (nscpkg::find_section(b.data(), nscpkg::KIND_IMAGE, t.tag, &s) < 0) {
+			CHECK(w[3] == "no section");
+			checked++;
+			continue;
+		}
+		nscpkg::ModuleHeader m;
+		std::memcpy(&m, b.data() + s.offset, sizeof m);
+		const uint8_t* relocs = b.data() + s.offset + sizeof m;
+		if (w[0] == "module") CHECK(verdict(nscpkg::check_module(m, s.size, t, why), why) == w[3]);
+		else if (w[0] == "relocs") CHECK(verdict(nscpkg::check_relocs(relocs, m.reloc_count, m.image_size, why), why) == w[3]);
+		else {
+			REQUIRE(w[0] == "relocated");
+			REQUIRE(w.size() == 5);
+			const uint32_t base = static_cast<uint32_t>(std::stoul(w[3], nullptr, 16));
+			const uint8_t* src = relocs + 4 * m.reloc_count;
+			std::vector<uint8_t> out(m.image_size);
+			uint32_t next = 0;
+			for (uint32_t at = 0; at < m.image_size; at += 32)
+				nscpkg::relocate(out.data() + at, src + at, at, std::min<uint32_t>(32, m.image_size - at), relocs, m.reloc_count, next, base);
+			char crc[16];
+			std::snprintf(crc, sizeof crc, "%08x", nscpkg::crc32(0, out.data(), out.size()));
+			CHECK(std::string(crc) == w[4]);
+		}
+		checked++;
+	}
+	CHECK(checked > 40);
+}
+
+#ifdef NSC_TEST_PACKAGES // (the packages the packager writes from this build)
 
 namespace {
 

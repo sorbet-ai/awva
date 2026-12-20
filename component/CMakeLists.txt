@@ -14,22 +14,9 @@
 # are the SDK's, and an including project's when it is built with them.
 set(_cgen "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set(AWVA_COMPONENT_DIR "${CMAKE_BINARY_DIR}/components" CACHE PATH "where the component libraries go")
-# AWVA_VERSION: the version the components report (nsc_desc.version). Given (-DAWVA_VERSION=...),
-# that; else git describe of this repository's own checkout (a submodule's too), never of an
-# enclosing one (an export has no .git here: "unknown")
+# AWVA_VERSION: the version the components report (nsc_desc.version): tools/commit.cmake
 set(AWVA_VERSION "" CACHE STRING "the components' version (default: git describe of awva)")
-set(_nsc_version "${AWVA_VERSION}")
-if(NOT _nsc_version)
-  set(_nsc_version "unknown")
-  find_package(Git QUIET)
-  if(GIT_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../.git")
-    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${CMAKE_CURRENT_SOURCE_DIR}/.." describe --always --dirty
-      OUTPUT_VARIABLE _nsc_version OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-  endif()
-  if(NOT _nsc_version) # (a .git that git can't read: a copied worktree, a container)
-    set(_nsc_version "unknown")
-  endif()
-endif()
+awva_commit(_awva_commit _nsc_version)
 
 add_library(nsc_options INTERFACE)
 target_include_directories(nsc_options INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -147,13 +134,13 @@ set(AWVA_COMPONENTS "${AWVA_COMPONENTS}" PARENT_SCOPE)
 # --- engine packages (.awvapkg, docs/packages.md: the one file an engine ships in) -----------------
 #   package_<id>   <AWVA_PACKAGE_DIR>/<id>-<slug>.awvapkg: the component's library as this PC's
 #                  image, built with AWVA_PACKAGE_MIDI (below; its own target, package_lib_<id>)
-#                  (tools/nsc_pack.py host, from the library and its nsc_manifest JSON) and the
+#                  (the packager awva-package's host, from the library and its nsc_manifest JSON) and the
 #                  engine's preset files (presets/<id>), labelled AWVA_PACKAGE_LABEL (default: the
 #                  id) and stamped with AWVA_PACKAGE_AWVA (default: this build's version, when it is
 #                  a commit). Not built by default: cmake --build <dir> --target package_<id>.
 #   packages       every engine's
 # The image's tag is this PC's: x86_64-windows, arm64-macos, x86_64-macos, x86_64-linux, ...
-find_package(Python3 COMPONENTS Interpreter QUIET)
+awva_package_tool()
 set(AWVA_PACKAGE_DIR "${CMAKE_BINARY_DIR}/packages" CACHE PATH "where package_<id> writes")
 set(AWVA_PACKAGE_LABEL "" CACHE STRING "the label packages are listed by (default: the engine's id)")
 set(AWVA_PACKAGE_SLUG "" CACHE STRING "the file name's part after the id (default: the awva commit)")
@@ -176,7 +163,6 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|ARM64|aarch64)$")
 else()
   set(AWVA_PACKAGE_TAG "x86_64-${_pkg_os}" CACHE INTERNAL "")
 endif()
-set(AWVA_PACK "${CMAKE_CURRENT_SOURCE_DIR}/tools/nsc_pack.py" CACHE INTERNAL "")
 set(_pkg_awva "${AWVA_PACKAGE_AWVA}")
 if(NOT _pkg_awva AND _nsc_version MATCHES "^[0-9a-f]+$")
   set(_pkg_awva "${_nsc_version}")
@@ -196,9 +182,6 @@ endif()
 # packager refuses another.
 function(awva_add_package target component id out)
   cmake_parse_arguments(PARSE_ARGV 4 A "" "LABEL" "")
-  if(NOT Python3_Interpreter_FOUND)
-    return()
-  endif()
   set(_label "${A_LABEL}")
   if(NOT _label)
     set(_label "${AWVA_PACKAGE_LABEL}")
@@ -218,11 +201,11 @@ function(awva_add_package target component id out)
   add_custom_command(OUTPUT "${out}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${_dir}"
     COMMAND nsc_manifest "$<TARGET_FILE:${component}>" "${out}.json"
-    COMMAND "${Python3_EXECUTABLE}" "${AWVA_PACK}" host "$<TARGET_FILE:${component}>" "${out}.json" ${AWVA_PACKAGE_TAG}
+    COMMAND "${AWVA_PACKAGER}" host "$<TARGET_FILE:${component}>" "${out}.json" ${AWVA_PACKAGE_TAG}
             "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}" "${out}.nscm" --midi "${_pkg_midi}"
-    COMMAND "${Python3_EXECUTABLE}" "${AWVA_PACK}" package "${out}" --image "${AWVA_PACKAGE_TAG}=${out}.nscm"
+    COMMAND "${AWVA_PACKAGER}" package "${out}" --image "${AWVA_PACKAGE_TAG}=${out}.nscm"
             --manifest "${out}.json" --label "${_label}" ${_awva} ${_presets}
-    DEPENDS ${component} nsc_manifest "${AWVA_PACK}" VERBATIM)
+    DEPENDS ${component} nsc_manifest awva_package_tool "${AWVA_PACKAGER}" VERBATIM)
   add_custom_target(${target} DEPENDS "${out}")
 endfunction()
 set(_all_packages "")
@@ -240,9 +223,6 @@ function(awva_add_package_library target engine)
   set_target_properties(${target} PROPERTIES EXCLUDE_FROM_ALL ON)
 endfunction()
 foreach(v IN LISTS AWVA_ENGINES)
-  if(NOT Python3_Interpreter_FOUND)
-    break()
-  endif()
   awva_add_package_library(package_lib_${v} ${v})
   awva_add_package(package_${v} package_lib_${v} ${v} "${AWVA_PACKAGE_DIR}/${v}-${_pkg_slug}.awvapkg")
   if(TARGET package_${v})
@@ -260,17 +240,18 @@ if(EXISTS "${AWVA_DOCTEST_DIR}/doctest/doctest.h")
   target_compile_definitions(nsc_component_tests PRIVATE "NSC_COMPONENT_DIR=\"${AWVA_COMPONENT_DIR}\""
     "AWVA_PHRASES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../sdk/tests/goldens\"" "AWVA_PRESETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../presets\"")
   add_dependencies(nsc_component_tests nsc_components nsc_embedded_components)
-  target_compile_definitions(nsc_component_tests PRIVATE "NSC_EMBEDDED_DIR=\"${CMAKE_CURRENT_BINARY_DIR}/embedded\"")
+  target_compile_definitions(nsc_component_tests PRIVATE "NSC_EMBEDDED_DIR=\"${CMAKE_CURRENT_BINARY_DIR}/embedded\""
+    "NSC_PACKAGE_VECTORS=\"${CMAKE_CURRENT_SOURCE_DIR}/tests/packages\"")
   # the packages the tests read (tests/test_package.cpp): va's, with its presets, and a
   # presets-only one for the bowed (a project that builds awva without va's library has neither)
-  if(Python3_Interpreter_FOUND AND TARGET package_lib_va)
+  if(TARGET package_lib_va)
     set(_tp "${CMAKE_CURRENT_BINARY_DIR}/test_packages")
     awva_add_package(test_package_va package_lib_va va "${_tp}/va.awvapkg" LABEL "va, a test package")
     add_custom_command(OUTPUT "${_tp}/bowed_presets.awvapkg"
       COMMAND "${CMAKE_COMMAND}" -E make_directory "${_tp}"
-      COMMAND "${Python3_EXECUTABLE}" "${AWVA_PACK}" package "${_tp}/bowed_presets.awvapkg" --engine bowed
+      COMMAND "${AWVA_PACKAGER}" package "${_tp}/bowed_presets.awvapkg" --engine bowed
               --label "bowed presets" --presets "${CMAKE_CURRENT_SOURCE_DIR}/../presets/bowed"
-      DEPENDS "${AWVA_PACK}" VERBATIM)
+      DEPENDS awva_package_tool "${AWVA_PACKAGER}" VERBATIM)
     add_custom_target(test_package_presets DEPENDS "${_tp}/bowed_presets.awvapkg")
     # the packager refuses a preset file every host's reader refuses: without "format", or another
     # engine's
@@ -279,7 +260,7 @@ if(EXISTS "${AWVA_DOCTEST_DIR}/doctest/doctest.h")
     foreach(_bad "no_format;not an awva-preset/1 file" "other_engine;a preset of va, the package is bowed")
       list(GET _bad 1 _why)
       list(GET _bad 0 _bad)
-      add_test(NAME component.pack_refuses_${_bad} COMMAND "${Python3_EXECUTABLE}" "${AWVA_PACK}" package "${_tp}/refused_${_bad}.awvapkg"
+      add_test(NAME component.pack_refuses_${_bad} COMMAND "${AWVA_PACKAGER}" package "${_tp}/refused_${_bad}.awvapkg"
         --engine bowed --preset "${_bad}=${_tp}/${_bad}.preset.json")
       set_tests_properties(component.pack_refuses_${_bad} PROPERTIES LABELS unit PASS_REGULAR_EXPRESSION "${_why}")
     endforeach()

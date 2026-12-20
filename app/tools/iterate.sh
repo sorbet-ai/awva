@@ -61,9 +61,8 @@ if [ -z "$engines" ]; then
   if [ "$os" = windows ]; then engines="$(cygpath -u "$APPDATA")/awva/engines"; else engines="$HOME/Library/Application Support/awva/engines"; fi
 fi
 mkdir -p "$engines"
-packer="$awva/component/tools/nsc_pack.py"
-[ -f "$packer" ] || die "no packager (component/tools/nsc_pack.py)"
-py="$(command -v python3 || command -v python)"
+# the packager (rust/awva-package), built from this checkout
+packer() { cargo run --quiet --release --locked --manifest-path "$(native "$awva/rust/Cargo.toml")" -p awva-package -- "$@"; }
 
 # the check's CLI: this checkout's (built here when it isn't, from engines with no uncommitted
 # change), or the one given
@@ -112,7 +111,7 @@ trap 'rm -rf "$tmp" "$work"' EXIT
 
 if [ "$presets_only" = 1 ]; then
   ls "$awva/presets/$engine/"*.preset.json > /dev/null 2>&1 || die "$awva/presets/$engine has no presets"
-  "$py" "$(native "$packer")" package "$(native "$work/p.awvapkg")" --engine "$engine" --label "$label" --presets "$(native "$awva/presets/$engine")" > /dev/null
+  packer package "$(native "$work/p.awvapkg")" --engine "$engine" --label "$label" --presets "$(native "$awva/presets/$engine")" > /dev/null
   cp "$work/p.awvapkg" "$tmp"
 else
   # the presets into the engine (presets/*.preset.json -> rust/engines/*/src/presets.rs), then the

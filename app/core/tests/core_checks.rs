@@ -28,12 +28,12 @@ use awva_core::catalog::{AWVA_COMMIT, Catalog, host_tag};
 use awva_core::instance::Instance;
 use awva_core::nsc;
 use awva_core::offline::mpe_controller_performance;
-use awva_core::package::{self, KIND_IMAGE, KIND_MANIFEST, KIND_PRESET, MODULE_MAGIC, ModuleHeader, crc32, put_field};
 use awva_core::platform::{LIBRARY_SUFFIX, read_file, write_file};
 use awva_core::player::Player;
 use awva_core::safety::{CEILING, DELAY, START_MAX_DB, Safety, db_to_gain};
 use awva_core::spread::{PER_STEP, StepSpread};
 use awva_core::{Core, Options};
+use awva_package::{BOARD_TAG, KIND_IMAGE, KIND_MANIFEST, KIND_PRESET, ModuleHeader, crc32, put_field, write_package};
 use serde_json::Value;
 
 fn builtin() -> PathBuf {
@@ -245,7 +245,7 @@ fn a_burst_is_spread_over_the_steps() {
 
 // --- packages ----------------------------------------------------------------------------------------
 
-/// an .awvapkg (awva-package/2), written here as awva's packager writes one: the manifest, an image
+/// an .awvapkg (awva-package/2), written here with the packager's writer: the manifest, an image
 /// for each (tag, library) given, the presets (tag, text)
 fn write_awvapkg(out: &Path, manifest: &str, images: &[(&str, &Path)], presets: &[(&str, &str)]) {
 	let mut secs: Vec<(u32, String, Vec<u8>)> = vec![(KIND_MANIFEST, "manifest".into(), manifest.as_bytes().to_vec())];
@@ -254,9 +254,6 @@ fn write_awvapkg(out: &Path, manifest: &str, images: &[(&str, &Path)], presets: 
 		let c = nsc::load(path).expect("a component");
 		let d = c.desc();
 		let mut h = ModuleHeader {
-			magic: MODULE_MAGIC,
-			format: package::FORMAT,
-			header_size: package::MODULE_HEADER as u16,
 			abi: d.abi,
 			image_size: lib.len() as u32,
 			hot_bytes: d.hot_bytes,
@@ -268,21 +265,21 @@ fn write_awvapkg(out: &Path, manifest: &str, images: &[(&str, &Path)], presets: 
 			schema_hash: d.schema_hash,
 			..Default::default()
 		};
-		put_field(&mut h.arch, tag);
-		put_field(&mut h.toolchain, "core_checks");
-		put_field(&mut h.id, c.id());
-		put_field(&mut h.uid, text(d.uid));
-		put_field(&mut h.version, c.version());
-		h.payload_crc = crc32(0, &lib);
-		h.header_crc = h.crc();
-		let mut img = h.bytes().to_vec();
-		img.extend_from_slice(&lib);
-		secs.push((KIND_IMAGE, tag.to_string(), img));
+		// (the board's image tag is its arch's, "armv7em")
+		let arch = if *tag == BOARD_TAG { "armv7em" } else { tag };
+		for (f, s) in
+			[(&mut h.arch[..], arch), (&mut h.toolchain[..], "core_checks"), (&mut h.id[..], c.id()), (&mut h.uid[..], text(d.uid))]
+		{
+			put_field(f, s).expect("fits");
+		}
+		put_field(&mut h.version, c.version()).expect("fits");
+		secs.push((KIND_IMAGE, tag.to_string(), h.seal(&lib)));
 	}
 	for (tag, text) in presets {
 		secs.push((KIND_PRESET, tag.to_string(), text.as_bytes().to_vec()));
 	}
-	assert!(write_file(out, &package::write_package(NSC_ABI, &secs)), "{} written", out.display());
+	let secs: Vec<(u32, &str, &[u8])> = secs.iter().map(|(k, t, b)| (*k, t.as_str(), b.as_slice())).collect();
+	assert!(write_file(out, &write_package(NSC_ABI, 0, &secs).expect("a package")), "{} written", out.display());
 }
 
 fn manifest(label: &str, id: &str, awva: &str, image: bool) -> String {

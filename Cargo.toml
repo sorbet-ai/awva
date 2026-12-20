@@ -1,9 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Sorbet AI
 # SPDX-License-Identifier: Apache-2.0
 #
-# The hosts in Rust: one workspace, so one version (the release's: its tag is v<version>), one
-# lock, one toolchain (rust-toolchain.toml). The engines (rust/) are a workspace of their own: they
-# build for the board too (rust/Cargo.toml).
+# The hosts in Rust: one workspace, so one version (the release's: its tag is v<version>, and awva's
+# only one), one lock, one toolchain (rust-toolchain.toml, the engines' too). The engines (rust/)
+# are a workspace of their own, with no version: they build for the board too, with no dependency
+# outside it (rust/Cargo.toml).
 #   host/                  awva-host: a component as a host has it (nsc.h): its descriptor, an
 #                          instance played in 32-frame blocks, the parameters as people see them;
 #                          the plugins and the app are built on it, so they play the same
@@ -28,6 +29,7 @@ publish = false
 
 [workspace.dependencies]
 awva-component = { path = "rust/awva-component" }
+awva-package = { path = "rust/awva-package" }
 awva-host = { path = "host" }
 clap-sys = "=0.5.0"
 # GPUI, pinned to one commit of its repository (main, 2026-12-18): 0.3.0 wakes an idle window on

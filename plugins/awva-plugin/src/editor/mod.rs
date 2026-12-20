@@ -18,8 +18,8 @@ pub mod window;
 
 use std::f32::consts::PI;
 
+use awva_host::abi::NSC_PARAM_TOGGLE;
 use awva_host::abi::{NSC_PARAM_CONTINUOUS, NscParam};
-use awva_host::component::NSC_PARAM_TOGGLE;
 use awva_host::design::tokens::{self as t, Colors, TypeToken};
 use awva_host::design::{MODIFIER_KNOCKOUT, Shape, param_icon};
 use awva_host::param::{self, label};

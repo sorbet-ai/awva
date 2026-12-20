@@ -6,7 +6,7 @@
 # MPE render the same as awva_render's), every test again under AddressSanitizer and
 # UndefinedBehaviorSanitizer (Linux, the soak too), and check the format (clang-format 15). The
 # engines in Rust (rust/, docs/rust.md) are built by CMake with the pinned toolchain
-# (rust/rust-toolchain.toml, which rustup installs); job "rust" checks them on their own (ci/rust.sh).
+# (rust-toolchain.toml, which rustup installs); job "rust" checks them on their own (ci/rust.sh).
 # The plugins (job "plugins", ci/plugins.sh) and the app (job "app", ci/app.sh; each on Windows x64,
 # macOS universal, Linux x64) run when a push changes them or what they are built from (job
 # "changes", ci/changes.sh): the plugins' proofs, app.<engine>.equals_plugin among them (each

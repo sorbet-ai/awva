@@ -42,7 +42,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 # awva: this repository. The components' version and the packages' awva commit are git's at the
-# configure (component/CMakeLists.txt, awva_rust_version): configured again at the next build after
+# configure (tools/commit.cmake, awva_commit): configured again at the next build after
 # a commit or a checkout (HEAD's reflog changes)
 cmake_path(GET CMAKE_CURRENT_SOURCE_DIR PARENT_PATH AWVA_DIR)
 find_package(Git QUIET)
@@ -82,7 +82,7 @@ add_subdirectory("${CLAP_WRAPPER_DIR}" clap-wrapper)
 # (the pinned Rust of ../rust-toolchain.toml; the build's target: this PC's, both of a macOS universal
 # build, joined by lipo; the components' version, as awva_rust_library's: AWVA_VERSION)
 awva_rust_triples(_triples)
-awva_rust_version(_awva_version)
+awva_commit(_ _awva_version)
 find_program(AWVA_CARGO cargo HINTS "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin")
 find_program(AWVA_RUSTUP rustup HINTS "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin")
 if(NOT AWVA_CARGO)

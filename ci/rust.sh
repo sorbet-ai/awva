@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Job "rust": the engines in Rust on their own (docs/rust.md), with the pinned toolchain
-# (rust/rust-toolchain.toml): rustfmt, clippy (the PC's crates, and each engine as a board module),
+# (rust-toolchain.toml): rustfmt, clippy (the PC's crates, and each engine as a board module),
 # their tests, and each engine built as the board's static library (thumbv7em-none-eabi), as an
 # embedded host builds it. (The C++ side builds and tests them through CMake: ci test.)
 # Usage: ci/rust.sh        JOBS: cargo's parallel jobs (default: the CPU count)

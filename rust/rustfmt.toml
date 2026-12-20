@@ -1,7 +1,0 @@
-# SPDX-FileCopyrightText: 2026 Sorbet AI
-# SPDX-License-Identifier: Apache-2.0
-# The Rust code's style: tabs, as the C++ (.clang-format); long lines rather than wrapped ones
-hard_tabs = true
-max_width = 140
-use_small_heuristics = "Max"
-style_edition = "2024"

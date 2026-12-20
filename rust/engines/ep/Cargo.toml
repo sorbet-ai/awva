@@ -3,7 +3,6 @@
 [package]
 name = "awva-ep"
 description = "electric pianos: modal tines and reeds, pickups, damper (no_std)"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

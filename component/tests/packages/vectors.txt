@@ -1,0 +1,76 @@
+# The golden vectors' verdicts (rust/awva-package/tests/vectors.rs writes them; component/tests/test_package.cpp
+# reads them with package.h): <check> <file> [<target>] <verdict>, tab-separated
+package	good.awvapkg	ok
+module	good.awvapkg	board	ok
+relocs	good.awvapkg	board	ok
+relocated	good.awvapkg	board	08100000	395cd056
+module	good.awvapkg	pc	ok
+relocs	good.awvapkg	pc	ok
+relocated	good.awvapkg	pc	08100000	30d2bd8e
+package	presets_only.awvapkg	ok
+module	presets_only.awvapkg	board	no section
+module	presets_only.awvapkg	pc	no section
+package	short.awvapkg	not a package (short)
+package	not_a_package.awvapkg	not a package
+package	header_crc.awvapkg	package header crc
+package	format_2.awvapkg	package format 2, the host reads 1
+package	33_sections.awvapkg	bad section table
+package	size.awvapkg	package size 1064, header says 1068
+package	table_crc.awvapkg	section table crc
+package	overlap.awvapkg	bad section 1
+package	hot.awvapkg	ok
+module	hot.awvapkg	board	hot 25 KB > 24 KB
+module	hot.awvapkg	pc	no section
+package	stack_unmeasured.awvapkg	ok
+module	stack_unmeasured.awvapkg	board	stack not measured
+module	stack_unmeasured.awvapkg	pc	no section
+package	stack.awvapkg	ok
+module	stack.awvapkg	board	stack 5000 > 4096
+module	stack.awvapkg	pc	no section
+package	voices.awvapkg	ok
+module	voices.awvapkg	board	voices 8 < 10
+module	voices.awvapkg	pc	no section
+package	float_abi.awvapkg	ok
+module	float_abi.awvapkg	board	float abi hard, this is softfp
+module	float_abi.awvapkg	pc	no section
+package	abi.awvapkg	ok
+module	abi.awvapkg	board	abi 9, the host has 8
+module	abi.awvapkg	pc	no section
+package	entry.awvapkg	ok
+module	entry.awvapkg	board	entry out of range
+module	entry.awvapkg	pc	no section
+package	channels.awvapkg	ok
+module	channels.awvapkg	board	channels 3
+module	channels.awvapkg	pc	no section
+package	module_crc.awvapkg	ok
+module	module_crc.awvapkg	board	module header crc
+module	module_crc.awvapkg	pc	no section
+package	relocs_overlap.awvapkg	ok
+module	relocs_overlap.awvapkg	board	ok
+relocs	relocs_overlap.awvapkg	board	relocation offset out of range
+module	relocs_overlap.awvapkg	pc	no section
+package	relocs_end.awvapkg	ok
+module	relocs_end.awvapkg	board	ok
+relocs	relocs_end.awvapkg	board	relocation offset out of range
+module	relocs_end.awvapkg	pc	no section
+package	relocs_address.awvapkg	ok
+module	relocs_address.awvapkg	board	ok
+relocs	relocs_address.awvapkg	board	relocation address out of range
+module	relocs_address.awvapkg	pc	no section
+package	relocs_cut.awvapkg	ok
+module	relocs_cut.awvapkg	board	ok
+relocs	relocs_cut.awvapkg	board	relocation address out of range
+module	relocs_cut.awvapkg	pc	no section
+package	relocs_misaligned.awvapkg	ok
+module	relocs_misaligned.awvapkg	board	ok
+relocs	relocs_misaligned.awvapkg	board	relocation offset out of range
+module	relocs_misaligned.awvapkg	pc	no section
+package	relocs_kind.awvapkg	ok
+module	relocs_kind.awvapkg	board	ok
+relocs	relocs_kind.awvapkg	board	relocation offset out of range
+module	relocs_kind.awvapkg	pc	no section
+package	relocs_adjacent.awvapkg	ok
+module	relocs_adjacent.awvapkg	board	ok
+relocs	relocs_adjacent.awvapkg	board	ok
+relocated	relocs_adjacent.awvapkg	board	08100000	61110315
+module	relocs_adjacent.awvapkg	pc	no section

@@ -5,7 +5,7 @@ An awva engine ships as **one file**, `<id>-<slug>.awvapkg`, that every host loa
 - a host's virtual device takes the same library, installed into one of its engine slots;
 - an embedded Cortex-M7 host takes the module image, installed into a flash slot.
 
-Each host reads its own image and the presets it uses, and skips the rest. The format and its checks are `component/include/nsc/package.h`. It is freestanding (no allocation, no I/O), so an embedded host's loader uses the same file. `component/tools/nsc_pack.py` writes packages.
+Each host reads its own image and the presets it uses, and skips the rest. The format and its checks are `component/include/nsc/package.h`. It is freestanding (no allocation, no I/O), so an embedded host's loader uses the same file. The crate `awva-package` (`rust/awva-package`) reads, checks and writes them in Rust (the app, the packager, an embedded host's board tool); `component/tests/packages/` holds the golden vectors both read, with the same verdicts in the same words.
 
 ## The file
 
@@ -80,14 +80,14 @@ Each package holds the component's library as this PC's image and the engine's p
 
 In your own project, `awva_add_package_library(<target> <id>)` builds an engine's library with those sizes and `awva_add_package(<target> <library target> <id> <out.awvapkg> [LABEL ...])` packs it; the packager refuses a library built with other sizes.
 
-By hand, `component/tools/nsc_pack.py`:
+By hand, the packager `awva-package` (`rust/awva-package`: `cargo run --release -p awva-package -- ...` in `rust/`; a CMake build has it as the target `awva_package_tool`):
 
 ```
-nsc_pack.py host <library> <manifest.json> <tag> "<toolchain>" <id>.nscm      # a PC image payload
-nsc_pack.py package <out.awvapkg> --image <tag>=<x.nscm>... --manifest <manifest.json> \
+awva-package host <library> <manifest.json> <tag> "<toolchain>" <id>.nscm      # a PC image payload
+awva-package package <out.awvapkg> --image <tag>=<x.nscm>... --manifest <manifest.json> \
     --label "<label>" --awva <commit> --presets presets/<id>
-nsc_pack.py package <out.awvapkg> --engine <id> --label "<label>" --presets <dir>   # presets-only
-nsc_pack.py show <x.awvapkg>                                                         # what it holds
+awva-package package <out.awvapkg> --engine <id> --label "<label>" --presets <dir>   # presets-only
+awva-package show <x.awvapkg>                                                         # what it holds
 ```
 
-An embedded host's image payload comes from its own module build (`nsc_pack.py module`, from the module ELF) and joins a package as one more `--image`. A package is written as `<out>.tmp` and then renamed, so a host watching the folder never sees half of one.
+An embedded host's image payload comes from its own module build (`awva-package module`, from the module ELF, with its stack checker and its limits header) and joins a package as one more `--image`. A package is written as `<out>.tmp` and then renamed, so a host watching the folder never sees half of one.

@@ -3,7 +3,6 @@
 [package]
 name = "awva-dsp"
 description = "the engines' shared helpers: controls, parameters, numeric helpers (no_std)"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

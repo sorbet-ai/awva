@@ -6,10 +6,6 @@ use std::ffi::{CStr, c_char};
 
 use awva_component::abi::{NSC_ABI, NSC_MAGIC, NSC_MAX_HEROES, NscComponent, NscDesc, NscParam, NscPreset};
 
-/// nsc_param_kind (nsc.h): a value of whole steps, and an on/off one
-pub const NSC_PARAM_STEPS: i32 = 1;
-pub const NSC_PARAM_TOGGLE: i32 = 2;
-
 /// a C string of a descriptor as text ("" for NULL)
 #[allow(clippy::not_unsafe_ptr_arg_deref, reason = "only a descriptor's strings: constant, or NULL")]
 pub fn text(s: *const c_char) -> &'static str {

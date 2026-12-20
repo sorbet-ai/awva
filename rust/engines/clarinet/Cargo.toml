@@ -3,7 +3,6 @@
 [package]
 name = "awva-clarinet"
 description = "physical clarinets: a single reed on a cylindrical bore with register hole and tone-hole lattice (no_std)"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

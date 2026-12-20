@@ -3,16 +3,19 @@
 # The engines in Rust for CMake (docs/rust.md). Included by dsp/CMakeLists.txt; gives
 #   AWVA_RUST_DIR        this workspace
 #   AWVA_RUST_ENGINES    the engines: every rust/engines/<name>/Cargo.toml
-#   awva_rust_version()  the version the components report (AWVA_VERSION, else git's)
 #   awva_rust_library()  the target awva_rs: every engine for this PC in one static library
 #                        (cargo build -p awva-rs), built at every build (cargo itself skips what is
 #                        up to date). Its symbols: awva_<name>_full, awva_<name>_package and
 #                        awva_<name>_embedded, the profiles of each engine's component (nsc.h).
+#   awva_package_tool()  the target awva_package_tool: the packager (rust/awva-package, the binary
+#                        awva-package, docs/packages.md) for this machine; AWVA_PACKAGER its path
 # The libraries are built for the C++ build's target: this PC's, both of a macOS universal build
 # (lipo), with the components' version (AWVA_VERSION, as the C++ components' NSC_VERSION).
 #   AWVA_CARGO        cargo (default: found on the PATH, then ~/.cargo/bin)
 #   AWVA_CARGO_JOBS   cargo's parallel jobs (default 4)
+#   AWVA_CARGO_ENV    more of cargo's environment, VAR=value items (e.g. a container's CARGO_HOME)
 set(AWVA_RUST_DIR "${CMAKE_CURRENT_LIST_DIR}" CACHE INTERNAL "the engines in Rust")
+include("${CMAKE_CURRENT_LIST_DIR}/../tools/commit.cmake") # (awva_commit: the components' version)
 file(GLOB _rust_crates "${AWVA_RUST_DIR}/engines/*/Cargo.toml")
 set(AWVA_RUST_ENGINES "")
 foreach(c IN LISTS _rust_crates)
@@ -51,34 +54,41 @@ function(awva_rust_triples out)
   set(${out} "${r}" PARENT_SCOPE)
 endfunction()
 
-# the version the components report: the C++ components' (component/CMakeLists.txt), else git's
-function(awva_rust_version out)
-  set(ver "${AWVA_VERSION}")
-  if(NOT ver)
-    find_package(Git QUIET)
-    if(GIT_FOUND)
-      execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${AWVA_RUST_DIR}/.." describe --always --dirty
-        OUTPUT_VARIABLE ver OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-    endif()
+# cargo (AWVA_CARGO), its jobs, and the pinned toolchain installed when missing (rust-toolchain.toml)
+macro(_awva_cargo)
+  if(NOT AWVA_CARGO)
+    find_program(AWVA_CARGO cargo HINTS "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin")
   endif()
-  if(NOT ver)
-    set(ver unknown)
+  if(NOT AWVA_CARGO)
+    message(FATAL_ERROR "no cargo: awva's Rust needs it (rustup.rs; AWVA_CARGO=<path>)")
   endif()
-  set(${out} "${ver}" PARENT_SCOPE)
+  set(AWVA_CARGO_JOBS 4 CACHE STRING "cargo's parallel jobs")
+endmacro()
+
+function(awva_package_tool)
+  if(TARGET awva_package_tool)
+    return()
+  endif()
+  _awva_cargo()
+  set(tdir "${CMAKE_BINARY_DIR}/cargo")
+  if(CMAKE_HOST_WIN32)
+    set(exe "${tdir}/release/awva-package.exe")
+  else()
+    set(exe "${tdir}/release/awva-package")
+  endif()
+  # (every build: cargo knows what changed; the packages that use it are made again only when it did)
+  add_custom_target(awva_package_tool COMMAND "${CMAKE_COMMAND}" -E env ${AWVA_CARGO_ENV} "${AWVA_CARGO}" build --quiet --release
+    --locked --offline --manifest-path "${AWVA_RUST_DIR}/Cargo.toml" -p awva-package --target-dir "${tdir}" -j ${AWVA_CARGO_JOBS}
+    BYPRODUCTS "${exe}" WORKING_DIRECTORY "${AWVA_RUST_DIR}" COMMENT "cargo: the packager (awva-package)" VERBATIM)
+  set(AWVA_PACKAGER "${exe}" CACHE INTERNAL "the packager (awva_package_tool)")
 endfunction()
 
 function(awva_rust_library)
   if(TARGET awva_rs)
     return()
   endif()
-  if(NOT AWVA_CARGO)
-    find_program(AWVA_CARGO cargo HINTS "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin")
-  endif()
-  if(NOT AWVA_CARGO)
-    message(FATAL_ERROR "no cargo: the engines in Rust need it (rustup.rs; AWVA_CARGO=<path>)")
-  endif()
-  set(AWVA_CARGO_JOBS 4 CACHE STRING "cargo's parallel jobs")
-  awva_rust_version(ver)
+  _awva_cargo()
+  awva_commit(_ ver)
   awva_rust_triples(triples)
   # the pinned toolchain (rust-toolchain.toml) and this build's targets, installed when missing
   find_program(AWVA_RUSTUP rustup HINTS "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin")
@@ -96,7 +106,7 @@ function(awva_rust_library)
   else()
     set(name libawva_rs.a)
   endif()
-  set(env "AWVA_VERSION=${ver}")
+  set(env "AWVA_VERSION=${ver}" ${AWVA_CARGO_ENV})
   if(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
     list(APPEND env "MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}")
   endif()

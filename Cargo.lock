@@ -550,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "awva-accordion"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "awva-component",
 ]
@@ -570,28 +570,28 @@ dependencies = [
 
 [[package]]
 name = "awva-bowed"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "awva-component",
 ]
 
 [[package]]
 name = "awva-brass"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "awva-component",
 ]
 
 [[package]]
 name = "awva-clarinet"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "awva-component",
 ]
 
 [[package]]
 name = "awva-component"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "awva-dsp",
 ]
@@ -603,6 +603,7 @@ dependencies = [
  "awva-component",
  "awva-core",
  "awva-host",
+ "awva-package",
  "clap-sys",
  "ioquay-sys",
  "libloading",
@@ -612,11 +613,11 @@ dependencies = [
 
 [[package]]
 name = "awva-dsp"
-version = "0.1.0"
+version = "0.0.0"
 
 [[package]]
 name = "awva-ep"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "awva-component",
 ]
@@ -639,7 +640,14 @@ dependencies = [
 
 [[package]]
 name = "awva-modal"
-version = "0.1.0"
+version = "0.0.0"
+dependencies = [
+ "awva-component",
+]
+
+[[package]]
+name = "awva-package"
+version = "0.0.0"
 dependencies = [
  "awva-component",
 ]
@@ -678,28 +686,28 @@ dependencies = [
 
 [[package]]
 name = "awva-reed"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "awva-component",
 ]
 
 [[package]]
 name = "awva-sine"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "awva-component",
 ]
 
 [[package]]
 name = "awva-va"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "awva-component",
 ]
 
 [[package]]
 name = "awva-wind"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "awva-component",
 ]

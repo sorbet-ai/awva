@@ -5,7 +5,7 @@
 # ubuntu-24.04 runner's OS with what those jobs install (their apt packages: the plugins' editor
 # loads libX11, libxcb and xkbcommon at run time; the app's GPUI needs
 # Fontconfig, Wayland, xkbcommon, XCB and Vulkan, and Mesa's software Vulkan draws its screenshots;
-# CMake as on the runner image; the Rust of rust/rust-toolchain.toml), so ci/plugins.sh and
+# CMake as on the runner image; the Rust of rust-toolchain.toml), so ci/plugins.sh and
 # ci/app.sh run here as they do there.
 FROM ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
 ARG CMAKE_VERSION=3.31.6

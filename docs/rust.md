@@ -13,7 +13,7 @@ The engines are Rust (`rust/`): sine, reed, modal, va, clarinet, brass, ep, acco
 | `rust/engines/<name>` | one engine (`awva-<name>`). The feature `module` gives a board module: `nsc_entry` and a panic handler that traps. |
 | `rust/awva-rs` | every engine for the PC in one static library, so a program that links several has one copy of `core` |
 
-The crates have no dependencies outside the workspace and allocate nothing. The toolchain is pinned (`rust/rust-toolchain.toml`), so the board's modules and the PC's libraries of one commit come from one compiler.
+The crates have no dependencies outside the workspace and allocate nothing. The toolchain is pinned (`rust-toolchain.toml`, the hosts' too), so the board's modules and the PC's libraries of one commit come from one compiler.
 
 ## Building
 
@@ -23,7 +23,7 @@ The crates have no dependencies outside the workspace and allocate nothing. The 
 - **The board.** An embedded host builds it:
   - `cargo rustc -p awva-<name> --release --target thumbv7em-none-eabi --features module --crate-type staticlib`, with `rust/` as the current directory (`.cargo/config.toml`: `target-cpu=cortex-m7`).
   - That target passes floats in core registers, the board's softfp, and uses the FPU inside functions.
-  - The firmware links the static library with its own `module.ld` and packs it with `component/tools/nsc_pack.py`, as it does a C++ module.
+  - The firmware links the static library with its own `module.ld` and packs it with the packager `awva-package module` (`rust/awva-package`), as it does a C++ module.
 - **Relocations.** LLVM builds addresses with Thumb-2 MOVW/MOVT pairs (rustc has no `-mword-relocations`). The relocation list has a kind for each (`nsc/package.h` `RELOC_MOVW`, `RELOC_MOVT`), carrying the address. The relocator patches the two halves of the instruction, and a halfword may fall in either flash word.
 
 ## Writing an engine

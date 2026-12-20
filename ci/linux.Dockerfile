@@ -4,7 +4,7 @@
 # The Linux jobs of .github/workflows/ci.yml on a PC (ci/local.sh): the ubuntu-22.04 runner's OS
 # and the tools those jobs use from its image, at its versions (runner-images Ubuntu2204-Readme:
 # GCC 11.4.0 as cc/c++, CMake 3.31.6, Ninja 1.13.2, clang-format 15.0.7, Python 3.10, git), and
-# rustup with the Rust of rust/rust-toolchain.toml (its components and the board's target).
+# rustup with the Rust of rust-toolchain.toml (its components and the board's target).
 FROM ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
 ARG CMAKE_VERSION=3.31.6
 ARG CMAKE_SHA256=5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf

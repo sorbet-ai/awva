@@ -16,7 +16,7 @@
 // Its parts:
 //   core.rs      the core: its start and stop, the commands to the audio thread, the settings
 //   audio.rs     the output on ioquay (ioquay-sys), midi.rs the inputs
-//   catalog.rs   the engines and packages (package.rs: the .awvapkg container; nsc.rs: the
+//   catalog.rs   the engines and packages (awva-package: the .awvapkg container; nsc.rs: the
 //                component ABI, NSC_ABI 8)
 //   instance.rs  one engine instance; player.rs its MIDI setup and the safety chain (safety.rs);
 //                spread.rs MIDI on the engine's steps
@@ -31,7 +31,6 @@ pub mod json;
 pub mod midi;
 pub mod nsc;
 pub mod offline;
-pub mod package;
 pub mod platform;
 pub mod player;
 pub mod safety;

@@ -1,7 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Sorbet AI
 # SPDX-License-Identifier: Apache-2.0
-# The hosts' Rust (Cargo.toml): the one the engines use (rust/rust-toolchain.toml); rustup installs it on first use.
+# The one Rust every build of awva uses, the hosts' (Cargo.toml) and the engines' (rust/), for the PC
+# and the board (rustup installs it, with the board's target, on first use): the board's modules
+# and the PC's libraries of one commit come from one compiler. A bump is its own change, with the
+# goldens and an embedded host's build image (the firmware's RUST_TOOLCHAIN) moved with it.
 [toolchain]
 channel = "1.100.1"
 profile = "minimal"
 components = ["rustfmt", "clippy"]
+targets = ["thumbv7em-none-eabi"]

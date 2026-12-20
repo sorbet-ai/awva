@@ -3,6 +3,7 @@
 //
 // The sound: its name, the engine's summary, the heroes (the preset's own, else the engine's; eight
 // at most) four to a row, and "Every parameter": the grouped slider rows, then "play" (mono).
+use awva_core::awva_host::abi::NSC_PARAM_TOGGLE;
 use awva_core::awva_host::param;
 use gpui::prelude::*;
 use gpui::{AnyElement, ElementId, SharedString, Window, div, px};
@@ -60,7 +61,11 @@ impl Screen {
 			div().flex().flex_wrap().gap_x(px(theme::S6)).gap_y(px(theme::S5)).max_w(px(4.0 * (theme::KNOB + 24.0) + 3.0 * theme::S6));
 		for i in heroes {
 			let Some(p) = s.params.get(i) else { continue };
-			knobs = knobs.child(if p.kind == 2 { self.toggle_tile(i, p, k, window, cx) } else { self.knob(i, p, k, window, cx) });
+			knobs = knobs.child(if p.kind == NSC_PARAM_TOGGLE {
+				self.toggle_tile(i, p, k, window, cx)
+			} else {
+				self.knob(i, p, k, window, cx)
+			});
 		}
 		col = col.child(div().h(px(theme::S6))).child(knobs).child(div().h(px(theme::S6)));
 
@@ -189,7 +194,7 @@ impl Screen {
 					.child(param::label(&p.name)),
 			);
 		let name = self.with_tip(name, &sid, p, k, cx);
-		let control = if p.kind == 2 {
+		let control = if p.kind == NSC_PARAM_TOGGLE {
 			self.switch(
 				&format!("row-{i}"),
 				&p.name,

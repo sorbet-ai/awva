@@ -16,7 +16,9 @@
 // words: the places that hold an address, ascending; below), then the image. The relocations come
 // first so an embedded host can stream the image into flash through the relocator 32 bytes at a time
 // (a programmed flash word can't be patched later). On a PC the image is the DLL / dylib / so and
-// there are no relocations (the OS loader relocates). Written by tools: component/tools/nsc_pack.py.
+// there are no relocations (the OS loader relocates). The other hosts and the packager read and
+// write packages with the Rust crate rust/awva-package; tests/packages/ (the golden vectors) holds
+// the two to the same verdicts in the same words.
 #ifndef NSC_PACKAGE_H_
 #define NSC_PACKAGE_H_
 

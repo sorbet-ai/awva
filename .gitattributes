@@ -1,2 +1,4 @@
 # LF in the repository and every checkout
 * text=auto eol=lf
+# the package format's golden vectors (rust/awva-package/tests/vectors.rs)
+*.awvapkg binary

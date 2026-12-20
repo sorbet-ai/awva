@@ -9,6 +9,7 @@
 // package has any more are removed.
 use std::path::{Path, PathBuf};
 
+use awva_package::{self as package, KIND_MANIFEST, KIND_PRESET, MODULE_HEADER, Target};
 use serde_json::Value;
 
 use awva_host::abi::NSC_ABI;
@@ -19,7 +20,6 @@ use crate::info::EngineInfo;
 use crate::instance::MAX_VOICES;
 use crate::json::str_of;
 use crate::nsc;
-use crate::package::{self, KIND_IMAGE, KIND_MANIFEST, KIND_PRESET, MODULE_HEADER, MODULE_MAGIC, ModuleHeader, crc32, field_is};
 use crate::platform::{LIBRARY_SUFFIX, file_stamp, list_dir, read_file, write_file};
 
 /// the awva commit the core is built from, all 40 digits: a package's images must be built on it
@@ -178,7 +178,8 @@ impl Catalog {
 			return;
 		};
 		let p = bytes.as_slice();
-		if let Err(why) = package::check_package(p, p.len() as u32) {
+		// the container and every section's crc
+		if let Err(why) = package::check_file(p) {
 			e.error = why;
 			return;
 		}
@@ -187,14 +188,7 @@ impl Catalog {
 			e.error = format!("an awva component of ABI {} (this app takes ABI {NSC_ABI})", h.abi);
 			return;
 		}
-		// every section's crc
 		let secs = package::sections(p);
-		for s in &secs {
-			if crc32(0, s.of(p)) != s.crc {
-				e.error = format!("section {}: crc", s.tag());
-				return;
-			}
-		}
 		// the manifest
 		let m = package::find_section(p, KIND_MANIFEST, None).and_then(|ms| serde_json::from_slice::<Value>(ms.of(p)).ok());
 		let Some(m) = m.filter(Value::is_object) else {
@@ -227,28 +221,20 @@ impl Catalog {
 				e.error = format!("built for a different awva ({what}; this app needs {})", &pin[..pin.len().min(7)]);
 				return;
 			}
+			// this computer's image, its module header checked as every host checks it (a PC's
+			// images have no relocations: the OS loader relocates)
 			let tag = host_tag();
-			let Some(is) = package::find_section(p, KIND_IMAGE, Some(&tag)) else {
-				e.error = format!("no image for this computer ({tag})");
-				return;
+			let (mh, img) = match package::image_for(p, &Target::pc(&tag)) {
+				Ok(i) if i.0.reloc_count == 0 => i,
+				Ok(_) => {
+					e.error = format!("image for {tag}: relocations (an embedded host's image)");
+					return;
+				}
+				Err(why) => {
+					e.error = format!("image for {tag}: {why}");
+					return;
+				}
 			};
-			if (is.size as usize) < MODULE_HEADER {
-				e.error = "image: short".into();
-				return;
-			}
-			let img = is.of(p);
-			let mh = ModuleHeader::read(img);
-			if mh.magic != MODULE_MAGIC
-				|| crc32(0, &img[..252]) != mh.header_crc
-				|| mh.reloc_count != 0
-				|| MODULE_HEADER as u64 + mh.image_size as u64 > is.size as u64
-				|| !field_is(&mh.arch, &tag)
-				|| mh.abi != NSC_ABI
-				|| crc32(0, &img[MODULE_HEADER..]) != mh.payload_crc
-			{
-				e.error = format!("image for {tag}: damaged or another ABI");
-				return;
-			}
 			// copied out (a package can be written again while its engine plays), named by its content,
 			// and loaded once for the process
 			let name = format!("{:08x}-{}{LIBRARY_SUFFIX}", mh.payload_crc, mh.image_size);
