@@ -750,13 +750,9 @@ impl Modal {
 			s.active = 0;
 		}
 	}
-	/// the values derived from the parameters, after clamping every parameter into its range (NaN
-	/// becomes the minimum). Cheap; called after each live write and by set_preset.
+	/// the values derived from the parameters (in their ranges: every writer clamps, engine.rs).
+	/// Cheap; called after each live write and by set_preset.
 	fn params_changed(&mut self) {
-		for (v, d) in self.prm.iter_mut().zip(&PARAMS) {
-			let (lo, hi) = (d.min, d.max);
-			*v = if *v >= lo { if *v <= hi { *v } else { hi } } else { lo };
-		}
 		self.inv_span = 1.0 / self.prm[SPAN];
 		self.inv_lift = 1.0 / self.prm[LIFT];
 		self.pr = (self.prm[MODEL] as i32).clamp(0, NUM_MODELS as i32 - 1) as usize;
@@ -859,8 +855,8 @@ unsafe impl Engine for Modal {
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
 		self.g = *g;
-		let nv = self.nvoices.min(vc.len());
-		self.vc[..nv].copy_from_slice(&vc[..nv]);
+		let nv = self.nvoices;
+		self.vc[..nv].copy_from_slice(&vc[..nv]); // (vc has voices() controls: the Engine contract)
 		// gyro -> vibraphone motor (depth follows rotation, ~0.5 s fade after it stops)
 		let sp = &self.g.motion.spin;
 		let rot = sp[0].abs() + sp[1].abs() + sp[2].abs();

@@ -955,8 +955,8 @@ unsafe impl Engine for Va {
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
 		self.g = *g;
-		let nv = self.nvoices.min(vc.len());
-		self.vc[..nv].copy_from_slice(&vc[..nv]);
+		let nv = self.nvoices;
+		self.vc[..nv].copy_from_slice(&vc[..nv]); // (vc has voices() controls: the Engine contract)
 		// smooth the parameters towards the set values (live edits glide in ~13 ms instead of stepping;
 		// without edits ps == p exactly)
 		let k = self.st.glide;

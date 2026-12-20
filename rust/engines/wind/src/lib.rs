@@ -1275,8 +1275,8 @@ unsafe impl Engine for Wind {
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
 		self.g = *g;
-		let nv = self.nvoices.min(vc.len());
-		self.vc[..nv].copy_from_slice(&vc[..nv]);
+		let nv = self.nvoices;
+		self.vc[..nv].copy_from_slice(&vc[..nv]); // (vc has voices() controls: the Engine contract)
 		// smooth the live parameters towards the written values (~50 ms time constant: bore and reed
 		// edits then glide the pitch of a held note by a few cents instead of stepping it; the glide
 		// arrives, params.h glide_param)

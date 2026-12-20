@@ -911,8 +911,8 @@ unsafe impl Engine for Accordion {
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
 		self.g = *g;
-		let nv = self.nvoices.min(vc.len());
-		self.vc[..nv].copy_from_slice(&vc[..nv]);
+		let nv = self.nvoices;
+		self.vc[..nv].copy_from_slice(&vc[..nv]); // (vc has voices() controls: the Engine contract)
 		// smooth the live parameters towards the written values (~55 ms; the glide arrives)
 		for ((ps, &pt), d) in self.ps.iter_mut().zip(&self.p).zip(&PARAMS) {
 			*ps = glide_value(*ps, pt, self.k_glide, (d.max - d.min) * self.r48);

@@ -755,8 +755,8 @@ unsafe impl Engine for Reed {
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
 		self.g = *g;
-		let nv = self.nvoices.min(vc.len());
-		self.vc[..nv].copy_from_slice(&vc[..nv]);
+		let nv = self.nvoices;
+		self.vc[..nv].copy_from_slice(&vc[..nv]); // (vc has voices() controls: the Engine contract)
 		// shake: accelerometer magnitude above rest, smoothed per block
 		let sh = clampr((self.g.motion.accel_g - 1.15) * 0.8, 0.0, 1.0);
 		self.shake += (if sh > self.shake { self.st.shake_up } else { self.st.shake_down }) * (sh - self.shake);

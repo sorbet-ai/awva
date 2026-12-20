@@ -1134,8 +1134,8 @@ unsafe impl Engine for Ep {
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
 		self.g = *g;
-		let nv = self.nvoices.min(vc.len());
-		self.vc[..nv].copy_from_slice(&vc[..nv]);
+		let nv = self.nvoices;
+		self.vc[..nv].copy_from_slice(&vc[..nv]); // (vc has voices() controls: the Engine contract)
 		// tape wobble: wow ~0.55 Hz + flutter ~6.3 Hz (semitones), shared by all voices like a tape
 		let wd = clampr(self.p[WOBBLE], 0.0, 100.0) * 0.01;
 		self.wph1 += 0.55 * self.block_dt;

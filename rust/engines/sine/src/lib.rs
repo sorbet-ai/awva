@@ -188,8 +188,8 @@ unsafe impl Engine for Sine {
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
 		self.g = *g;
-		let nv = self.nvoices.min(vc.len());
-		self.vc[..nv].copy_from_slice(&vc[..nv]);
+		let nv = self.nvoices;
+		self.vc[..nv].copy_from_slice(&vc[..nv]); // (vc has voices() controls: the Engine contract)
 		output.fill(0.0);
 		let harm = clampr(self.p[HARM], 0.0, 1.0);
 		let pbright = clampr(self.p[PBRIGHT], 0.0, 1.0);
