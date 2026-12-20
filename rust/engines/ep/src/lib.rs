@@ -61,7 +61,7 @@ use awva_component::conformance::{Conformance, PresetTuning, Tuning};
 use awva_component::dsp::{
 	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoteControls, ParamDesc, ParamKind, ParamText, SvfCoef,
 	glide_value, input,
-	math::{clamp as clampr, fmax},
+	math::{self, clamp as clampr, fmax},
 	svf_from_g, svf_tick,
 };
 use awva_component::engine::{Engine, EngineInfo, Heroes, PresetInfo};
@@ -413,18 +413,6 @@ fn sin_turn(p: f32) -> f32 {
 	}
 	-sin_poly(x)
 }
-/// 2^p for |p| < 100, relative error ~2e-7
-fn exp2_poly(p: f32) -> f32 {
-	let p = clampr(p, -100.0, 100.0);
-	let mut i = p as i32;
-	if i as f32 > p {
-		i -= 1;
-	}
-	let z = p - i as f32 - 0.5;
-	let y = 1.4142136
-		* (1.0 + z * (0.69314718 + z * (0.24022651 + z * (0.055504109 + z * (0.0096181291 + z * (0.0013333558 + z * 0.00015403530))))));
-	y * f32::from_bits(((i + 127) as u32) << 23)
-}
 /// 1/sqrt(x) for x > 0, relative error ~5e-6
 #[inline(always)]
 fn rsqrt_fast(x: f32) -> f32 {
@@ -432,11 +420,6 @@ fn rsqrt_fast(x: f32) -> f32 {
 	y = y * (1.5 - 0.5 * x * y * y);
 	y = y * (1.5 - 0.5 * x * y * y);
 	y
-}
-/// tan(x) for 0 <= x < 1.5 ([7/6] Pade, as svf_pade)
-fn tan_pade(x: f32) -> f32 {
-	let x2 = x * x;
-	x * (135135.0 + x2 * (-17325.0 + x2 * (378.0 - x2))) / (135135.0 + x2 * (-62370.0 + x2 * (3150.0 - 28.0 * x2)))
 }
 /// soft clipper: x - 4/27 x^3 on |x| <= 1.5, +-1 beyond (C1, slope 1 at 0)
 #[inline(always)]
@@ -802,11 +785,11 @@ fn process_voice(s: &mut VoiceState, c: &NoteControls, e: &Ctx, out: &mut [f32; 
 	if pvib > 0.0 {
 		nt += 0.01 * pvib * xp2 * lfo_s;
 	}
-	let f0 = 440.0 * exp2_poly((nt - 69.0) * (1.0 / 12.0));
+	let f0 = 440.0 * math::exp2((nt - 69.0) * (1.0 / 12.0));
 	// tonebar pair: the fundamental and its partner are split around the note, weighted by their
 	// levels, so the perceived pitch (the level-weighted mean) is the note itself
 	let (beat, boct) = (e.sm_beat, e.sm_boct);
-	let ratio: [f32; NM] = [exp2_poly(-beat * boct), exp2_poly(boct), e.sm_bratio, e.sm_tratio];
+	let ratio: [f32; NM] = [math::exp2(-beat * boct), math::exp2(boct), e.sm_bratio, e.sm_tratio];
 	let mut fade = [0.0f32; NM];
 	for (f, r) in fade.iter_mut().zip(&ratio) {
 		*f = clampr((F_HI1 - f0 * *r) * (1.0 / (F_HI1 - F_HI0)), 0.0, 1.0);
@@ -822,7 +805,7 @@ fn process_voice(s: &mut VoiceState, c: &NoteControls, e: &Ctx, out: &mut [f32; 
 		let va = vel * ((1.0 - dyn_) + dyn_ * vel);
 		let hard = clampr(if life_on { pp[HARD] * l_hd } else { pp[HARD] }, 0.1, 5.0);
 		let u1 = HAMMER_C * (1.5 - vel) / hard; // f0 * contact time
-		let regb = clampr(exp2_poly(dn * (1.0 / 24.0)), 0.5, 1.8); // more bell up high
+		let regb = clampr(math::exp2(dn * (1.0 / 24.0)), 0.5, 1.8); // more bell up high
 		let amp: [f32; NM] = [
 			va,
 			va * beat,
@@ -851,16 +834,16 @@ fn process_voice(s: &mut VoiceState, c: &NoteControls, e: &Ctx, out: &mut [f32; 
 	if !(s.damp > 1e-6) {
 		s.damp = 0.0;
 	}
-	let kdec = exp2_poly(-dn * (1.0 / 12.0) * clampr(pp[DKEY], 0.0, 2.0));
+	let kdec = math::exp2(-dn * (1.0 / 12.0) * clampr(pp[DKEY], 0.0, 2.0));
 	let t0 = clampr(if life_on { pp[DECAY] * l_dc } else { pp[DECAY] }, 0.05, 60.0) * kdec;
-	let tb = clampr(pp[BDECAY], 0.02, 10.0) * exp2_poly(-dn * (0.8 / 12.0));
+	let tb = clampr(pp[BDECAY], 0.02, 10.0) * math::exp2(-dn * (0.8 / 12.0));
 	// prompt stage: decays with PROMPT_TAU (shorter for higher notes)
-	let ptau = PROMPT_TAU * clampr(exp2_poly(-dn * (1.0 / 24.0)), 0.3, 3.0);
+	let ptau = PROMPT_TAU * clampr(math::exp2(-dn * (1.0 / 24.0)), 0.3, 3.0);
 	s.pk *= 1.0 - e.block_dt / ptau;
 	if !(s.pk > 1e-6) {
 		s.pk = 0.0;
 	}
-	let sd = DAMP_SIG * clampr(pp[DAMPER], 0.0, 5.0) * clampr(exp2_poly(dn * (1.0 / 30.0)), 0.35, 2.5) * s.damp;
+	let sd = DAMP_SIG * clampr(pp[DAMPER], 0.0, 5.0) * clampr(math::exp2(dn * (1.0 / 30.0)), 0.35, 2.5) * s.damp;
 	let mut sig = [0.0f32; NM];
 	sig[0] = 6.9077553 / t0 + clampr(pp[PROMPT], 0.0, 1.0) * PROMPT_SIG * s.pk + sd;
 	sig[1] = sig[0]; // same decay: the pair's level ratio (and so the perceived pitch) stays put
@@ -921,7 +904,7 @@ fn process_voice(s: &mut VoiceState, c: &NoteControls, e: &Ctx, out: &mut [f32; 
 		1.6,
 	);
 	let dg = 1.0 + DIG_MAX * clampr(pp[DIG], 0.0, 1.0) * clampr((s.ps - 0.45) * (1.0 / 0.55), 0.0, 1.0);
-	let reg = clampr(exp2_poly(-(note - 64.0) * (1.0 / 30.0)), 0.4, 1.5);
+	let reg = clampr(math::exp2(-(note - 64.0) * (1.0 / 30.0)), 0.4, 1.5);
 	let rs_reg = rsqrt_fast(rsqrt_fast(reg)); // reg^(1/4)
 	let p1 = pickup_vals(pp, a, dg, reg, rs_reg);
 	let p0 = if s.fresh != 0 { p1 } else { last_pick(s) };
@@ -1007,9 +990,9 @@ impl Ep {
 	/// derived master values (filters, grit); called after any parameter change
 	fn derive(&mut self) {
 		let ft = clampr(self.p[TONE], 200.0, 0.4 * self.sr);
-		self.tone_c = svf_from_g(tan_pade(3.14159265 * ft * self.inv_sr), 0.707);
+		self.tone_c = svf_from_g(math::tan(3.14159265 * ft * self.inv_sr), 0.707);
 		let fb = clampr(self.p[BODYHZ], 30.0, 0.4 * self.sr);
-		self.body_c = svf_from_g(tan_pade(3.14159265 * fb * self.inv_sr), 0.9);
+		self.body_c = svf_from_g(math::tan(3.14159265 * fb * self.inv_sr), 0.9);
 		let gr = clampr(self.p[GRIT], 0.0, 1.0);
 		self.grit_l = 6.0 - 5.1 * gr; // soft clip ceiling: 6 (clean) .. 0.9 (gritty)
 		self.grit_il = 1.0 / self.grit_l;

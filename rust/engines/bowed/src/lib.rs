@@ -467,7 +467,10 @@ pub struct Bowed {
 // ---------------------------------------------------------------------------------------------
 // helpers (no libm)
 
-/// 2^x for x in [-60, 60]: fastpow2 is only accurate for positive arguments
+/// 2^x for x in [-60, 60]: math::fastpow2 of x + 64, scaled back; within fastpow2's error of it,
+/// but not its bits. The bow's stick-slip carries any difference into every later sample (with
+/// fastpow2 the level gate measured true peaks up to 1.5 dB up), so the bowed keeps this one: its
+/// output stays bit for bit.
 #[inline(always)]
 fn exp2_fast(x: f32) -> f32 {
 	let x = fmin(fmax(x, -60.0), 60.0);

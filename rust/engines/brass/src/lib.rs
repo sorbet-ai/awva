@@ -505,7 +505,10 @@ pub struct Brass {
 // ---------------------------------------------------------------------------------------------
 // helpers (no libm)
 
-/// 2^p for any p (fastpow2 needs p >= 0: the fraction is taken after a floor here)
+/// 2^p for any p: math::fastpow2 with its floor taken as (p + 64) as i32 - 64, which differs from
+/// fastpow2's in the last ulps where p + 64 rounds up to a whole number. The bore's oscillation
+/// carries that difference into every later sample (with fastpow2 the level gate measured one
+/// render's true peak 0.19 dB up), so the brass keeps this one: its output stays bit for bit.
 #[inline(always)]
 fn exp2s(p: f32) -> f32 {
 	let p = fmin(fmax(p, -60.0), 60.0);
@@ -517,13 +520,6 @@ fn exp2s(p: f32) -> f32 {
 #[inline(always)]
 fn note_freq(note: f32) -> f32 {
 	8.1757989 * exp2s(note * (1.0 / 12.0))
-}
-
-/// tan(x) for 0 <= x < ~1.4 ([7/6] Pade, as svf_pade)
-#[inline(always)]
-fn tanp(x: f32) -> f32 {
-	let x2 = x * x;
-	x * (135135.0 + x2 * (-17325.0 + x2 * (378.0 - x2))) / (135135.0 + x2 * (-62370.0 + x2 * (3150.0 - 28.0 * x2)))
 }
 
 /// atan(x) for x >= 0 (max error ~1e-5)
@@ -1009,9 +1005,9 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 		tone_y += l_oct;
 	}
 	let fb = fmin(fmax(pp[BELL_HZ] * exp2s(0.5 * tone_y), 50.0), 8000.0);
-	let gb = tanp(e.pi_sr * fb);
+	let gb = math::tan(e.pi_sr * fb);
 	let gbn = gb / (1.0 + gb);
-	let t0 = tanp(fmin(3.14159265 / p0, 1.3));
+	let t0 = math::tan(fmin(3.14159265 / p0, 1.3));
 	let ratio = t0 / gb;
 	let lag = atanp(ratio); // bell lowpass phase lag at f0
 	let lpmag = 1.0 / fsqrt(1.0 + ratio * ratio); // and its magnitude
@@ -1040,7 +1036,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 
 	// body filters (block rate)
 	let fr = fmin(fmax(pp[RAD_HZ], 10.0), 4000.0);
-	let gr = tanp(e.pi_sr * fr);
+	let gr = math::tan(e.pi_sr * fr);
 	let grn = gr / (1.0 + gr);
 	let cq = fmin(fmax(pp[CUP_Q], 0.3), 8.0);
 	let fcup = fmin(fmax(pp[CUP_HZ], 50.0), 8000.0);

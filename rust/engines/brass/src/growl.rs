@@ -36,7 +36,7 @@
 //! The engine calls block() once a block for each sounding voice when its growl parameter is above
 //! 0 (or the voice is still fading): with growl 0 the engine runs as without it. No libm; two
 //! square roots per sample.
-use crate::fsqrt;
+use crate::{exp2s, fsqrt};
 use awva_component::dsp::math::{fmax, fmin};
 
 pub struct Params {
@@ -150,15 +150,6 @@ fn clampf(x: f32, lo: f32, hi: f32) -> f32 {
 	fmin(fmax(x, lo), hi)
 }
 
-/// 2^p for any p (error ~1e-4)
-#[inline(always)]
-fn exp2f_(p: f32) -> f32 {
-	let p = clampf(p, -60.0, 60.0);
-	let wi = (p + 64.0) as i32 - 64; // floor
-	let z = p - wi as f32;
-	f32::from_bits(((1 << 23) as f32 * (p + 121.2740575 + 27.7280233 / (4.84252568 - z) - 1.49012907 * z)) as u32)
-}
-
 /// uniform in [-1, 1)
 #[inline(always)]
 fn uni(r: &mut u32) -> f32 {
@@ -228,7 +219,7 @@ fn note(g: &mut Voice, p: &Params, f0: f32, strike: f32, legato: bool) {
 	}
 	g.fv = hum_of(p, f0) + g.delta;
 	g.dly = 0.03 + 0.03 * uni(&mut g.rng); // 0 .. 60 ms
-	g.base = exp2f_(0.5 * uni(&mut g.rng)); // +-3 dB
+	g.base = exp2s(0.5 * uni(&mut g.rng)); // +-3 dB
 	g.x = gauss(&mut g.rng);
 	let st = clampf(strike, 0.0, 1.0);
 	g.bamp = clampf(p.attack, 0.0, 3.0) * st;
@@ -304,7 +295,7 @@ pub fn block(
 	}
 	let wl = clampf(pp.wander, 0.0, 6.0) * (1.0 / 6.0206); // dB -> octaves of level
 	let pr = fsqrt(clampf(p, 0.0, 2.0) * (1.0 / (from + 0.35)));
-	let d_t = clampf(growl * g.sp * pr * g.base * exp2f_(wl * g.x) * g.drop * (1.0 + g.bamp * g.burst) * scale, 0.0, 0.9);
+	let d_t = clampf(growl * g.sp * pr * g.base * exp2s(wl * g.x) * g.drop * (1.0 + g.bamp * g.burst) * scale, 0.0, 0.9);
 	// the chaos: with the pressure and growl_rough, raised by the burst
 	let c = clampf(
 		2.0 * clampf(pp.rough, 0.0, 1.0) * (g.sp - 0.3) * (1.0 / 0.7) + 0.5 * g.burst * (if g.bamp > 0.0 { 1.0 } else { 0.0 }),
@@ -314,7 +305,7 @@ pub fn block(
 	let jit = (0.01 + 0.03 * c) * 1.25; // AR(1) spread for the local jitter
 	let shim = (0.5 + 2.5 * c) * (1.0 / 6.8); // octaves of spread (/ 1.13 / 6.02 dB)
 	let share = 0.1 + 0.4 * c;
-	let nlev = exp2f_((-30.0 + 20.0 * c) * (1.0 / 6.0206)) * 4.0;
+	let nlev = exp2s((-30.0 + 20.0 * c) * (1.0 / 6.0206)) * 4.0;
 	g.chan = 1.0 + 2.0 * g.sp * (if growl > 0.0 { 1.0 } else { 0.0 });
 	// the episodes: in one, leave with 1 / 250 ms; out, enter with share / (1 - share) / 250 ms
 	{
@@ -366,7 +357,7 @@ pub fn block(
 			pulse = pulse.wrapping_add(1);
 			ej = 0.5 * ej + 0.8660254 * gauss(&mut rng);
 			tj = clampf(1.0 - jit * ej, 0.8, 1.25);
-			amp = exp2f_(shim * gauss(&mut rng));
+			amp = exp2s(shim * gauss(&mut rng));
 		}
 		let mut gp = if ph < TP {
 			0.5 - 0.5 * cos_pi(ph * (3.1415927 / TP))

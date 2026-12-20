@@ -499,14 +499,6 @@ fn clampr(x: f32, lo: f32, hi: f32) -> f32 {
 	rmin(rmax(x, lo), hi)
 }
 
-#[inline(always)]
-fn exp2s(p: f32) -> f32 {
-	let p = rmin(rmax(p, -60.0), 60.0);
-	let wi = (p + 64.0) as i32 - 64; // floor
-	let z = p - wi as f32;
-	f32::from_bits(((1 << 23) as f32 * (p + 121.2740575 + 27.7280233 / (4.84252568 - z) - 1.49012907 * z)) as u32)
-}
-
 /// log2 for x > 0 (error ~1e-4)
 #[inline(always)]
 fn log2s(x: f32) -> f32 {
@@ -518,14 +510,7 @@ fn log2s(x: f32) -> f32 {
 
 #[inline(always)]
 fn note_freq(note: f32) -> f32 {
-	8.1757989 * exp2s(note * (1.0 / 12.0))
-}
-
-/// tan(x) for 0 <= x < ~1.4 ([7/6] Pade)
-#[inline(always)]
-fn tanp(x: f32) -> f32 {
-	let x2 = x * x;
-	x * (135135.0 + x2 * (-17325.0 + x2 * (378.0 - x2))) / (135135.0 + x2 * (-62370.0 + x2 * (3150.0 - 28.0 * x2)))
+	8.1757989 * math::fastpow2(note * (1.0 / 12.0))
 }
 
 /// atan(x), any sign (max error ~1e-5)
@@ -822,7 +807,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 	if onset || (held && vplev > s.acc + 0.05) {
 		if vplev > 0.05 {
 			s.gt = 0.0;
-			s.gt_rate = rmin(e.ctrl_dt / rmax(pp[TONGUE_T] * exp2s(-4.0 * vplev), 0.0005), 1.0);
+			s.gt_rate = rmin(e.ctrl_dt / rmax(pp[TONGUE_T] * math::fastpow2(-4.0 * vplev), 0.0005), 1.0);
 		} else if onset {
 			s.gt = 1.0;
 		}
@@ -854,18 +839,18 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 		s.tlast = -1e4;
 	}
 	let cents = pp[TUNE] + pp[EMB_BEND] * tmb;
-	let fnote = rmin(note_freq(note) * exp2s(cents * (1.0 / 1200.0)), 0.2 * e.sr); // the note played
-	let f0 = rmin(fnote * exp2s(s.trim * (1.0 / 1200.0)), 0.2 * e.sr); // the bore's aim
+	let fnote = rmin(note_freq(note) * math::fastpow2(cents * (1.0 / 1200.0)), 0.2 * e.sr); // the note played
+	let f0 = rmin(fnote * math::fastpow2(s.trim * (1.0 / 1200.0)), 0.2 * e.sr); // the bore's aim
 	let w0 = 2.0 * PI * f0 * e.dt;
 	let oct = (note - low - 12.0) * (1.0 / 12.0);
 	// the embouchure: forward firms the lip, the opening H x e (zeta ~ sqrt(H), p_M ~ H)
-	let eo = exp2s(-clampr(pp[EMB], -2.0, 2.0) * tmb);
-	let zeta = clampr(pp[ZETA] * exp2s(pp[ZETA_REG] * oct), 0.02, 2.0) * math::sqrt(eo);
+	let eo = math::fastpow2(-clampr(pp[EMB], -2.0, 2.0) * tmb);
+	let zeta = clampr(pp[ZETA] * math::fastpow2(pp[ZETA_REG] * oct), 0.02, 2.0) * math::sqrt(eo);
 	// reed: a two-pole resonator of unit static gain, driven by the last sample's pressure
 	let (ra1, ra2, rb0, hr) = {
 		let wr = 2.0 * PI * clampr(pp[REED_HZ], 300.0, 0.3 * e.sr) * e.dt;
 		let qr = clampr(pp[REED_Q], 0.02, 1.5);
-		let rr = exp2s(-1.442695 * 0.5 * qr * wr);
+		let rr = math::fastpow2(-1.442695 * 0.5 * qr * wr);
 		let (_sn, cs) = sincosr(wr * math::sqrt(1.0 - 0.25 * qr * qr));
 		let ra1 = 2.0 * rr * cs;
 		let ra2 = rr * rr;
@@ -877,8 +862,8 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 	};
 	// the lattice cutoff (a two-pole) and the walls (a one-pole fitted to exp(-alpha(f) L) at f0
 	// and 6 f0, alpha ~ sqrt(f) / r): the round trip D of the fingering
-	let t0 = tanp(rmin(0.5 * w0, 1.3));
-	let gs = tanp(e.pi_sr * clampr(pp[LAT_HZ], 100.0, 0.4 * e.sr));
+	let t0 = math::tan(rmin(0.5 * w0, 1.3));
+	let gs = math::tan(e.pi_sr * clampr(pp[LAT_HZ], 100.0, 0.4 * e.sr));
 	let lq = clampr(pp[LAT_Q], 0.3, 0.7071);
 	let lc = svf_from_g(gs, lq);
 	let dfing = s.mode as f32 * 0.5 * e.sr / f0; // the fingering's round trip (samples)
@@ -886,8 +871,8 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 		let lrt = dfing * e.dt * C0; // metres
 		let kw = rmax(pp[WALL], 0.0) * 2.96e-5 / (clampr(pp[BORE_R], 2.0, 30.0) * 0.001) * lrt;
 		let (f1, f2) = (f0, rmin(6.0 * f0, 0.4 * e.sr));
-		let a1 = exp2s(-1.442695 * kw * math::sqrt(f1));
-		let a2 = exp2s(-1.442695 * kw * math::sqrt(f2));
+		let a1 = math::fastpow2(-1.442695 * kw * math::sqrt(f1));
+		let a2 = math::fastpow2(-1.442695 * kw * math::sqrt(f2));
 		let rho = (a1 * a1) / rmax(a2 * a2, 1e-12);
 		let mut fc = 0.45 * e.sr;
 		if rho > 1.0001 {
@@ -895,7 +880,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 			fc = if fc2 > 1.0 { rmin(math::sqrt(fc2), 0.45 * e.sr) } else { f2 };
 		}
 		let g0 = rmin(a1 * math::sqrt(1.0 + (f1 / fc) * (f1 / fc)), 0.999);
-		let gl = tanp(e.pi_sr * rmin(fc, 0.42 * e.sr));
+		let gl = math::tan(e.pi_sr * rmin(fc, 0.42 * e.sr));
 		let gl_k = gl / (1.0 + gl);
 		// the end's reflection at the note: -g0 / (1 + i W_l) / (1 - W_s^2 + i W_s / Q)
 		let (wl, ws) = (t0 / gl, t0 / gs);
@@ -1004,12 +989,12 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 	let fac_bg = rmin(e.ctrl_dt / (if held { 0.004 } else { rel_tc }), 1.0);
 	let pcl = pres * (pp[PC_A] + pp[PC_B] * pres);
 	let g_lo = s.gth * clampr(pp[P_SOFT], 0.5, 3.0);
-	let g_hi = rmax(clampr(pp[G_LOUD] * exp2s(pp[G_REG] * oct), 0.1, 1.5), g_lo + 0.02);
+	let g_hi = rmax(clampr(pp[G_LOUD] * math::fastpow2(pp[G_REG] * oct), 0.1, 1.5), g_lo + 0.02);
 	let pcv = clampr(pp[P_CURVE], 0.3, 3.0);
 	{
 		let (mut lv1, mut lv2, mut amp, mut acc, mut accf, mut tn, mut bg, mut gt, mut sp) =
 			(s.lv1, s.lv2, s.amp, s.acc, s.accf, s.tn, s.bgate, s.gt, s.spk);
-		let fac_af = rmin(e.ctrl_dt / rmax(rmax(pp[TONGUE_T], 0.0005) * exp2s(-4.0 * acc), 0.001), 1.0);
+		let fac_af = rmin(e.ctrl_dt / rmax(rmax(pp[TONGUE_T], 0.0005) * math::fastpow2(-4.0 * acc), 0.001), 1.0);
 		let lcv = e.lv_c;
 		let (spk_t, gt_rate) = (s.spk_t, s.gt_rate);
 		for k in 0..NCTRL {
@@ -1021,9 +1006,9 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 			accf += fac_af * (pp[ACC_AMP] * acc - accf);
 			bg += fac_bg * ((if held { 1.0 } else { 0.0 }) - bg);
 			gt += gt_rate * (1.0 - gt);
-			// breath -> mouth pressure (amp^p_curve: exp2s(p_curve log2 amp) without libm)
+			// breath -> mouth pressure (amp^p_curve: math::fastpow2(p_curve log2 amp) without libm)
 			let a = rmin(amp + accf, 1.5);
-			let ap = if pcv != 1.0 && a > 1e-6 { exp2s(pcv * log2s(a)) } else { a };
+			let ap = if pcv != 1.0 && a > 1e-6 { math::fastpow2(pcv * log2s(a)) } else { a };
 			bf.gmc[k] = clampr(bg * (g_lo + (g_hi - g_lo) * ap) * wob / eo, 0.0, 1.6);
 			bf.gtc[k] = gt;
 			// the "t" and the turbulence before and after the reed speaks

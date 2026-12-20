@@ -13,16 +13,47 @@
 //! instructions are named by target_arch alone: stable Rust doesn't report ARM's FPU features to
 //! cfg (target_feature "vfp2" is never set), so a cfg on them would pick the software fallback.
 
-/// 2^p, for p >= 0 (and small negative p): the exponent bits of a float built directly, with a
-/// rational correction of the fraction. Paul Mineiro's "fastpow2" (fastapprox, BSD-3-Clause:
-/// Copyright (C) 2012 Paul Mineiro; PROVENANCE.md has the licence text).
+/// p within [-126, 127] (a NaN gives -126): the range of `exp2` and `fastpow2`, whose results are
+/// the normal floats' exponents; and its floor w, with the fraction p - w in [0, 1)
+#[inline(always)]
+fn exp2_split(p: f32) -> (f32, i32, f32) {
+	let p = clamp(p, -126.0, 127.0);
+	let mut w = p as i32; // (toward zero)
+	if w as f32 > p {
+		w -= 1;
+	}
+	(p, w, p - w as f32)
+}
+
+/// 2^p for any p, within 1.1e-7 (relative) on [-126, 127] (clamped there): 2^w as a float's
+/// exponent bits times a degree-6 polynomial of the fraction
+#[inline(always)]
+#[allow(clippy::excessive_precision)]
+pub fn exp2(p: f32) -> f32 {
+	let (_, w, z) = exp2_split(p);
+	let f =
+		1.0 + z * (0.693146839 + z * (0.240231090 + z * (0.0554789288 + z * (0.00968616940 + z * (0.00123824704 + z * 0.000218713408)))));
+	f * f32::from_bits(((w + 127) as u32) << 23)
+}
+
+/// 2^p for any p, within 7.2e-5 (relative) on [-126, 127] (clamped there), cheaper than `exp2`: the
+/// exponent bits of a float built directly, with a rational correction of the fraction. Paul
+/// Mineiro's "fastpow2" (fastapprox, BSD-3-Clause: Copyright (C) 2012 Paul Mineiro; PROVENANCE.md
+/// has the licence text), with his floor for p < 0 (his `offset`).
 #[inline(always)]
 #[allow(clippy::excessive_precision)]
 pub fn fastpow2(p: f32) -> f32 {
-	let whole = p as i32;
-	let frac = p - whole as f32;
-	let bits = ((1 << 23) as f32 * (p + 121.2740575 + 27.7280233 / (4.84252568 - frac) - 1.49012907 * frac)) as u32;
-	f32::from_bits(bits)
+	let (p, _, z) = exp2_split(p);
+	f32::from_bits(((1 << 23) as f32 * (p + 121.2740575 + 27.7280233 / (4.84252568 - z) - 1.49012907 * z)) as u32)
+}
+
+/// tan(x) for x in [0, 1.45] (a pi f / sr up to rate::max_hz), within 1e-6 (relative): the [7/6]
+/// Pade approximant (svf_pade's)
+///   tan x ~ x (135135 - 17325 x^2 + 378 x^4 - x^6) / (135135 - 62370 x^2 + 3150 x^4 - 28 x^6)
+#[inline(always)]
+pub fn tan(x: f32) -> f32 {
+	let x2 = x * x;
+	x * (135135.0 + x2 * (-17325.0 + x2 * (378.0 - x2))) / (135135.0 + x2 * (-62370.0 + x2 * (3150.0 - 28.0 * x2)))
 }
 
 /// tan(a) for a in [0, pi/4]: the Faust fast.lib's tan0 (Piers Titus van der Torren, Apache-2.0)
@@ -217,9 +248,29 @@ mod tests {
 	}
 
 	#[test]
-	fn fastpow2_is_dspmath_h() {
-		// A4 within 0.01% (the approximation's own error)
-		let a4 = 2.0 * 3.141_592_7 * 8.175_799 * fastpow2(69.0 / 12.0);
-		assert!((a4 - 2.0 * core::f32::consts::PI * 440.0).abs() < 2.0 * core::f32::consts::PI * 440.0 * 1e-4, "{a4}");
+	fn tan_is_within_its_error_to_max_hz() {
+		let mut x = 0.0f32;
+		while x <= 1.45 {
+			assert!((tan(x) as f64 / (x as f64).tan() - 1.0).abs() < 1e-6 || x == 0.0, "tan({x}) = {}", tan(x));
+			x += 1e-4;
+		}
+	}
+
+	/// exp2 and fastpow2 within their errors of 2^p over [-126, 127] (negative p and the integers
+	/// included), clamped outside it (no infinity, no NaN)
+	#[test]
+	fn exp2_and_fastpow2_hold_their_error_for_any_p() {
+		let mut k = -126 * 1024;
+		while k <= 127 * 1024 {
+			let p = k as f32 / 1024.0;
+			let t = (p as f64).exp2();
+			assert!((exp2(p) as f64 / t - 1.0).abs() < 1.1e-7, "exp2({p}) = {}", exp2(p));
+			assert!((fastpow2(p) as f64 / t - 1.0).abs() < 7.2e-5, "fastpow2({p}) = {}", fastpow2(p));
+			k += 1;
+		}
+		for (p, want) in [(1e9f32, 127), (128.0, 127), (-1e9, -126), (f32::NAN, -126), (f32::INFINITY, 127)] {
+			let t = (want as f64).exp2();
+			assert!((exp2(p) as f64 / t - 1.0).abs() < 1.1e-7 && (fastpow2(p) as f64 / t - 1.0).abs() < 7.2e-5, "{p}");
+		}
 	}
 }

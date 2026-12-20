@@ -120,19 +120,6 @@ fn tuning_corr(note: f32, m: f32) -> f32 {
 	c0 + m * (4.0 * ch - 3.0 * c0 - c1) + m * m * (2.0 * c0 + 2.0 * c1 - 4.0 * ch)
 }
 
-/// 2^p for any |p| < 60 (math::fastpow2 is only valid for p >= 0), relative error ~1e-7; block rate
-fn pow2(p: f32) -> f32 {
-	let p = clampr(p, -60.0, 60.0);
-	let mut w = p as i32;
-	if w as f32 > p {
-		w -= 1;
-	}
-	let z = p - w as f32;
-	let f =
-		1.0 + z * (0.693146839 + z * (0.240231090 + z * (0.0554789288 + z * (0.00968616940 + z * (0.00123824704 + z * 0.000218713408)))));
-	f * f32::from_bits(((w + 127) as u32) << 23)
-}
-
 /// cos and sin for |x| <= pi/2
 #[inline(always)]
 fn cos_poly(x: f32) -> f32 {
@@ -432,7 +419,7 @@ fn process_voice(
 	// around there too), so high notes are pulled towards the middle of the morph
 	let m = (0.5 + 0.5 * s.by_s) * (1.0 - 0.5 * clampr((note - 76.0) * (1.0 / 16.0), 0.0, 1.0));
 	// period in samples and the fundamental's angular frequency
-	let p_ = (sr * (1.0 / 440.0)) * pow2((69.0 - note) * (1.0 / 12.0));
+	let p_ = (sr * (1.0 / 440.0)) * math::exp2((69.0 - note) * (1.0 / 12.0));
 	let f0 = sr / p_;
 	let w0 = 6.2831853 / p_;
 
@@ -466,7 +453,7 @@ fn process_voice(
 	let beta = BETA_CLAR + (BETA_SAX - BETA_CLAR) * m;
 	// short tube (cone apex) reflection lowpass: makes the impedance peaks of the higher modes even,
 	// so the fundamental is preferred; off for the clarinet (keeps the odd harmonics)
-	let cps = clampr((m - 0.2) * 2.5, 0.0, 1.0) * pow2(-FCS * f0 * (6.2831853 * 1.442695) / sr);
+	let cps = clampr((m - 0.2) * 2.5, 0.0, 1.0) * math::exp2(-FCS * f0 * (6.2831853 * 1.442695) / sr);
 	let cbs = 1.0 - cps;
 	let taus = atan_pos(cps * sw / (1.0 - cps * cw)) / w0;
 	let d2_t = clampr(beta * p_ - taus, 1.0, (SHORT_LEN - 2) as f32);
@@ -481,8 +468,8 @@ fn process_voice(
 	// the tubes would ring on their own end losses for seconds: when the breath is gone, add a loss
 	// that makes them die out in ~0.1 s (T60), whatever the tube length
 	let rel = clampr(1.0 - ps * 20.0, 0.0, 1.0) * (9.97 / 0.1) / e.sr;
-	let g = 0.985 * pow2(-rel * d1_t);
-	let gs = GS * pow2(-rel * d2_t);
+	let g = 0.985 * math::exp2(-rel * d1_t);
+	let gs = GS * math::exp2(-rel * d2_t);
 	let (d1s, d2s) = (s.d1, s.d2);
 	let (dd1, dd2) = ((d1_t - d1s) * (1.0 / BLOCK as f32), (d2_t - d2s) * (1.0 / BLOCK as f32));
 

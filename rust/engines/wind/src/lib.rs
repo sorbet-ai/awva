@@ -102,18 +102,6 @@ const JET_GAIN: f32 = 6.0;
 const JET_AMP: f32 = 0.05;
 const JET_H2: f32 = 1.0;
 
-/// 2^p for |p| < 60, relative error ~1e-7 (block rate)
-fn pow2(p: f32) -> f32 {
-	let p = clampr(p, -60.0, 60.0);
-	let mut w = p as i32;
-	if w as f32 > p {
-		w -= 1;
-	}
-	let z = p - w as f32;
-	let f =
-		1.0 + z * (0.693146839 + z * (0.240231090 + z * (0.0554789288 + z * (0.00968616940 + z * (0.00123824704 + z * 0.000218713408)))));
-	f * f32::from_bits(((w + 127) as u32) << 23)
-}
 #[inline(always)]
 fn cos_poly(x: f32) -> f32 {
 	let x2 = x * x;
@@ -159,7 +147,7 @@ fn atan2_r(y: f32, x: f32) -> f32 {
 	if y < 0.0 { -a } else { a }
 }
 fn db2lin(db: f32) -> f32 {
-	pow2(db * 0.16609640)
+	math::exp2(db * 0.16609640)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -940,8 +928,8 @@ fn process_voice(
 	// pitch (with the automatic vibrato) and the fundamental
 	let vibs = q[VIB] * sin_turns(e.vph + 0.13 * v as f32);
 	let nt = if life_on { note + vibs + 0.01 * l_cents } else { note + vibs };
-	let pp = (sr * (1.0 / 440.0)) * pow2((69.0 - nt) * (1.0 / 12.0));
-	let f0 = 440.0 * pow2((nt - 69.0) * (1.0 / 12.0));
+	let pp = (sr * (1.0 / 440.0)) * math::exp2((69.0 - nt) * (1.0 / 12.0));
+	let f0 = 440.0 * math::exp2((nt - 69.0) * (1.0 / 12.0));
 	let isr = e.inv_sr;
 	let p_2pi = pp * 0.15915494; // 1 / w0
 	let w0 = 6.2831853 / pp;
@@ -950,12 +938,12 @@ fn process_voice(
 	let mut b = BlockCoef::default();
 	let tau;
 	// loop filter cutoff: lattice, opening with breath and forward embouchure, at least 2 f0
-	let mut fc = q[LATTICE] * pow2(q[LAT_BREATH] * (ps - 0.5) + 0.5 * ebr - 0.3 * sub);
+	let mut fc = q[LATTICE] * math::exp2(q[LAT_BREATH] * (ps - 0.5) + 0.5 * ebr - 0.3 * sub);
 	if kind == KIND_JET {
 		// at least 3 f0 (its 2nd and 3rd harmonics), at most 7 f0: a jet half a period long drives
 		// the 3rd mode as well as the 1st, and a loop that passes it as freely overblows the low notes
 		fc = fmin(fmax(fc, 3.0 * f0), 7.0 * f0);
-		let cp = pow2(-fc * (6.2831853 * 1.442695) * isr);
+		let cp = math::exp2(-fc * (6.2831853 * 1.442695) * isr);
 		b.cbs = 1.0 - cp;
 		b.gs = 0.995; // DC blocker pole
 		// phase delays at f0: one-pole lowpass (lag) and DC blocker (lead)
@@ -1006,17 +994,17 @@ fn process_voice(
 		// apex: fixed length (its share at the lowest note is q[APEX]), at most 45% of the period
 		let ap = clampr(q[APEX], 0.05, 0.5);
 		let beta = clampr(ap * e.p_low * f0 * isr, ap, 0.45); // p_low / P
-		let cps = pow2(-clampr(q[APEX_LP], 1.0, 30.0) * f0 * (6.2831853 * 1.442695) * isr);
+		let cps = math::exp2(-clampr(q[APEX_LP], 1.0, 30.0) * f0 * (6.2831853 * 1.442695) * isr);
 		b.cbs = 1.0 - cps;
 		let taus = atan_pos(cps * sw / (1.0 - cps * cw)) * p_2pi;
 		d2_t = clampr(beta * pp - taus, 1.0, (SHORT_LEN - 2) as f32);
 		d1_t = clampr(pp - d2_t - taus - tau - corr, 2.0, (MAIN_LEN - 5) as f32);
-		b.gs = 0.997 * pow2(-rel * d2_t);
+		b.gs = 0.997 * math::exp2(-rel * d2_t);
 	} else {
 		d1_t = clampr(pp - tau - corr, 2.0, (MAIN_LEN - 5) as f32);
 		d2_t = clampr(clampr(q[JET], 0.05, 1.0) * pp, 1.0, (SHORT_LEN - 2) as f32);
 	}
-	b.g *= pow2(-rel * d1_t);
+	b.g *= math::exp2(-rel * d1_t);
 	if jump || wake {
 		s.d1 = d1_t;
 		s.d2 = d2_t;
@@ -1253,11 +1241,11 @@ unsafe impl Engine for Wind {
 		let sr = self.sr;
 		{
 			let q = &self.ps;
-			self.kp = 1.0 - pow2(-1442.7 * BLOCK as f32 * self.inv_sr / clampr(q[ATTACK], 0.3, 100.0));
+			self.kp = 1.0 - math::exp2(-1442.7 * BLOCK as f32 * self.inv_sr / clampr(q[ATTACK], 0.3, 100.0));
 			self.inv_1mp0 = 1.0 / (1.0 - clampr(q[SPEAK], 0.02, 0.6));
 			self.inv_p0 = 1.0 / clampr(q[SPEAK], 0.02, 0.6);
 		}
-		self.p_low = (sr * (1.0 / 440.0)) * pow2((69.0 - self.low_note) * (1.0 / 12.0));
+		self.p_low = (sr * (1.0 / 440.0)) * math::exp2((69.0 - self.low_note) * (1.0 / 12.0));
 		let sh = clampr((self.g.motion.accel_g - 1.15) * 0.8, 0.0, 1.0);
 		self.shake += (if sh > self.shake { 0.2 } else { 0.02 }) * (sh - self.shake);
 		if self.shake.is_nan() {
@@ -1294,8 +1282,8 @@ unsafe impl Engine for Wind {
 
 		// shared output stage: radiation highpass, brightness lowpass, formants, breath bus
 		let q = &self.ps;
-		let chp = 1.0 - pow2(-clampr(q[RAD_HP], 10.0, 5000.0) * (6.2831853 * 1.442695) / sr);
-		let clp = 1.0 - pow2(-clampr(q[BRIGHT], 200.0, 20000.0) * (6.2831853 * 1.442695) / sr);
+		let chp = 1.0 - math::exp2(-clampr(q[RAD_HP], 10.0, 5000.0) * (6.2831853 * 1.442695) / sr);
+		let clp = 1.0 - math::exp2(-clampr(q[BRIGHT], 200.0, 20000.0) * (6.2831853 * 1.442695) / sr);
 		let fq = clampr(q[F_Q], 0.3, 8.0);
 		let (c1, c2) = (svf_hz(q[F1_HZ], sr, fq), svf_hz(q[F2_HZ], sr, fq));
 		let g1 = (db2lin(clampr(q[F1_DB], -24.0, 24.0)) - 1.0) * c1.k;

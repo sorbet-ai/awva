@@ -101,22 +101,10 @@ const NUM_PRESETS: usize = presets::COUNT;
 /// the preset after init()
 const DEFAULT_PRESET: usize = 0;
 
-/// 2^p for |p| < 60, relative error ~1e-7 (block rate)
-fn pow2(p: f32) -> f32 {
-	let p = clampr(p, -60.0, 60.0);
-	let mut w = p as i32;
-	if w as f32 > p {
-		w -= 1;
-	}
-	let z = p - w as f32;
-	let f =
-		1.0 + z * (0.693146839 + z * (0.240231090 + z * (0.0554789288 + z * (0.00968616940 + z * (0.00123824704 + z * 0.000218713408)))));
-	f * f32::from_bits(((w + 127) as u32) << 23)
-}
 /// e^-x
 #[inline(always)]
 fn exp_neg(x: f32) -> f32 {
-	pow2(-1.442695 * x)
+	math::exp2(-1.442695 * x)
 }
 /// log2(x) for x > 0, error ~1e-4 (block rate)
 fn log2_fast(x: f32) -> f32 {
@@ -127,7 +115,7 @@ fn log2_fast(x: f32) -> f32 {
 }
 /// key pressure to bellows pressure: p^curve (0 at 0)
 fn pres_curve(p: f32, curve: f32) -> f32 {
-	if p > 1e-6 { pow2(clampr(curve, 0.2, 2.0) * log2_fast(p)) } else { 0.0 }
+	if p > 1e-6 { math::exp2(clampr(curve, 0.2, 2.0) * log2_fast(p)) } else { 0.0 }
 }
 #[inline(always)]
 fn cos_poly(x: f32) -> f32 {
@@ -140,7 +128,7 @@ fn sin_poly(x: f32) -> f32 {
 	x * (1.0 + x2 * (-1.0 / 6.0 + x2 * (1.0 / 120.0 + x2 * (-1.0 / 5040.0 + x2 * (1.0 / 362880.0)))))
 }
 fn db2lin(db: f32) -> f32 {
-	pow2(db * 0.16609640)
+	math::exp2(db * 0.16609640)
 }
 fn hash32(mut x: u32) -> u32 {
 	x ^= x >> 16;
@@ -638,20 +626,23 @@ impl Accordion {
 		let hp = fmax(dp - 0.4, 0.0);
 		let flat_c = -q[FLAT] * hp * hp * (1.0 / 0.36);
 		let bend_c = -q[BEND] * bl * self.bel * rg * rg * (1.0 - tau) * (if s.o > 0.01 { 1.0 } else { 0.0 });
-		let f8 = 440.0 * pow2((s.note - 69.0) * (1.0 / 12.0) + (if life_on { bend_c + l_cents } else { bend_c }) * (1.0 / 1200.0));
+		let f8 = 440.0 * math::exp2((s.note - 69.0) * (1.0 / 12.0) + (if life_on { bend_c + l_cents } else { bend_c }) * (1.0 / 1200.0));
 		let beat_a4 = clampr(q[BEAT], 0.0, 20.0);
 		let btr = clampr(q[BEAT_TRACK], 0.0, 1.0);
 		let l8 = (s.note - 69.0) * (1.0 / 12.0); // log2(f8 / 440) (bends of a few cents aside)
-		let beat8 = beat_a4 * pow2(btr * l8);
+		let beat8 = beat_a4 * math::exp2(btr * l8);
 		// per-voice parts of the reeds' voicing and onset rate (the ranks are octaves apart)
 		let (vo, ls) = (clampr(q[VOICING], 0.0, 2.0), clampr(q[LOW_SLOW], 0.0, 1.0));
-		let (voice8, vo_oct) = (pow2(-vo * (l8 + 0.748)), pow2(vo));
-		let (slow8, ls_oct) = (pow2(ls * l8), pow2(ls));
+		let (voice8, vo_oct) = (math::exp2(-vo * (l8 + 0.748)), math::exp2(vo));
+		let (slow8, ls_oct) = (math::exp2(ls * l8), math::exp2(ls));
 
 		// timbre: voicing
 		let ty = clampr(c.timbre, -1.0, 1.0) * q[TILT];
-		let isc0 =
-			if life_on { pow2(0.8 * ty) / clampr(q[CONSTRICT], 0.2, 6.0) * l_br } else { pow2(0.8 * ty) / clampr(q[CONSTRICT], 0.2, 6.0) };
+		let isc0 = if life_on {
+			math::exp2(0.8 * ty) / clampr(q[CONSTRICT], 0.2, 6.0) * l_br
+		} else {
+			math::exp2(0.8 * ty) / clampr(q[CONSTRICT], 0.2, 6.0)
+		};
 
 		let thr = clampr(q[THRESH], 0.002, 0.5);
 		let speak = clampr(q[SPEAK_MS], 3.0, 500.0) * 0.001;

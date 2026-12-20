@@ -40,7 +40,7 @@
 use awva_component::conformance::{Conformance, PresetTuning, Tuning};
 use awva_component::dsp::{
 	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoteControls, ParamDesc, ParamKind, ParamText, input,
-	math::{clamp as clampr, fmax, fmin},
+	math::{self, clamp as clampr, fmax, fmin},
 };
 use awva_component::engine::{Engine, EngineInfo, PresetInfo};
 use core::ffi::CStr;
@@ -388,18 +388,6 @@ fn sin_turn(p: f32) -> f32 {
 	}
 	-sin_poly(x)
 }
-/// 2^p for |p| < 100, relative error ~2e-7 (0.0003 cents as a pitch)
-fn exp2_poly(p: f32) -> f32 {
-	let p = fmin(fmax(p, -100.0), 100.0);
-	let mut i = p as i32;
-	if i as f32 > p {
-		i -= 1; // floor
-	}
-	let z = p - i as f32 - 0.5; // [-0.5, 0.5)
-	let y = 1.4142136
-		* (1.0 + z * (0.69314718 + z * (0.24022651 + z * (0.055504109 + z * (0.0096181291 + z * (0.0013333558 + z * 0.00015403530))))));
-	y * f32::from_bits(((i + 127) as u32) << 23)
-}
 /// 1/sqrt(x) for x > 0, relative error ~5e-6
 #[inline(always)]
 fn rsqrt_fast(x: f32) -> f32 {
@@ -526,9 +514,9 @@ fn process_voice(
 	}
 	s.note_prev = c.pitch;
 
-	let f0 = 440.0 * exp2_poly((c.pitch - 69.0) * (1.0 / 12.0));
+	let f0 = 440.0 * math::exp2((c.pitch - 69.0) * (1.0 / 12.0));
 	// decay over the keyboard: T60 ~ (f0 / f_C4)^-alpha
-	let pitch_decay = exp2_poly(q[KEYTRACK] * (c.pitch - 60.0) * (1.0 / 12.0));
+	let pitch_decay = math::exp2(q[KEYTRACK] * (c.pitch - 60.0) * (1.0 / 12.0));
 	// damper: engages as the key is lifted (fully at release), lifted by the sustain pedal
 	let ped = 1.0 - clampr(e.sustain, 0.0, 1.0) * q[PEDAL];
 	let damp = DAMP_SIGMA * q[DAMPER] * ped * ped * clampr(1.0 - pres * e.inv_lift, 0.0, 1.0);
