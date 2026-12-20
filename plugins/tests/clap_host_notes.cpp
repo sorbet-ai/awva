@@ -94,9 +94,11 @@ int notes_test() {
 	// wakes it). Asleep, its time stops: it plays on as if the silence had been shorter by the time
 	// it slept, bit for bit (an engine's free-running parts too: a motor's phase, flicker noise),
 	// every NOTE_END sent, and no call says its output was constant when it wasn't
-	// (each performance long enough for the whole tail, the engine's and the master effects' plate
-	// to 600 dB down, and the half second an instance settles in)
-	const uint64_t span = 4800 + 42074 + 60000 + std::min<uint64_t>(tail, 48000 * 60) + 72000;
+	// (each performance long enough for the engine's and the master effects' plate to fall to the
+	// silence an instance sleeps at, 1e-30: far longer than the tail it reports, which ends where
+	// the sound is inaudible, -120 dB; 30 s at the default plate; and the half second an instance
+	// settles in)
+	const uint64_t span = 4800 + 42074 + 60000 + 48000 * 30 + 72000;
 	std::vector<Timed> twice = clap;
 	for (const Timed& t : clap) twice.push_back({t.frame + span, t.bytes});
 	std::vector<Skipped> skipped;
