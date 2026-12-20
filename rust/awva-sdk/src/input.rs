@@ -64,12 +64,8 @@ impl Controls {
 	}
 }
 
-/// A UMP packet at a frame
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TimedUmp {
-	pub frame: u64,
-	pub w: [u32; 4],
-}
+/// A UMP packet at a frame (awva-host's: the hosts' offline renders take the same)
+pub use awva_host::TimedUmp;
 
 /// A UMP file: one packet a line, "<frame> <word> [<word> ...]" (a decimal frame, hex words),
 /// '#' starts a comment; frames in order
