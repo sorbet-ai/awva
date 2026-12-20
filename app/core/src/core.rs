@@ -10,7 +10,9 @@
 //                instances and texts to the UI thread through another ring (no allocation, no
 //                blocking: the audio side's lock is only ever taken by the UI while the audio is
 //                stopped)
-//   MIDI threads the OS's: each port's messages into its own ring, timestamped
+//   MIDI threads the OS's: each port's messages into its own ring, timestamped (a ring that
+//                overflows ends every note once the audio thread has caught up: Port)
+//   scan thread  a rescan of the packages folder: a new catalog, taken in by the UI thread
 // A MIDI message plays from the next buffer rendered, at its first frame: the least delay the output
 // allows (under one period from its arrival); the engine takes it at its next 2 ms step. A burst (more
 // than PER_STEP in a step: a late wake-up, a dense controller) goes on over the next steps, in order,
