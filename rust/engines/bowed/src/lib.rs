@@ -813,12 +813,13 @@ fn process_voice(
 	let pizz = p[PIZZ] >= 0.5;
 	let pres = clampf(c.pressure, 0.0, 2.0); // (also maps NaN to 0)
 	let vp = clampf(c.pressure_rate, -1.5, 1.5);
+	let note0 = clampf(c.pitch, 18.0, 116.0); // (the strings' range: beyond it, its end)
 	if s.active == 0 {
 		// (a silent voice starting a bowed note needs a seed; the seeds share a per-block budget,
 		// so a big low chord spreads its seeds over a few blocks instead of one long block)
 		let need_seed = pres > 0.0 && p[PIZZ] < 0.5;
 		if pres <= 0.0 || (need_seed && *seed_budget <= 0) {
-			s.note_prev = c.pitch;
+			s.note_prev = note0;
 			s.pres_prev = 0.0;
 			s.vp_prev = vp;
 			return;
@@ -826,9 +827,8 @@ fn process_voice(
 		s.active = 1;
 		s.quiet = 0;
 	}
-	let note0 = clampf(c.pitch, 18.0, 116.0);
 	let jump = (note0 - s.note_prev).abs() >= 1.0;
-	s.note_prev = c.pitch;
+	s.note_prev = note0;
 	let onset = pres > 0.0 && s.pres_prev <= 0.0;
 	if onset || jump {
 		s.age = 0.0;
@@ -1601,6 +1601,39 @@ mod tests {
 		for rate in [11025, 22050, 44100, 96000, 192000] {
 			let t = tau(rate);
 			assert!((t / t48 - 1.0).abs() < 0.02, "{rate} Hz: {t} s against {t48} s");
+		}
+	}
+
+	/// a pitch beyond the strings' range plays as the range's end (18 or 116), held: no new note on
+	/// every block (a pizzicato re-plucked at the block rate, a bowed note's age and life redrawn)
+	#[test]
+	fn a_pitch_out_of_range_holds_as_the_range_end() {
+		let play = |preset: i32, pitch: f32| {
+			// SAFETY: plain data, zeroed is a value (the Engine contract); the regions
+			let mut e: std::boxed::Box<Bowed> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			let mut stream: std::boxed::Box<StreamMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			e.init(&mut *stream, &mut *bulk, 48000, 1);
+			e.set_preset(preset);
+			let mut c = NOTE_AT_REST;
+			(c.pitch, c.velocity, c.gate) = (pitch, 0.7, 1);
+			let mut out = std::vec::Vec::new();
+			let mut buf = [0.0f32; BLOCK];
+			for b in 0..750 {
+				let p = (b as f32 * 0.05).min(0.8);
+				(c.pressure_rate, c.pressure) = (p - c.pressure, p);
+				e.process(&[c], &INSTRUMENT_AT_REST, &mut buf);
+				out.extend_from_slice(&buf);
+			}
+			out
+		};
+		for preset in 0..NUM_PRESETS as i32 {
+			for (out, end) in [(10.0, 18.0), (125.0, 116.0)] {
+				let (a, b) = (play(preset, out), play(preset, end));
+				assert!(b.iter().any(|x| *x != 0.0), "preset {preset}, pitch {end}: sounds");
+				let first = a.iter().zip(&b).position(|(x, y)| x.to_bits() != y.to_bits());
+				assert!(first.is_none(), "preset {preset}: pitch {out} differs from {end} at sample {first:?}");
+			}
 		}
 	}
 

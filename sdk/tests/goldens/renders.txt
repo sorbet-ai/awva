@@ -93,7 +93,7 @@ golden.bowed.p8.default 3aa431a81dfd59d7
 golden.bowed.p8.midi2 d923df238dc61f45
 golden.bowed.p8.mpe e22d3c0d20bc561d
 golden.bowed.p8.sensor 09338f3033a3e5a5
-golden.bowed.perf 0941887fccda740d
+golden.bowed.perf b00f9a4737da6311
 golden.bowed.sensor ea7809a45181b8e4
 golden.bowed.sensor.500hz ea7809a45181b8e4
 golden.bowed.sensor.mono 055418ad21cec4b5
