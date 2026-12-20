@@ -54,6 +54,9 @@ impl MainThread<'_> {
 		// (the master effects by name, as the board's parameter target 1 has them)
 		let effects: serde_json::Map<String, Value> =
 			fx::params().iter().zip(s.fx_values()).map(|(p, v)| (text(p.name).to_string(), json!(v))).collect();
+		// (the factory preset by its name: its identity, which its index from one version of the engine
+		// to the next is not)
+		let f = usize::try_from(f).ok().and_then(|f| s.c().presets().get(f)).map(|p| text(p.name));
 		sound.insert(PLUGIN_KEY.into(), json!({"output": output, "mono": mono, "factory_preset": f, "effects": effects}));
 		serde_json::to_vec_pretty(&sound).unwrap_or_default()
 	}
@@ -65,8 +68,7 @@ impl MainThread<'_> {
 		let field = |k: &str| own.and_then(|o| o.get(k));
 		let output = field("output").and_then(Value::as_f64).map_or(1.0, |v| v as f32);
 		let mono = Some(field("mono").and_then(Value::as_bool).unwrap_or(false));
-		let fac =
-			field("factory_preset").and_then(Value::as_i64).filter(|&f| f >= 0 && f < s.d().num_presets as i64).map_or(-1, |f| f as i32);
+		let fac = field("factory_preset").and_then(Value::as_str).and_then(|n| s.c().preset_named(n)).unwrap_or(-1);
 		// (another engine's state, or not a preset: refused, nothing changed)
 		let Some(values) = self.read_preset(st, output) else { return false };
 		// the master effects first: the sound's load tells the host to read the values again
@@ -126,11 +128,12 @@ fn read_file(path: &CStr) -> Vec<u8> {
 }
 
 impl PluginPresetLoadImpl for MainThread<'_> {
-	/// a factory preset by index (preset-discovery lists them), or a preset file by its path
+	/// a factory preset by its load key (preset-discovery lists them: load_key), or a preset file by
+	/// its path
 	fn load_from_location(&self, location: Location, key: Option<&CStr>) -> Result<(), PluginError> {
 		let ok = match location {
 			Location::Plugin => {
-				let i = key.and_then(|k| k.to_str().ok()).filter(|k| !k.is_empty()).and_then(|k| k.parse::<i32>().ok());
+				let i = key.and_then(|k| k.to_str().ok()).and_then(|k| preset_of_key(self.shared.c(), k));
 				i.is_some_and(|i| self.load_factory(i))
 			}
 			Location::File { path } => {
@@ -150,6 +153,18 @@ impl PluginPresetLoadImpl for MainThread<'_> {
 }
 
 // --- preset discovery: the factory presets, inside the plugin ----------------------------------------
+
+/// a factory preset's load key: its place in the list, zero-padded (so a host or clap-wrapper that
+/// sorts the keys as text lists the presets in their order: "007" before "010"), and its name, which
+/// is what the key names (a host keeps the key in a project or its browser: the index of a preset
+/// may change from one version of the engine to the next, its name doesn't)
+pub(crate) fn load_key(i: usize, name: &str) -> String {
+	format!("{i:03} {name}")
+}
+/// the factory preset a load key names (by its name: load_key)
+fn preset_of_key(c: Component, key: &str) -> Option<i32> {
+	c.preset_named(key.split_once(' ')?.1)
+}
 
 /// The preset-discovery factory: one provider, of the factory presets, when the engine has some
 pub struct Presets {
@@ -178,9 +193,7 @@ impl<'a> ProviderImpl<'a> for Provider<'a> {
 			return Err(PluginError::Message("no presets there"));
 		}
 		for (i, p) in self.c.presets().iter().enumerate() {
-			// (the load key: the index, zero-padded, so a host or clap-wrapper that sorts the keys as
-			// text lists the presets in their order: "007" before "010")
-			let key = CString::new(format!("{i:03}")).unwrap_or_default();
+			let key = CString::new(load_key(i, text(p.name))).unwrap_or_default();
 			let name = cstr(p.name);
 			if r.begin_preset(name, Some(&key)).is_err() {
 				break;

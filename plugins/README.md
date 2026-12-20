@@ -77,15 +77,15 @@ The name is the engine's title (`nsc_desc.name`); the id is its short name (`nsc
 **The state.** A host's save and restore of the plugin use the sound as an `awva-preset/1` JSON file, as the component's `save_preset()` writes it: the engine, the title, the heroes, and every parameter by name. One more key holds the plugin's own settings, which a preset reader skips:
 
 ```json
-"awva-plugin": {"output": 1, "mono": false, "factory_preset": 3}
+"awva-plugin": {"output": 1, "mono": false, "factory_preset": "brass"}
 ```
 
 - `output` is the component's output level. It is not part of a preset.
 - `mono` is the `mono` parameter (one voice).
-- `factory_preset` is the factory preset the sound started from, or -1 for none.
+- `factory_preset` is the factory preset the sound started from, by its name (a preset's identity: its place in the list may change from one version of the engine to the next), or null for none.
 
 **Restoring.**
-- **A sound made from a factory preset** is restored the way it was made: the preset by its index, then the values that differ from it. The component has that preset as its own again, with its heroes and `preset()`, and a sound edited after a preset comes back bit for bit.
+- **A sound made from a factory preset** is restored the way it was made: the preset by its name, then the values that differ from it. The component has that preset as its own again, with its heroes and `preset()`, and a sound edited after a preset comes back bit for bit.
 - **Any other sound** is read by the component's `load_preset()`.
 
 The info proof checks that a restored project gives the same sound, bit for bit, and saves the same state text again. It does this on every engine, for four cases:

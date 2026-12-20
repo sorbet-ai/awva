@@ -453,7 +453,7 @@ pub fn heroes_of(state: &[u8]) -> Vec<String> {
 }
 /// factory preset i's load key (preset-discovery's)
 pub fn key(i: usize) -> std::ffi::CString {
-	std::ffi::CString::new(format!("{i:03}")).expect("a key")
+	std::ffi::CString::new(crate::state::load_key(i, awva_host::text(va().presets()[i].name))).expect("a key")
 }
 
 #[test]
@@ -543,6 +543,45 @@ fn a_value_the_editor_set_gives_way_to_the_hosts_next() {
 	assert!(a.out.contains(&Out::Value { id, v: 0.75 }), "told to the host");
 	p.process(256, &[Ev::Param { t: 0, id, v: 0.25 }]);
 	assert_eq!(p.value(id), 0.25, "the host's own");
+}
+
+#[test]
+fn a_factory_preset_is_known_by_its_name() {
+	// (finding host-8) the load key and the state name a preset, not its place in the list
+	let c = va();
+	let name = awva_host::text(c.presets()[5].name);
+	let p = Plug::new();
+	assert!(p.load_factory(&std::ffi::CString::new(format!("999 {name}")).expect("a key")));
+	assert_eq!(p.shared().view.preset(), 5);
+	let mut st: serde_json::Value = serde_json::from_slice(&p.save()).expect("a state");
+	assert_eq!(st["awva-plugin"]["factory_preset"], name);
+	st["awva-plugin"]["factory_preset"] = serde_json::json!(awva_host::text(c.presets()[2].name));
+	assert!(p.load(&serde_json::to_vec(&st).expect("json")));
+	assert_eq!(p.shared().view.preset(), 2);
+}
+
+#[test]
+fn every_engines_presets_have_names_of_their_own() {
+	// (finding host-8) a name is a preset's identity: no two of an engine's share one
+	for c in [
+		&awva_accordion::awva_accordion_full,
+		&awva_bowed::awva_bowed_full,
+		&awva_brass::awva_brass_full,
+		&awva_clarinet::awva_clarinet_full,
+		&awva_ep::awva_ep_full,
+		&awva_modal::awva_modal_full,
+		&awva_reed::awva_reed_full,
+		&awva_sine::awva_sine_full,
+		&awva_va::awva_va_full,
+		&awva_wind::awva_wind_full,
+	] {
+		let c = Component::new(c).expect("a component");
+		let names: std::collections::BTreeSet<&str> = c.presets().iter().map(|p| awva_host::text(p.name)).collect();
+		assert_eq!(names.len(), c.presets().len(), "{}", c.id());
+		for (i, p) in c.presets().iter().enumerate() {
+			assert_eq!(c.preset_named(awva_host::text(p.name)), Some(i as i32));
+		}
+	}
 }
 
 /// va's component, refusing every configuration (no voices)

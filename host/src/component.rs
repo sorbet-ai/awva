@@ -82,6 +82,11 @@ impl Component {
 	pub fn param_named(&self, name: &str) -> Option<usize> {
 		self.params().iter().position(|p| text(p.name) == name)
 	}
+	/// a factory preset's index by its name (a preset's identity: its index may change from one
+	/// version of the engine to the next)
+	pub fn preset_named(&self, name: &str) -> Option<i32> {
+		self.presets().iter().position(|p| text(p.name) == name).map(|i| i as i32)
+	}
 	/// the names of the heroes of factory preset `preset` (its own, else the engine's; -1: the engine's)
 	pub fn hero_names(&self, preset: i32) -> Vec<&'static str> {
 		let d = self.desc();

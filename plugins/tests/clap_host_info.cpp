@@ -6,7 +6,11 @@
 
 namespace host_test {
 
-int list_presets(std::vector<std::string>* names) {
+// the factory presets as preset discovery lists them: their names and their load keys
+struct Listed {
+	std::vector<std::string> names, keys;
+};
+int list_presets(Listed* listed) {
 	const auto* pf = static_cast<const clap_preset_discovery_factory*>(entry->get_factory(CLAP_PRESET_DISCOVERY_FACTORY_ID));
 	if (!pf || pf->count(pf) == 0) return 0;
 	const clap_preset_discovery_indexer ix = {CLAP_VERSION_INIT, "clap_host_test", "", "", "", nullptr,
@@ -17,9 +21,11 @@ int list_presets(std::vector<std::string>* names) {
 	    [](const clap_preset_discovery_indexer*, const clap_preset_discovery_soundpack*) { return true; },
 	    [](const clap_preset_discovery_indexer*, const char*) -> const void* { return nullptr; }};
 	const clap_preset_discovery_provider* prov = pf->create(pf, &ix, pf->get_descriptor(pf, 0)->id);
-	clap_preset_discovery_metadata_receiver rcv = {names, [](const clap_preset_discovery_metadata_receiver*, int32_t, const char*) {},
-	    [](const clap_preset_discovery_metadata_receiver* r, const char* name, const char*) {
-		    static_cast<std::vector<std::string>*>(r->receiver_data)->push_back(name ? name : "");
+	clap_preset_discovery_metadata_receiver rcv = {listed, [](const clap_preset_discovery_metadata_receiver*, int32_t, const char*) {},
+	    [](const clap_preset_discovery_metadata_receiver* r, const char* name, const char* load_key) {
+		    auto* l = static_cast<Listed*>(r->receiver_data);
+		    l->names.push_back(name ? name : "");
+		    l->keys.push_back(load_key ? load_key : "");
 		    return true;
 	    },
 	    [](const clap_preset_discovery_metadata_receiver*, const clap_universal_plugin_id*) {},
@@ -32,7 +38,14 @@ int list_presets(std::vector<std::string>* names) {
 	    [](const clap_preset_discovery_metadata_receiver*, const char*, const char*) {}};
 	if (prov && prov->init(prov)) prov->get_metadata(prov, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, &rcv);
 	if (prov) prov->destroy(prov);
-	return static_cast<int>(names->size());
+	return static_cast<int>(listed->names.size());
+}
+
+// factory preset i's load key, as preset discovery gives it to a host
+std::string preset_key(int i) {
+	Listed l;
+	list_presets(&l);
+	return i >= 0 && i < static_cast<int>(l.keys.size()) ? l.keys[static_cast<size_t>(i)] : "";
 }
 
 // a short phrase (three notes with pressure and brightness), its output from an instance set up
@@ -111,12 +124,12 @@ void exact_restore(const nsc_desc& nd) {
 	if (nd.num_presets > 1)
 		cases.push_back({"the last factory preset", [n = nd.num_presets](Instance& in) {
 			                 const auto* p = in.ext<clap_plugin_preset_load>(CLAP_EXT_PRESET_LOAD);
-			                 (void)p->from_location(in.p, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, std::to_string(n - 1).c_str());
+			                 (void)p->from_location(in.p, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, preset_key(n - 1).c_str());
 		                 }});
 	if (nd.num_presets > 1)
 		cases.push_back({"the last factory preset, then random parameters", [n = nd.num_presets](Instance& in) {
 			                 const auto* p = in.ext<clap_plugin_preset_load>(CLAP_EXT_PRESET_LOAD);
-			                 (void)p->from_location(in.p, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, std::to_string(n - 1).c_str());
+			                 (void)p->from_location(in.p, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, preset_key(n - 1).c_str());
 			                 randomize(in, 12);
 		                 }});
 	for (const Case& c : cases) {
@@ -160,7 +173,7 @@ void preset_files(const nsc_desc& nd, const char* dir) {
 		const auto* pa = a.ext<clap_plugin_preset_load>(CLAP_EXT_PRESET_LOAD);
 		const auto* pb = b.ext<clap_plugin_preset_load>(CLAP_EXT_PRESET_LOAD);
 		const bool la = pa->from_location(a.p, CLAP_PRESET_DISCOVERY_LOCATION_FILE, files[k].c_str(), nullptr);
-		const bool lb = pb->from_location(b.p, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, std::to_string(k).c_str());
+		const bool lb = pb->from_location(b.p, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, preset_key(static_cast<int>(k)).c_str());
 		const auto* qa = a.ext<clap_plugin_params>(CLAP_EXT_PARAMS);
 		const auto* qb = b.ext<clap_plugin_params>(CLAP_EXT_PARAMS);
 		bool eq = la && lb;
@@ -253,20 +266,20 @@ int info_test(const char* lib_path, const char* preset_dir) {
 		for (size_t j = 0; j < i; j++) unique = unique && ids[i] != ids[j];
 	check(match && unique, std::to_string(nd.num_params) + " parameters as the component's (ids, names, ranges, kinds, defaults: def, the value after init), mono, and the " +
 	        std::to_string(fd.num_params) + " master effects'; ids unique");
-	std::vector<std::string> presets;
+	Listed presets;
 	const int listed = list_presets(&presets);
 	bool names = listed == nd.num_presets;
-	for (int i = 0; names && i < listed; i++) names = presets[static_cast<size_t>(i)] == nd.presets[i].name;
+	for (int i = 0; names && i < listed; i++) names = presets.names[static_cast<size_t>(i)] == nd.presets[i].name;
 	check(names, "preset discovery: the " + std::to_string(nd.num_presets) + " factory presets, by name");
 	const auto* pl = in.ext<clap_plugin_preset_load>(CLAP_EXT_PRESET_LOAD);
 	if (nd.num_presets > 1) {
 		rescans = loaded_presets = 0;
-		const std::string key = std::to_string(nd.num_presets - 1);
+		const std::string key = presets.keys[static_cast<size_t>(nd.num_presets - 1)];
 		const bool loaded = pl && pl->from_location(in.p, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, key.c_str());
 		check(loaded && rescans == 1 && loaded_presets == 1, "preset-load: preset " + key + " loaded, a rescan asked, the host told");
 		in.start(48000);
 		callbacks = rescans = 0;
-		(void)pl->from_location(in.p, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, "0"); // active: the audio thread loads it
+		(void)pl->from_location(in.p, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, presets.keys[0].c_str()); // active: the audio thread loads it
 		Events ev;
 		float l[64], r[64];
 		in.process(0, 64, ev, l, r);
