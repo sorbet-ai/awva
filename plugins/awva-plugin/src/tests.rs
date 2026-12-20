@@ -1,0 +1,365 @@
+// SPDX-FileCopyrightText: 2026 Sorbet AI
+// SPDX-License-Identifier: Apache-2.0
+//! The plugin through its C ABI, as a CLAP host has it: a host made here (one thread plays both the
+//! main and the audio thread's part, in the order a host makes the calls), over the va engine's
+//! entry. The tests below are the plugin's behaviour a host sees: notes and their NOTE_ENDs, values,
+//! state, presets.
+use std::cell::Cell;
+use std::ffi::{CStr, c_char, c_void};
+
+use clack_plugin::entry::EntryDescriptor;
+use clap_sys::audio_buffer::clap_audio_buffer;
+use clap_sys::events::*;
+use clap_sys::ext::params::{CLAP_EXT_PARAMS, clap_host_params, clap_param_clear_flags, clap_param_rescan_flags, clap_plugin_params};
+use clap_sys::ext::voice_info::{CLAP_EXT_VOICE_INFO, clap_plugin_voice_info, clap_voice_info};
+use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
+use clap_sys::host::clap_host;
+use clap_sys::id::clap_id;
+use clap_sys::plugin::clap_plugin;
+use clap_sys::process::{CLAP_PROCESS_SLEEP, clap_process, clap_process_status};
+use clap_sys::version::CLAP_VERSION;
+
+use crate::Entry;
+
+pub static VA: EntryDescriptor = clack_plugin::clack_entry!(Entry, |_| Entry::new(&awva_va::awva_va_full));
+/// an event a test sends
+#[derive(Clone, Copy)]
+pub enum Ev {
+	On { t: u32, key: i16, id: i32 },
+	Off { t: u32, key: i16, id: i32 },
+	Param { t: u32, id: u32, v: f64 },
+	Midi { t: u32, data: [u8; 3] },
+}
+
+/// an event the plugin sent
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Out {
+	End { t: u32, key: i16, id: i32 },
+	Value { id: u32, v: f64 },
+	Other(u16),
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+union Raw {
+	h: clap_event_header,
+	note: clap_event_note,
+	param: clap_event_param_value,
+	midi: clap_event_midi,
+}
+
+fn header<T>(t: u32, type_: u16) -> clap_event_header {
+	clap_event_header { size: std::mem::size_of::<T>() as u32, time: t, space_id: CLAP_CORE_EVENT_SPACE_ID, type_, flags: 0 }
+}
+
+fn raw(e: &Ev) -> Raw {
+	let note = |t, type_, key, id| Raw {
+		note: clap_event_note { header: header::<clap_event_note>(t, type_), note_id: id, port_index: 0, channel: 0, key, velocity: 0.8 },
+	};
+	match *e {
+		Ev::On { t, key, id } => note(t, CLAP_EVENT_NOTE_ON, key, id),
+		Ev::Off { t, key, id } => note(t, CLAP_EVENT_NOTE_OFF, key, id),
+		Ev::Param { t, id, v } => Raw {
+			param: clap_event_param_value {
+				header: header::<clap_event_param_value>(t, CLAP_EVENT_PARAM_VALUE),
+				param_id: id,
+				cookie: std::ptr::null_mut(),
+				note_id: -1,
+				port_index: -1,
+				channel: -1,
+				key: -1,
+				value: v,
+			},
+		},
+		Ev::Midi { t, data } => {
+			Raw { midi: clap_event_midi { header: header::<clap_event_midi>(t, CLAP_EVENT_MIDI), port_index: 0, data } }
+		}
+	}
+}
+
+unsafe extern "C" fn in_size(l: *const clap_input_events) -> u32 {
+	// SAFETY: ctx is the events' Vec (Plug::process, events())
+	unsafe { (*((*l).ctx as *const Vec<Raw>)).len() as u32 }
+}
+unsafe extern "C" fn in_get(l: *const clap_input_events, i: u32) -> *const clap_event_header {
+	// SAFETY: as in_size
+	unsafe { (&*((*l).ctx as *const Vec<Raw>)).get(i as usize).map_or(std::ptr::null(), |r| &r.h) }
+}
+unsafe extern "C" fn out_push(l: *const clap_output_events, e: *const clap_event_header) -> bool {
+	// SAFETY: ctx is the Vec<Out> (Plug::process); e the plugin's event, its type read first
+	unsafe {
+		let out = &mut *((*l).ctx as *mut Vec<Out>);
+		let h = &*e;
+		out.push(match h.type_ {
+			CLAP_EVENT_NOTE_END => {
+				let n = &*e.cast::<clap_event_note>();
+				Out::End { t: h.time, key: n.key, id: n.note_id }
+			}
+			CLAP_EVENT_PARAM_VALUE => {
+				let p = &*e.cast::<clap_event_param_value>();
+				Out::Value { id: p.param_id, v: p.value }
+			}
+			t => Out::Other(t),
+		});
+	}
+	true
+}
+
+/// what the host was asked
+#[derive(Default)]
+struct Asked {
+	callbacks: Cell<u32>,
+	flushes: Cell<u32>,
+	rescans: Cell<u32>,
+}
+
+unsafe extern "C" fn asked(h: *const clap_host) -> &'static Asked {
+	// SAFETY: host_data is the Plug's Asked, which outlives the plugin
+	unsafe { &*((*h).host_data as *const Asked) }
+}
+unsafe extern "C" fn request_restart(_: *const clap_host) {}
+unsafe extern "C" fn request_process(_: *const clap_host) {}
+unsafe extern "C" fn request_callback(h: *const clap_host) {
+	// SAFETY: the plugin's host
+	let a = unsafe { asked(h) };
+	a.callbacks.set(a.callbacks.get() + 1);
+}
+unsafe extern "C" fn rescan(h: *const clap_host, _: clap_param_rescan_flags) {
+	// SAFETY: the plugin's host
+	let a = unsafe { asked(h) };
+	a.rescans.set(a.rescans.get() + 1);
+}
+unsafe extern "C" fn clear(_: *const clap_host, _: clap_id, _: clap_param_clear_flags) {}
+unsafe extern "C" fn request_flush(h: *const clap_host) {
+	// SAFETY: the plugin's host
+	let a = unsafe { asked(h) };
+	a.flushes.set(a.flushes.get() + 1);
+}
+static HOST_PARAMS: clap_host_params = clap_host_params { rescan: Some(rescan), clear: Some(clear), request_flush: Some(request_flush) };
+unsafe extern "C" fn host_extension(_: *const clap_host, id: *const c_char) -> *const c_void {
+	// SAFETY: the plugin's NUL-terminated id
+	if unsafe { CStr::from_ptr(id) } == CLAP_EXT_PARAMS { (&raw const HOST_PARAMS).cast() } else { std::ptr::null() }
+}
+
+/// what a process call gave
+pub struct Processed {
+	pub l: Vec<f32>,
+	pub out: Vec<Out>,
+	pub status: clap_process_status,
+}
+
+/// One plugin, as a host has it: made, initialized, and torn down when dropped
+pub struct Plug {
+	entry: &'static EntryDescriptor,
+	/// (the plugin keeps a pointer to it)
+	_host: Box<clap_host>,
+	asked: Box<Asked>,
+	p: *const clap_plugin,
+	active: bool,
+	steady: Cell<i64>,
+	/// the frames played since activation
+	pub frames: Cell<u64>,
+}
+
+impl Plug {
+	/// the va plugin, its effects dry (no chorus, no plate: it sleeps soon after its last note)
+	pub fn new() -> Plug {
+		let p = Plug::of(&VA).expect("the va plugin");
+		let dry = |n: &str| Ev::Param { t: 0, id: awva_host::fx::id(awva_host::fx::named(n).expect("an effect")), v: 0.0 };
+		p.flush(&[dry("chmix"), dry("rvmix")]);
+		p
+	}
+	/// a plugin of an entry; None when the plugin refuses to be made or initialized
+	pub fn of(entry: &'static EntryDescriptor) -> Option<Plug> {
+		let asked = Box::new(Asked::default());
+		let host = Box::new(clap_host {
+			clap_version: CLAP_VERSION,
+			host_data: (&*asked as *const Asked).cast_mut().cast(),
+			name: c"awva-plugin tests".as_ptr(),
+			vendor: c"".as_ptr(),
+			url: c"".as_ptr(),
+			version: c"1".as_ptr(),
+			get_extension: Some(host_extension),
+			request_restart: Some(request_restart),
+			request_process: Some(request_process),
+			request_callback: Some(request_callback),
+		});
+		// SAFETY: the entry's calls, as a host makes them; the host outlives the plugin (Drop)
+		unsafe {
+			assert!((entry.init.expect("init"))(c"".as_ptr()));
+			let f = (entry.get_factory.expect("get_factory"))(CLAP_PLUGIN_FACTORY_ID.as_ptr()) as *const clap_plugin_factory;
+			let d = ((*f).get_plugin_descriptor.expect("descriptor"))(f, 0);
+			let p = ((*f).create_plugin.expect("create"))(f, &*host, (*d).id);
+			let mut me = Plug { entry, _host: host, asked, p, active: false, steady: Cell::new(0), frames: Cell::new(0) };
+			if p.is_null() || !((*p).init.expect("init"))(p) {
+				if !p.is_null() {
+					((*p).destroy.expect("destroy"))(p);
+				}
+				me.p = std::ptr::null();
+				return None;
+			}
+			Some(me)
+		}
+	}
+	fn ext<T>(&self, id: &CStr) -> &T {
+		// SAFETY: the plugin's extension by its id (the type the test names for it)
+		unsafe {
+			let e = ((*self.p).get_extension.expect("get_extension"))(self.p, id.as_ptr());
+			assert!(!e.is_null(), "the plugin has {id:?}");
+			&*e.cast::<T>()
+		}
+	}
+	pub fn activate(&mut self, rate: f64) -> bool {
+		// SAFETY: the plugin's calls, main thread then audio thread
+		unsafe {
+			if !((*self.p).activate.expect("activate"))(self.p, rate, 1, 4096) {
+				return false;
+			}
+			assert!(((*self.p).start_processing.expect("start"))(self.p));
+		}
+		self.active = true;
+		self.frames.set(0);
+		true
+	}
+	pub fn deactivate(&mut self) {
+		// SAFETY: the plugin's calls
+		unsafe {
+			((*self.p).stop_processing.expect("stop"))(self.p);
+			((*self.p).deactivate.expect("deactivate"))(self.p);
+		}
+		self.active = false;
+	}
+	/// one process call of n frames with these events (in time order)
+	pub fn process(&self, n: u32, events: &[Ev]) -> Processed {
+		let raws: Vec<Raw> = events.iter().map(raw).collect();
+		let mut out: Vec<Out> = Vec::new();
+		let ins = clap_input_events { ctx: (&raws as *const Vec<Raw>).cast_mut().cast(), size: Some(in_size), get: Some(in_get) };
+		let outs = clap_output_events { ctx: (&mut out as *mut Vec<Out>).cast(), try_push: Some(out_push) };
+		let (mut l, mut r) = (vec![0.0f32; n as usize], vec![0.0f32; n as usize]);
+		let mut chans = [l.as_mut_ptr(), r.as_mut_ptr()];
+		let mut buf =
+			clap_audio_buffer { data32: chans.as_mut_ptr(), data64: std::ptr::null_mut(), channel_count: 2, latency: 0, constant_mask: 0 };
+		let pr = clap_process {
+			steady_time: self.steady.get(),
+			frames_count: n,
+			transport: std::ptr::null(),
+			audio_inputs: std::ptr::null(),
+			audio_outputs: &mut buf,
+			audio_inputs_count: 0,
+			audio_outputs_count: 1,
+			in_events: &ins,
+			out_events: &outs,
+		};
+		// SAFETY: the audio thread's call, everything it points at alive until it returns
+		let status = unsafe { ((*self.p).process.expect("process"))(self.p, &pr) };
+		self.steady.set(self.steady.get() + n as i64);
+		self.frames.set(self.frames.get() + n as u64);
+		drop(raws);
+		Processed { l, out, status }
+	}
+	/// silent calls of 256 frames for this long: every event the plugin sent, and whether it slept
+	pub fn play_out(&self, seconds: f64, rate: f64) -> (Vec<Out>, bool) {
+		let mut all = Vec::new();
+		let mut slept = false;
+		for _ in 0..(seconds * rate / 256.0).ceil() as usize {
+			let p = self.process(256, &[]);
+			all.extend(p.out);
+			slept |= p.status == CLAP_PROCESS_SLEEP;
+		}
+		(all, slept)
+	}
+	/// the params flush (the audio thread's while active, else the main thread's)
+	pub fn flush(&self, events: &[Ev]) -> Vec<Out> {
+		let raws: Vec<Raw> = events.iter().map(raw).collect();
+		let mut out: Vec<Out> = Vec::new();
+		let ins = clap_input_events { ctx: (&raws as *const Vec<Raw>).cast_mut().cast(), size: Some(in_size), get: Some(in_get) };
+		let outs = clap_output_events { ctx: (&mut out as *mut Vec<Out>).cast(), try_push: Some(out_push) };
+		let params: &clap_plugin_params = self.ext(CLAP_EXT_PARAMS);
+		// SAFETY: the extension's call
+		unsafe { (params.flush.expect("flush"))(self.p, &ins, &outs) };
+		out
+	}
+	/// the host's main-thread callback, if the plugin asked for one
+	pub fn callback(&self) {
+		if self.asked.callbacks.replace(0) > 0 {
+			// SAFETY: the plugin's call, on the main thread
+			unsafe { ((*self.p).on_main_thread.expect("on_main_thread"))(self.p) };
+		}
+	}
+	pub fn voice_info(&self) -> clap_voice_info {
+		let vi: &clap_plugin_voice_info = self.ext(CLAP_EXT_VOICE_INFO);
+		let mut info = clap_voice_info { voice_count: 0, voice_capacity: 0, flags: 0 };
+		// SAFETY: the extension's call
+		assert!(unsafe { (vi.get.expect("get"))(self.p, &mut info) });
+		info
+	}
+}
+
+impl Drop for Plug {
+	fn drop(&mut self) {
+		// SAFETY: the plugin's teardown, then the entry's
+		unsafe {
+			if !self.p.is_null() {
+				if self.active {
+					self.deactivate();
+				}
+				((*self.p).destroy.expect("destroy"))(self.p);
+			}
+			(self.entry.deinit.expect("deinit"))();
+		}
+	}
+}
+
+#[test]
+fn a_note_plays_and_ends() {
+	let mut p = Plug::new();
+	assert!(p.activate(48000.0));
+	let a = p.process(256, &[Ev::On { t: 0, key: 60, id: 7 }, Ev::Off { t: 100, key: 60, id: 7 }]);
+	assert!(a.l.iter().any(|&x| x != 0.0), "the note sounds");
+	let (out, slept) = p.play_out(4.0, 48000.0);
+	p.callback();
+	assert_eq!(ends(&out), [7], "its NOTE_END");
+	assert!(slept, "silent and idle: it sleeps");
+}
+
+/// the note ids of the NOTE_ENDs among events
+pub fn ends(out: &[Out]) -> Vec<i32> {
+	out.iter().filter_map(|o| if let Out::End { id, .. } = o { Some(*id) } else { None }).collect()
+}
+
+#[test]
+fn a_full_queue_plays_the_note_late_and_ends_it() {
+	// (finding host-1) 4096 MIDI controllers at frame 0 fill the queue: the note after them waits
+	// for the queue to drain (the audio rendered up to its time), it isn't dropped with its slot held
+	let mut p = Plug::new();
+	assert!(p.activate(48000.0));
+	let mut evs: Vec<Ev> = (0..4096).map(|_| Ev::Midi { t: 0, data: [0xb0, 7, 100] }).collect();
+	evs.extend([Ev::On { t: 40, key: 60, id: 7 }, Ev::Off { t: 600, key: 60, id: 7 }]);
+	let a = p.process(1024, &evs);
+	assert!(a.l[40..].iter().any(|&x| x != 0.0), "the note sounds");
+	let (out, slept) = p.play_out(4.0, 48000.0);
+	assert_eq!(ends(&[a.out, out].concat()), [7], "its NOTE_END");
+	assert!(slept, "no slot held: it sleeps");
+}
+
+#[test]
+fn a_note_the_queue_cant_take_ends_at_once() {
+	// (finding host-1) more events at one frame than the queue holds: the note is dropped, and ended
+	// at its time (as the component ends a Note On its own queue can't take); its slot is free
+	let mut p = Plug::new();
+	assert!(p.activate(48000.0));
+	let mut evs: Vec<Ev> = (0..5000).map(|_| Ev::Midi { t: 0, data: [0xb0, 7, 100] }).collect();
+	evs.extend([Ev::On { t: 0, key: 60, id: 7 }, Ev::Off { t: 10, key: 60, id: 7 }]);
+	let a = p.process(256, &evs);
+	assert_eq!(ends(&a.out), [7], "ended at once");
+	let (out, slept) = p.play_out(2.0, 48000.0);
+	assert!(ends(&out).is_empty());
+	assert!(slept, "no slot held: it sleeps");
+}
+
+#[test]
+fn overlapping_notes_are_not_claimed() {
+	// (finding host-5) a newer note on a key ends the older one: not CLAP's overlapping notes
+	let p = Plug::new();
+	assert_eq!(p.voice_info().flags & clap_sys::ext::voice_info::CLAP_VOICE_INFO_SUPPORTS_OVERLAPPING_NOTES, 0);
+}

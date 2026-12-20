@@ -44,6 +44,10 @@ impl Default for Blocks {
 	}
 }
 
+/// the queue is full: the event wasn't queued
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Full;
+
 /// silence, for a host deciding an instance has nothing more to play: an idle engine's output may
 /// stay at a floor its filters decay to (about 1e-36, above the subnormals), 600 dB under full scale
 pub const QUIET: f32 = 1e-30;
@@ -76,13 +80,15 @@ impl Blocks {
 		self.blocks * NSC_BLOCK as u64 - (NSC_BLOCK - self.pos) as u64
 	}
 	/// an event at an absolute frame (events in time order), with its note id (nsc_event.note_id;
-	/// -1 none); 4096 ahead of the audio: dropped
-	pub fn push(&mut self, frame: u64, w: [u32; 4], note_id: i32) {
+	/// -1 none); Err when 4096 wait ahead of the audio (nothing queued: the host plays the audio up
+	/// to the event, which takes its blocks' events, or drops it)
+	pub fn push(&mut self, frame: u64, w: [u32; 4], note_id: i32) -> Result<(), Full> {
 		if self.count == QUEUE {
-			return;
+			return Err(Full);
 		}
 		self.queue[(self.head + self.count) % QUEUE] = Ev { frame, w, note_id };
 		self.count += 1;
+		Ok(())
 	}
 	/// the next l.len() frames into l and r (the same length). A block is rendered by
 	/// `render(i, block, events, out)` when its first frame is due, at frame i of l: block its index
@@ -131,7 +137,7 @@ mod tests {
 		for &n in buffers {
 			// (the events of this buffer, queued before it plays, as a host gives them)
 			while k < events.len() && events[k] < at + n as u64 {
-				b.push(events[k], [0x2090_4000, 0, 0, 0], -1);
+				b.push(events[k], [0x2090_4000, 0, 0, 0], -1).expect("room");
 				k += 1;
 			}
 			let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
@@ -155,7 +161,7 @@ mod tests {
 	fn idle_is_nothing_queued_and_the_rest_of_the_block_silent() {
 		let mut b = Blocks::default();
 		assert!(b.idle());
-		b.push(40, [0x2090_4000, 0, 0, 0], -1);
+		b.push(40, [0x2090_4000, 0, 0, 0], -1).expect("room");
 		assert!(!b.idle(), "an event waits for its block");
 		let (mut l, mut r) = ([0.0; 40], [0.0; 40]);
 		b.play(&mut l, &mut r, |_, block, _, out| out[1][31] = block as f32); // (block 1: its last frame sounds)
@@ -164,6 +170,18 @@ mod tests {
 		b.play(&mut l, &mut r, |_, _, _, _| unreachable!("no block starts in frames 40 .. 63"));
 		assert_eq!(r[23], 1.0);
 		assert!(b.idle(), "block 1 played out");
+	}
+
+	#[test]
+	fn a_full_queue_refuses_an_event_until_its_blocks_take_theirs() {
+		let mut b = Blocks::default();
+		for _ in 0..QUEUE {
+			b.push(0, [0x2090_4000, 0, 0, 0], -1).expect("room");
+		}
+		assert_eq!(b.push(40, [0x2080_4000, 0, 0, 0], -1), Err(Full));
+		let (mut l, mut r) = ([0.0; 1], [0.0; 1]);
+		b.play(&mut l, &mut r, |_, _, ev, _| assert_eq!(ev.len(), BLOCK_EVENTS));
+		assert_eq!(b.push(40, [0x2080_4000, 0, 0, 0], -1), Ok(()), "block 0 took its 1024");
 	}
 
 	#[test]

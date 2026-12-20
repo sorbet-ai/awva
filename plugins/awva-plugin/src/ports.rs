@@ -178,7 +178,7 @@ impl PluginMainThreadParams for MainThread<'_> {
 impl PluginVoiceInfoImpl for MainThread<'_> {
 	fn get(&self) -> Option<VoiceInfo> {
 		let n = self.shared.nv as u32;
-		Some(VoiceInfo { voice_count: n, voice_capacity: n, flags: VoiceInfoFlags::SUPPORTS_OVERLAPPING_NOTES })
+		Some(VoiceInfo { voice_count: n, voice_capacity: n, flags: VoiceInfoFlags::empty() })
 	}
 }
 

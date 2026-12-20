@@ -95,6 +95,25 @@ fn ended_notes(s: &Shared, notes: &mut [Note; NOTES], t: u32, out: &mut Option<&
 	}
 }
 
+/// A process call as the audio thread plays it: the host's events and buffers, and how far it got
+struct Call<'c> {
+	input: &'c InputEvents<'c>,
+	out: Option<&'c mut OutputEvents<'c>>,
+	l: *mut f32,
+	r: *mut f32,
+	n: u32,
+	/// the call's first frame (its events' times count from it)
+	start: u64,
+	/// the frames rendered
+	done: u32,
+	/// the next event to look at for a parameter value (the ones before it applied)
+	param: u32,
+}
+
+fn is_param(h: &clap_event_header) -> bool {
+	h.space_id == CLAP_CORE_EVENT_SPACE_ID && h.type_ == CLAP_EVENT_PARAM_VALUE
+}
+
 impl<'a> Audio<'a> {
 	fn clear(&mut self) {
 		self.blocks.clear();
@@ -102,17 +121,43 @@ impl<'a> Audio<'a> {
 	}
 
 	// --- events ----------------------------------------------------------------------------------
-	fn push(&mut self, f: u64, w: [u32; 4], note_id: i32) {
-		self.blocks.push(f, w, note_id); // (4096 events ahead of the audio: dropped)
+	/// an event into the queue: false when it can't take it. A full queue first plays the audio up
+	/// to the event (its blocks take their events, the parameters before it are applied), so a
+	/// call's events are lost only past 4096 at about one time.
+	fn push(&mut self, c: &mut Call, f: u64, w: [u32; 4], note_id: i32) -> bool {
+		if self.blocks.push(f, w, note_id).is_ok() {
+			return true;
+		}
+		self.advance(c, (f - c.start) as u32);
+		self.blocks.push(f, w, note_id).is_ok()
 	}
-	fn midi1(&mut self, f: u64, m: [u8; 3]) {
+	/// the audio rendered up to frame `to` of the call, each parameter value applied at its time
+	fn advance(&mut self, c: &mut Call, to: u32) {
+		while let Some(e) = c.input.get(c.param) {
+			// SAFETY: the host's event header
+			let h = unsafe { &*e.as_raw() };
+			if is_param(h) {
+				let t = h.time.min(c.n);
+				if t > to {
+					break;
+				}
+				self.render(c, t);
+				// SAFETY: a parameter value event (its type checked)
+				let v = unsafe { &*(h as *const clap_event_header).cast::<clap_event_param_value>() };
+				self.s.param(v.param_id, v.value);
+			}
+			c.param += 1;
+		}
+		self.render(c, to);
+	}
+	fn midi1(&mut self, c: &mut Call, f: u64, m: [u8; 3]) {
 		let s = m[0] & 0xf0;
 		if s < 0x80 || s == 0xf0 {
 			return; // (system messages: not notes)
 		}
 		let two = s == 0xc0 || s == 0xd0;
 		let d2 = if two { 0 } else { (m[2] & 0x7f) as u32 };
-		self.push(f, [0x2000_0000 | (m[0] as u32) << 16 | ((m[1] & 0x7f) as u32) << 8 | d2, 0, 0, 0], -1);
+		self.push(c, f, [0x2000_0000 | (m[0] as u32) << 16 | ((m[1] & 0x7f) as u32) << 8 | d2, 0, 0, 0], -1);
 	}
 	fn matches(n: &Note, id: i32, port: i16, channel: i16, key: i16) -> bool {
 		if !n.used || !n.held {
@@ -123,39 +168,43 @@ impl<'a> Audio<'a> {
 		}
 		(port < 0 || n.port == port) && (channel < 0 || n.channel == channel) && (key < 0 || n.key == key)
 	}
-	fn note_on(&mut self, f: u64, e: &clap_event_note) {
+	/// a note: a slot and the component's id for it; one it can't take (128 not yet ended, or the
+	/// queue full) ends at once, as the component ends a Note On its own queue can't take
+	fn note_on(&mut self, c: &mut Call, t: u32, e: &clap_event_note) {
+		use clack_plugin::events::event_types::NoteEndEvent;
 		if !(0..=127).contains(&e.key) {
 			return;
 		}
 		let channel = if (0..16).contains(&e.channel) { e.channel } else { 0 };
-		let mut slot = None;
-		for (k, n) in self.notes.iter_mut().enumerate() {
-			if n.used && n.held && n.channel == channel && n.key == e.key {
-				n.superseded = true; // (its channel and key are the new note's now)
-			}
-			if slot.is_none() && !n.used {
-				slot = Some(k);
-			}
-		}
-		let Some(k) = slot else { return }; // (128 notes not yet ended: dropped)
 		let token = self.s.next_token.load(Ordering::Relaxed);
-		self.notes[k] = Note { used: true, held: true, superseded: false, token, id: e.note_id, port: e.port_index, channel, key: e.key };
+		let w = [w0_of(0x90, channel as u8, e.key as u8, 0), u16_of(e.velocity) << 16, 0, 0];
+		let slot = self.notes.iter().position(|n| !n.used);
+		let Some(k) = slot.filter(|_| self.push(c, c.start + t as u64, w, token)) else {
+			if let Some(out) = c.out.as_deref_mut() {
+				let _ = out.try_push(NoteEndEvent::new(t, Pckn::from_raw(e.port_index, channel, e.key, e.note_id)));
+			}
+			return;
+		};
 		self.s.next_token.store((token + 1) & 0x7fff_ffff, Ordering::Relaxed);
-		self.push(f, [w0_of(0x90, channel as u8, e.key as u8, 0), u16_of(e.velocity) << 16, 0, 0], token);
+		for n in self.notes.iter_mut().filter(|n| n.used && n.held && n.channel == channel && n.key == e.key) {
+			n.superseded = true; // (its channel and key are the new note's now)
+		}
+		self.notes[k] = Note { used: true, held: true, superseded: false, token, id: e.note_id, port: e.port_index, channel, key: e.key };
 	}
-	fn note_off(&mut self, f: u64, e: &clap_event_note) {
+	fn note_off(&mut self, c: &mut Call, f: u64, e: &clap_event_note) {
 		for k in 0..NOTES {
 			let n = self.notes[k];
 			if !Self::matches(&n, e.note_id, e.port_index, e.channel, e.key) {
 				continue;
 			}
-			self.notes[k].held = false;
-			if !n.superseded {
-				self.push(f, [w0_of(0x80, n.channel as u8, n.key as u8, 0), u16_of(e.velocity) << 16, 0, 0], -1);
+			// (a superseded note's note-off doesn't go out; one the queue can't take leaves the note
+			// held, as the component has it, for a later note-off)
+			if n.superseded || self.push(c, f, [w0_of(0x80, n.channel as u8, n.key as u8, 0), u16_of(e.velocity) << 16, 0, 0], -1) {
+				self.notes[k].held = false;
 			}
 		}
 	}
-	fn expression(&mut self, f: u64, e: &clap_event_note_expression) {
+	fn expression(&mut self, c: &mut Call, f: u64, e: &clap_event_note_expression) {
 		for k in 0..NOTES {
 			let n = self.notes[k];
 			if !Self::matches(&n, e.note_id, e.port_index, e.channel, e.key) || n.superseded {
@@ -163,40 +212,53 @@ impl<'a> Audio<'a> {
 			}
 			let (ch, key) = (n.channel as u8, n.key as u8);
 			match e.expression_id {
-				CLAP_NOTE_EXPRESSION_PRESSURE => self.push(f, [w0_of(0xa0, ch, key, 0), u32_of(e.value), 0, 0], -1),
+				CLAP_NOTE_EXPRESSION_PRESSURE => {
+					self.push(c, f, [w0_of(0xa0, ch, key, 0), u32_of(e.value), 0, 0], -1);
+				}
 				CLAP_NOTE_EXPRESSION_TUNING => {
 					// Pitch 7.25: the note's absolute pitch, semitones
 					let pitch = (n.key as f64 + e.value).clamp(0.0, 127.99999);
-					self.push(f, [w0_of(0x00, ch, key, 3), (pitch * 33554432.0) as u32, 0, 0], -1);
+					self.push(c, f, [w0_of(0x00, ch, key, 3), (pitch * 33554432.0) as u32, 0, 0], -1);
 				}
-				CLAP_NOTE_EXPRESSION_BRIGHTNESS => self.push(f, [w0_of(0x00, ch, key, 74), u32_of(e.value), 0, 0], -1),
+				CLAP_NOTE_EXPRESSION_BRIGHTNESS => {
+					self.push(c, f, [w0_of(0x00, ch, key, 74), u32_of(e.value), 0, 0], -1);
+				}
 				_ => {} // volume, pan, vibrato, expression: not engine inputs
 			}
 		}
 	}
-	/// a note, its expression or MIDI, at frame start + its time
-	fn event(&mut self, start: u64, h: &clap_event_header) {
+	/// a note, its expression or MIDI, at its time in the call
+	fn event(&mut self, c: &mut Call, h: &clap_event_header) {
 		if h.space_id != CLAP_CORE_EVENT_SPACE_ID {
 			return;
 		}
-		let f = start + h.time as u64;
+		let f = c.start + h.time as u64;
 		let p = h as *const clap_event_header;
 		// SAFETY: the host's event, its type checked first (a header is the start of its event)
 		unsafe {
 			match h.type_ {
-				CLAP_EVENT_NOTE_ON => self.note_on(f, &*p.cast::<clap_event_note>()),
-				CLAP_EVENT_NOTE_OFF | CLAP_EVENT_NOTE_CHOKE => self.note_off(f, &*p.cast::<clap_event_note>()),
-				CLAP_EVENT_NOTE_EXPRESSION => self.expression(f, &*p.cast::<clap_event_note_expression>()),
-				CLAP_EVENT_MIDI => self.midi1(f, (*p.cast::<clap_event_midi>()).data),
-				CLAP_EVENT_MIDI2 => self.push(f, (*p.cast::<clap_event_midi2>()).data, -1),
+				CLAP_EVENT_NOTE_ON => self.note_on(c, h.time, &*p.cast::<clap_event_note>()),
+				CLAP_EVENT_NOTE_OFF | CLAP_EVENT_NOTE_CHOKE => self.note_off(c, f, &*p.cast::<clap_event_note>()),
+				CLAP_EVENT_NOTE_EXPRESSION => self.expression(c, f, &*p.cast::<clap_event_note_expression>()),
+				CLAP_EVENT_MIDI => self.midi1(c, f, (*p.cast::<clap_event_midi>()).data),
+				CLAP_EVENT_MIDI2 => {
+					self.push(c, f, (*p.cast::<clap_event_midi2>()).data, -1);
+				}
 				_ => {}
 			}
 		}
 	}
 
 	// --- audio -----------------------------------------------------------------------------------
+	/// the call's frames from where it got to `to` (nothing if it is there)
+	fn render(&mut self, c: &mut Call, to: u32) {
+		if to > c.done {
+			self.render_frames(c.l, c.r, c.done, to, &mut c.out);
+			c.done = to;
+		}
+	}
 	/// frames from .. to of the host's two channels (distinct buffers of at least `to` frames)
-	fn render(&mut self, l: *mut f32, r: *mut f32, from: u32, to: u32, out: &mut Option<&mut OutputEvents>) {
+	fn render_frames(&mut self, l: *mut f32, r: *mut f32, from: u32, to: u32, out: &mut Option<&mut OutputEvents>) {
 		let n = (to - from) as usize;
 		// SAFETY: the host's two channels: distinct buffers of frames_count frames (process() checked)
 		let (l, r) =
@@ -296,39 +358,21 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 		if l.is_null() || r.is_null() || l == r {
 			return Err(PluginError::Message("no stereo output"));
 		}
-		let start = self.blocks.frame(); // the call's first frame: its events' times count from it
-		let mut out = Some(events.output);
-		let mut stirred = self.apply_pending() || !events.input.is_empty();
-		if let Some(o) = out.as_deref_mut() {
+		let mut c = Call { input: events.input, out: Some(events.output), l, r, n, start: self.blocks.frame(), done: 0, param: 0 };
+		let mut stirred = self.apply_pending() || !c.input.is_empty();
+		if let Some(o) = c.out.as_deref_mut() {
 			stirred |= self.s.gui_drain(o);
 		}
-		// the notes and MIDI of the whole call first (each waits for its block), then the audio, a
-		// parameter applied at its time
-		let is_param = |h: &clap_event_header| h.space_id == CLAP_CORE_EVENT_SPACE_ID && h.type_ == CLAP_EVENT_PARAM_VALUE;
-		for e in events.input.iter() {
+		// the notes and MIDI of the whole call first (each waits for its block: a block takes every
+		// event of its frames), then the audio, a parameter applied at its time
+		for e in c.input.iter() {
 			// SAFETY: the host's event header
 			let h = unsafe { &*e.as_raw() };
 			if !is_param(h) {
-				self.event(start, h);
+				self.event(&mut c, h);
 			}
 		}
-		let mut done = 0u32;
-		for e in events.input.iter() {
-			// SAFETY: the host's event header
-			let h = unsafe { &*e.as_raw() };
-			if !is_param(h) {
-				continue;
-			}
-			let t = h.time.min(n);
-			if t > done {
-				self.render(l, r, done, t, &mut out);
-				done = t;
-			}
-			// SAFETY: a parameter value event (its type checked)
-			let v = unsafe { &*(h as *const clap_event_header).cast::<clap_event_param_value>() };
-			self.s.param(v.param_id, v.value);
-		}
-		self.render(l, r, done, n, &mut out);
+		self.advance(&mut c, n);
 		// silence is said (the constant mask); an instance idle and unchanged for SETTLE_SECONDS, and
 		// for as long as a sound can stay inside the effects unheard (an echo to come), lets the
 		// host sleep it until its next event (its time then goes on from where it slept: as if

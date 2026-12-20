@@ -58,6 +58,8 @@ pub mod gui;
 pub mod plugin;
 pub mod ports;
 pub mod state;
+#[cfg(test)]
+mod tests;
 
 use std::ffi::{CStr, CString};
 

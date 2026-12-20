@@ -62,9 +62,10 @@ impl Instance {
 	pub fn frame(&self) -> u64 {
 		self.blocks.frame()
 	}
-	/// an event at an absolute frame (events in time order); 4096 ahead of the audio: dropped
+	/// an event at an absolute frame (events in time order); 4096 ahead of the audio: dropped (the
+	/// app's MIDI comes as it is played, a batch a callback: never that far ahead)
 	pub fn push(&mut self, f: u64, w: &[u32; 4]) {
-		self.blocks.push(f, *w, -1);
+		let _ = self.blocks.push(f, *w, -1);
 	}
 	/// the next frames, each block through the master effects (the player's: they outlive an engine
 	/// swap, as the board's) at these values
