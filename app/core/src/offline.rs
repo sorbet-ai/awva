@@ -189,7 +189,7 @@ pub fn mpe_controller_performance(rate: i32, seconds: f64) -> Vec<TimedUmp> {
 		msg(&mut v, on, 0xe0, ch, b & 0x7f, b >> 7); // (the bend before the Note On: the tuning)
 		msg(&mut v, on, 0x90, ch, keys[n], 70 + 10 * n as i32);
 		let (mut last_p, mut last_y, mut last_b) = (-1, -1, b);
-		let step = (rate / 1000) as u64;
+		let step = ((rate / 1000) as u64).max(1); // (a rate under 1 kHz: a frame a step, never none)
 		let mut f = on + step;
 		while f < off {
 			let t = (f - on) as f64 / ratef;
@@ -228,6 +228,15 @@ pub fn mpe_controller_performance(rate: i32, seconds: f64) -> Vec<TimedUmp> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn the_performance_ends_at_any_rate() {
+		// (a rate under 1 kHz made its step 0 frames: it never ended)
+		let (tx, rx) = std::sync::mpsc::channel();
+		std::thread::spawn(move || tx.send(mpe_controller_performance(500, 2.0).len()));
+		let n = rx.recv_timeout(std::time::Duration::from_secs(10));
+		assert!(n.is_ok_and(|n| n > 8), "the performance at 500 Hz: {n:?}");
+	}
 
 	#[test]
 	fn midi1_bytes_to_ump() {

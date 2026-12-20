@@ -216,6 +216,11 @@ fn render(a: &Args) -> ExitCode {
 		return ExitCode::from(2);
 	};
 	let rate = a.num("--rate", 48000);
+	let d = e.comp().desc();
+	if !(d.min_rate..=d.max_rate).contains(&rate) {
+		eprintln!("render: --rate {rate}: {} runs at {} to {} Hz", e.key, d.min_rate, d.max_rate);
+		return ExitCode::from(2);
+	}
 	let seconds = a.num("--seconds", 4.0);
 	let pi: i32 = a.num("--preset", -1);
 	let p = usize::try_from(pi).ok().and_then(|i| e.presets.get(i));
