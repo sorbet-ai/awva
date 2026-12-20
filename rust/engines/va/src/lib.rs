@@ -919,13 +919,10 @@ unsafe impl Engine for Va {
 	const PARAMS: &'static [ParamDesc] = &PARAMS;
 	const PRESETS: &'static [PresetInfo] = &PRESETS;
 	// the rates whose pitch is further from 48 kHz than the default 3 cents, each a known fault with
-	// its bound (a cent or two above every preset's worst, measured 2026-10-25)
+	// its bound (a cent or two above every preset's worst, measured 2026-12-20)
 	const CONFORMANCE: Conformance = Conformance {
 		rate_tolerances: &[
-			rt(11025, 4.5),   // 3.0
-			rt(88200, 4.5),   // 3.3
-			rt(96000, 5.5),   // 4.1
-			rt(192000, 10.5), // 9.3
+			rt(192000, 8.0), // 6.6
 		],
 		..Conformance::DEFAULT
 	};

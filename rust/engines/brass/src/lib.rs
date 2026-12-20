@@ -1407,11 +1407,11 @@ unsafe impl Engine for Brass {
 	const PARAMS: &'static [ParamDesc] = &PARAMS;
 	const PRESETS: &'static [PresetInfo] = &PRESETS;
 	// the rates whose pitch is further from 48 kHz than the default 3 cents, each a known fault with
-	// its bound (a cent or two above every preset's worst, measured 2026-10-25)
+	// its bound (a cent or two above every preset's worst, measured 2026-12-20)
 	const CONFORMANCE: Conformance = Conformance {
 		rate_tolerances: &[
-			rt(11025, 7.0), // 5.3
-			rt(22050, 8.0), // 6.1
+			rt(11025, 5.0), // 3.5
+			rt(22050, 7.0), // 5.2
 		],
 		..Conformance::DEFAULT
 	};
