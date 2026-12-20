@@ -32,7 +32,7 @@ const nsc_component& C = *Shim::get();
 // an instance in its regions (test_plain has none but the hot one); on the heap: a stack frame
 // isn't always 64-byte aligned (ASan's fake stack)
 struct Instance {
-	alignas(64) unsigned char hot[sizeof(Shim::State)] = {};
+	alignas(64) unsigned char hot[Shim::HOT_BYTES] = {};
 	alignas(64) unsigned char none[64] = {};
 	explicit Instance(int voices = 4) {
 		const nsc_config cfg = {48000, 0, voices};
@@ -111,4 +111,39 @@ TEST_CASE("C++ shim: save_preset from another thread is one moment's sound, neve
 	stop.store(true);
 	audio.join();
 	CHECK(mixed == 0);
+}
+
+// the published count (nsc/published.h): the hot region's first word, Published being at its start
+static uint32_t published_count(const unsigned char* hot) {
+	uint32_t c;
+	std::memcpy(&c, hot, sizeof c);
+	return c;
+}
+
+TEST_CASE("C++ shim: init again over an instance keeps the published count going forward (no reader's snapshot straddles it)") {
+	const auto pin = std::make_unique<Instance>();
+	Instance& in = *pin;
+	REQUIRE(C.set_param(in.hot, 0, 1.5f) == 1);
+	const uint32_t before = published_count(in.hot);
+	const nsc_config cfg = {44100, 0, 3};
+	REQUIRE(C.init(in.hot, in.none, in.none, &cfg) == 0);
+	const uint32_t after = published_count(in.hot);
+	CHECK(before % 2 == 0);
+	CHECK(after % 2 == 0);
+	// (a reader that read `before` reads another count after: it takes its snapshot again)
+	CHECK(after > before);
+	CHECK(C.param(in.hot, 0) == 1.0f); // (init's sound published, as on a fresh region)
+	CHECK(C.param(in.hot, 2) == 1.0f);
+	CHECK(C.voices(in.hot) == 3);
+	CHECK(C.preset(in.hot) == -1);
+}
+
+TEST_CASE("C++ shim: no events and no ids as null pointers, as the Rust shim takes them") {
+	const auto pin = std::make_unique<Instance>();
+	Instance& in = *pin;
+	float out[NSC_BLOCK];
+	float* const outs[1] = {out};
+	C.process(in.hot, NSC_BLOCK, nullptr, 2, outs); // (null events: none)
+
+	CHECK(C.ended(in.hot, nullptr, 4) == 0); // (null ids: none handed out)
 }

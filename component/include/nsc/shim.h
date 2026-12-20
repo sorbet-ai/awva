@@ -73,33 +73,45 @@ template <dsp::VoiceEngine E> struct Shim {
 	};
 	using Midi = std::conditional_t<EMBEDDED, NoMidi, awva::sdk::TimedMidi>;
 	static constexpr int NP = E::info.num_params; // the engine's; then "output"
-	// The hot region. The calls that take a const state (any thread) read `published` only; the
-	// audio thread's calls own the rest and publish there after each change (nsc/published.h).
-	struct State {
-		Published<NP + 1> published; // the values (the engine's, then output), the preset, the voices, the active voices, a preset file's heroes
-		Midi midi;                   // the control steps in integer frames, the notes and their host ids (none: embedded)
-		float buf[2][NSC_BLOCK];     // the engine block being played out
-		int32_t pos;                 // its frames played out (NSC_BLOCK: none left)
-		uint64_t played;             // frames process() has given out
+	// the published part: the values (the engine's, then output), the preset, the voices, the active
+	// voices, a preset file's heroes
+	using Pub = Published<NP + 1>;
+	// The hot region: Pub at its start, then Own. The calls that take a const state (any thread)
+	// read Pub only; the audio thread's calls own Own and publish to Pub after each change
+	// (nsc/published.h). init() constructs Own alone: Pub is zero-filled memory's or the last
+	// init()'s, written through write() like any change, never constructed over a reader.
+	struct Own {
+		Midi midi;               // the control steps in integer frames, the notes and their host ids (none: embedded)
+		float buf[2][NSC_BLOCK]; // the engine block being played out
+		int32_t pos;             // its frames played out (NSC_BLOCK: none left)
+		uint64_t played;         // frames process() has given out
 		dsp::InstrumentControls g;
 		uint64_t frame; // frames rendered by process()
 		int32_t sample_rate;
-		float defaults[NP > 0 ? NP : 1]; // the parameters after init(): what a preset that lacks one gives it
-		int32_t keep_denormals;          // NSC_MODE_KEEP_DENORMALS
+		int32_t keep_denormals; // NSC_MODE_KEEP_DENORMALS
 		E engine;
-		State(int nv, int sr, int hz) :
-		    published(), midi(awva::sdk::HostConfig{sr, hz, nv}), buf(), pos(NSC_BLOCK), played(0), g(), frame(0), sample_rate(sr), defaults(),
-		    keep_denormals(0), engine() {}
+		Own(int nv, int sr, int hz) :
+		    midi(awva::sdk::HostConfig{sr, hz, nv}), buf(), pos(NSC_BLOCK), played(0), g(), frame(0), sample_rate(sr), keep_denormals(0), engine() {}
 	};
-	static_assert(alignof(State) <= 64, "the regions are 64-byte aligned");
-	static_assert(E::info.max_voices <= 16, "16 voices at most");
+	static constexpr size_t OWN_AT = (sizeof(Pub) + alignof(Own) - 1) / alignof(Own) * alignof(Own);
+	static constexpr size_t HOT_BYTES = OWN_AT + sizeof(Own); // the hot region's size (nsc_desc.hot_bytes)
+	static_assert(alignof(Pub) <= 64 && alignof(Own) <= 64, "the regions are 64-byte aligned");
+	static_assert(E::info.max_voices >= 1 && E::info.max_voices <= 16, "16 voices at most");
 	static_assert(E::info.min_rate >= MIN_RATE && E::info.min_rate < MAX_RATE, "min_rate: 11025 Hz or more, under MAX_RATE");
+	static_assert(E::info.led != 0 && E::info.led <= 0xffffffu, "an engine declares its colour, not 0");
+	static constexpr size_t length(const char* s) {
+		size_t n = 0;
+		while (s && s[n]) n++;
+		return n;
+	}
+	static_assert(length(E::info.short_name) >= 1 && length(E::info.short_name) <= 6, "a short name of 1 to 6 characters");
 
-	static State& st(void* p) { return *static_cast<State*>(p); }
-	static const Published<NP + 1>& published(const void* p) { return static_cast<const State*>(p)->published; }
+	static Own& st(void* p) { return *std::launder(reinterpret_cast<Own*>(static_cast<unsigned char*>(p) + OWN_AT)); }
+	static Pub& published(void* p) { return *std::launder(static_cast<Pub*>(p)); }
+	static const Pub& published(const void* p) { return *std::launder(static_cast<const Pub*>(p)); }
 	// every value, the preset as the engine has them now, and a preset file's heroes (n -1: none), as one change
-	static void publish_sound(State& s, const uint8_t* heroes = nullptr, int n = -1) {
-		auto w = s.published.write();
+	static void publish_sound(Own& s, Pub& pub, const uint8_t* heroes = nullptr, int n = -1) {
+		auto w = pub.write();
 		for (int i = 0; i < NP; i++) w.value(i, *s.engine.param(i));
 		w.preset(s.engine.preset());
 		w.heroes(heroes, n);
@@ -191,7 +203,7 @@ template <dsp::VoiceEngine E> struct Shim {
 		d.tail_seconds = in.tail_seconds;
 		d.min_rate = in.min_rate;
 		d.max_rate = MAX_RATE;
-		d.hot_bytes = static_cast<uint32_t>(sizeof(State));
+		d.hot_bytes = static_cast<uint32_t>(HOT_BYTES);
 		d.stream_bytes = static_cast<uint32_t>(in.regions.stream); // (0: none; an empty region is still passed)
 		d.bulk_bytes = static_cast<uint32_t>(in.regions.bulk);
 		d.num_params = NP + 1;
@@ -212,32 +224,32 @@ template <dsp::VoiceEngine E> struct Shim {
 		if (!c) return -1;
 		const int32_t sr = c->sample_rate, hz = c->control_hz, nv = c->voices;
 		if (sr < E::info.min_rate || sr > MAX_RATE || hz < 0 || hz > sr || nv < 1 || nv > E::info.max_voices) return -1;
-		State* s = new (state) State(nv, sr, hz);
+		Own* s = new (static_cast<unsigned char*>(state) + OWN_AT) Own(nv, sr, hz);
+		Pub& pub = published(state);
 		s->g = dsp::instrument_at_rest;
 		if constexpr (!EMBEDDED) s->midi.midi().set_mono_style(awva::voices::MonoStyle::of(E::info.mono)); // (mono: the engine's family)
 		s->engine.init(*static_cast<typename E::StreamMemory*>(stream), *static_cast<typename E::BulkMemory*>(bulk), sr, nv);
-		for (int i = 0; i < E::info.num_params; i++) s->defaults[i] = *s->engine.param(i);
-		publish_sound(*s);
+		publish_sound(*s, pub);
 		{
-			auto w = s->published.write();
+			auto w = pub.write();
 			w.value(NP, 1.0f); // (output)
 			w.voices(nv);
 		}
-		s->published.set_active(s->engine.active_voices());
+		pub.set_active(s->engine.active_voices());
 		return 0;
 	}
 	static void reset(void* state) {
-		State& s = st(state);
+		Own& s = st(state);
 		if constexpr (!EMBEDDED) s.midi.reset(); // (afresh, mono kept; the notes' ids end: ended() hands them out)
 		s.g = dsp::instrument_at_rest;
 		s.frame = 0;
 		s.pos = NSC_BLOCK;
 		s.played = 0;
 		s.engine.reset();
-		s.published.set_active(s.engine.active_voices());
+		published(state).set_active(s.engine.active_voices());
 	}
 	static int32_t mode(void* state, int32_t which, int32_t value) {
-		State& s = st(state);
+		Own& s = st(state);
 		if (which == NSC_MODE_MONO) {
 			if constexpr (EMBEDDED) return 0;
 			else {
@@ -263,10 +275,10 @@ template <dsp::VoiceEngine E> struct Shim {
 		}
 	}
 	static void process_midi(void* state, int32_t frames, const nsc_event* ev, int32_t n, float* const* out) {
-		State& s = st(state);
+		Own& s = st(state);
 		const ScopedNoDenormals no_denormals(s.keep_denormals == 0); // (no_denormals.h: the host's FPU mode, restored on return)
 		if (frames < 0) frames = 0;
-		for (int i = 0; i < n; i++) {
+		for (int i = 0; ev && i < n; i++) {
 			// (a late event, before this call: at its own frame, whose step hasn't run yet)
 			const int32_t last = frames > 0 ? frames - 1 : 0;
 			const int32_t f = ev[i].frame < -NSC_BLOCK ? -NSC_BLOCK : (ev[i].frame > last ? last : ev[i].frame);
@@ -279,8 +291,8 @@ template <dsp::VoiceEngine E> struct Shim {
 				s.g = s.midi.midi().globals();
 				float* const b[2] = {s.buf[0], s.buf[1]};
 				s.engine.process(s.midi.midi().voices(), s.g, b);
-				level(s, b);
-				s.published.set_active(s.engine.active_voices());
+				level(published(state), b);
+				published(state).set_active(s.engine.active_voices());
 				s.frame += NSC_BLOCK;
 				s.pos = 0;
 			}
@@ -292,11 +304,11 @@ template <dsp::VoiceEngine E> struct Shim {
 		}
 	}
 	static void process_voices(void* state, const nsc_voice* vc, const nsc_globals* g, float* const* out) {
-		State& s = st(state);
+		Own& s = st(state);
 		const ScopedNoDenormals no_denormals(s.keep_denormals == 0);
 		s.engine.process(reinterpret_cast<const dsp::NoteControls*>(vc), *reinterpret_cast<const dsp::InstrumentControls*>(g), out);
-		level(s, out);
-		s.published.set_active(s.engine.active_voices());
+		level(published(state), out);
+		published(state).set_active(s.engine.active_voices());
 	}
 	// the reads (a const state, any thread): the published part
 	static int32_t active_voices(const void* state) { return published(state).active(); }
@@ -307,7 +319,8 @@ template <dsp::VoiceEngine E> struct Shim {
 			(void)state, (void)ids, (void)max;
 			return 0;
 		} else {
-			State& s = st(state);
+			if (!ids || max <= 0) return 0;
+			Own& s = st(state);
 			const auto tail = static_cast<uint64_t>(static_cast<double>(E::info.tail_seconds) * s.sample_rate);
 			return s.midi.ended(ids, max, tail, s.engine.active_voices() == 0);
 		}
@@ -316,11 +329,11 @@ template <dsp::VoiceEngine E> struct Shim {
 	static int32_t preset(const void* state) { return published(state).preset(); }
 	static void set_preset(void* state, int32_t i) {
 		st(state).engine.set_preset(i);
-		publish_sound(st(state)); // (a factory preset's heroes are its own)
+		publish_sound(st(state), published(state)); // (a factory preset's heroes are its own)
 	}
 	// the output level: at 1 nothing is touched (the engine's samples, bit for bit)
-	static void level(const State& s, float* const* out) {
-		const float output = s.published.value(NP);
+	static void level(const Pub& pub, float* const* out) {
+		const float output = pub.value(NP);
 		if (output == 1.0f) return;
 		for (int c = 0; c < E::info.channels; c++)
 			for (int n = 0; n < NSC_BLOCK; n++) out[c][n] *= output;
@@ -330,14 +343,14 @@ template <dsp::VoiceEngine E> struct Shim {
 	// the write rule (params.h, write_param, in the engine's set_param): NaN ignored, clamped, then
 	// steps rounded (rounded first, a value beyond int's range, or an infinity, was undefined)
 	static int32_t set_param(void* state, int32_t i, float v) {
-		State& s = st(state);
+		Own& s = st(state);
 		if (i < 0 || i > NP || std::isnan(v)) return 0;
 		if (i == NP) {
-			s.published.write().value(NP, v < 0.0f ? 0.0f : (v > 2.0f ? 2.0f : v)); // (output)
+			published(state).write().value(NP, v < 0.0f ? 0.0f : (v > 2.0f ? 2.0f : v)); // (output)
 			return 1;
 		}
 		if (!s.engine.set_param(i, v)) return 0;
-		s.published.write().value(i, *s.engine.param(i)); // (set_param writes parameter i alone)
+		published(state).write().value(i, *s.engine.param(i)); // (set_param writes parameter i alone)
 		return 1;
 	}
 	// a preset by name (awva/preset.h resolve): clamped, skipped, missing (the defaults) counted;
@@ -352,7 +365,7 @@ template <dsp::VoiceEngine E> struct Shim {
 		}
 	}
 	static int32_t load_preset_file(void* state, const char* json, uint32_t length, nsc_preset_report* report) {
-		State& s = st(state);
+		Own& s = st(state);
 		nsc_preset_report r{};
 		awva::preset::Preset p;
 		const awva::preset::Error err = json ? awva::preset::read(json, length, p) : awva::preset::Error::syntax;
@@ -362,7 +375,7 @@ template <dsp::VoiceEngine E> struct Shim {
 			float values[NP > 0 ? NP : 1];
 			const awva::preset::Resolved res = awva::preset::resolve(
 			    p, E::info.name, preset_hash(), E::info.num_params,
-			    [](int i) { return E::param_desc(i); }, s.defaults, values);
+			    [](int i) { return E::param_desc(i); }, defaults_v<E>, values);
 			if (res.refused) {
 				r.error = "another engine's preset";
 			} else {
@@ -376,7 +389,7 @@ template <dsp::VoiceEngine E> struct Shim {
 							heroes[n++] = static_cast<uint8_t>(i);
 							break;
 						}
-				publish_sound(s, heroes, p.num_heroes > 0 ? n : -1);
+				publish_sound(s, published(state), heroes, p.num_heroes > 0 ? n : -1);
 				r.loaded = 1;
 				r.exact = res.exact ? 1 : 0;
 				r.clamped = res.num_clamped;
@@ -426,15 +439,15 @@ template <dsp::VoiceEngine E> struct Shim {
 	// range, rounded by kind; a value out of range is clamped here all the same): the engine's
 	// load_params, what load_preset() does with a file's values
 	static int32_t load_values(void* state, const float* values, int32_t count) {
-		State& s = st(state);
+		Own& s = st(state);
 		if (!values || count != E::info.num_params) return 0;
 		float v[NP > 0 ? NP : 1];
 		for (int i = 0; i < NP; i++) {
-			v[i] = s.defaults[i];
+			v[i] = defaults_v<E>[i];
 			if (!std::isnan(values[i])) (void)awva::write_param(E::param_desc(i), &v[i], values[i]);
 		}
 		s.engine.load_params(v, -1);
-		publish_sound(s); // (the host keeps a preset's heroes)
+		publish_sound(s, published(state)); // (the host keeps a preset's heroes)
 		return 1;
 	}
 

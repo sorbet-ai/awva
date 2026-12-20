@@ -13,7 +13,9 @@
  * zero-filled, 64-byte aligned) and passes them to init() with its configuration (nsc_config:
  * the sample rate, the control rate, the voices), which refuses (-1) a sample rate outside
  * min_rate .. max_rate and voices outside 1 .. max_voices. No call allocates, blocks
- * or throws; nothing is global (two instances are independent).
+ * or throws; nothing is global (two instances are independent). (One read waits: save_preset(),
+ * while the audio thread is inside a change of the sound, reads it again until the change is
+ * done, about a hundred stores; the audio thread never waits.)
  *
  * Time, in integer frames: process() renders any number of frames (the engine runs blocks of
  * NSC_BLOCK inside, rendering one when its first frame is due: the calls' sizes make no
@@ -50,10 +52,12 @@
  *
  * Threads, by the state's const: a call that takes `void* state` is the audio thread's (init, reset,
  * mode, process, process_voices, ended, set_preset, set_param, load_preset, load_values), one at a
- * time (while none plays, another thread may make them, init first); a call that takes `const void* state` is a read, safe from any thread at any time, also
- * while the audio thread plays (active_voices, voices, preset, param, save_preset). The reads see
- * what the audio thread's calls last published: a value set is read back once set_param() has
- * returned, and save_preset() writes one moment's sound (never half of a preset change). An
+ * time (while none plays, another thread may make them, init first); a call that takes
+ * `const void* state` is a read, safe from any thread once the first init() has returned, also
+ * while the audio thread plays or makes its calls, init() again included (active_voices, voices,
+ * preset, param, save_preset). The reads see what the audio thread's calls last published: a
+ * value set is read back once set_param() has returned, and save_preset() writes one moment's
+ * sound (never half of a preset change). An
  * embedded host gives the audio thread the module's stack_bytes (the package's module header: the
  * deepest of its calls, load_preset's about 5 KB included).
  *
@@ -267,7 +271,8 @@ typedef struct nsc_component {
 	 * values; report may be NULL). Audio thread, as set_preset; about 5 KB of stack. 1 loaded. */
 	int32_t (*load_preset)(void* state, const char* json, uint32_t length, nsc_preset_report* report);
 	/* the current values as a preset titled title, into out (NUL-terminated); its length, 0 if it
-	 * didn't fit (8 KB always does). A read (any thread); about 5 KB of stack. */
+	 * didn't fit (8 KB always does). A read (any thread; it waits out the audio thread's change of
+	 * the sound in progress, if any); about 5 KB of stack. */
 	uint32_t (*save_preset)(const void* state, const char* title, char* out, uint32_t capacity);
 	/* every engine parameter's value at once (values[count], count: num_params - 1, without
 	 * "output"), as a preset gives them: what load_preset() does with a file's values once it has
