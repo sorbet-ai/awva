@@ -16,6 +16,14 @@ cargo --version
 cargo fmt --check
 cargo clippy --workspace --locked --offline -j "$jobs" -- -D warnings
 cargo test --workspace --exclude awva-rs --features awva-component/pc --locked --offline -j "$jobs"
+# the examples, run as a stranger runs them (only the public API): a golden vector's package read
+out="$(cargo run -q -p awva-package --example inspect --locked --offline -j "$jobs" -- ../component/tests/packages/good.awvapkg)"
+echo "$out"
+grep -qx "image armv7em-fpv5-d16-softfp: armv7em fpv5-d16 softfp, 96 bytes, 10 relocations; needs stack 1200, hot 1000, stream 2000, bulk 3000" <<< "$out"
+if cargo run -q -p awva-package --example inspect --locked --offline -j "$jobs" -- ../component/tests/packages/table_crc.awvapkg 2> /dev/null; then
+  echo "ci/rust.sh: the inspect example took a package with a bad section table" >&2
+  exit 1
+fi
 for d in engines/*/; do
   e="awva-$(basename "$d")"
   cargo clippy -p "$e" --features module --target thumbv7em-none-eabi --locked --offline -j "$jobs" -- -D warnings
