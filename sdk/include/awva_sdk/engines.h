@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
-// The engines and the effects for programs on the PC: each awva::VoiceEngine behind one
+// The engines and the master effects for programs on the PC: each awva::VoiceEngine behind one
 // table of functions (EngineEntry), so a program picks an engine by name at run time and links
 // only the engine libraries it wants (awva_engine_<name>, sdk/CMakeLists.txt). An Engine
-// instance holds the engine object and its memory regions on the heap.
+// instance holds the engine object and its memory regions on the heap; so does an Effect, the
+// master effects (rust/awva-fx through its C ABI, awva_fx.h: the board's and the hosts' too).
 #ifndef AWVA_SDK_ENGINES_H_
 #define AWVA_SDK_ENGINES_H_
 
@@ -11,10 +12,10 @@
 #include <string_view>
 
 #include "awva/engine.h"
+#include "awva_fx.h"
 
 namespace awva::sdk {
 
-using dsp::EffectInfo;
 using dsp::EngineInfo;
 using dsp::InstrumentControls;
 using dsp::ParamDesc;
@@ -40,23 +41,9 @@ struct EngineEntry {
 	void (*load_params)(void*, const float* values, int index); // every value, as a preset (adapter.h)
 };
 
-struct EffectEntry {
-	const EffectInfo* info;
-	void* (*create)();
-	void (*destroy)(void*);
-	void (*init)(void*, int sample_rate);
-	void (*reset)(void*);
-	void (*process)(void*, const float* const* in, float* const* out);
-	const ParamDesc* (*param_desc)(int);
-	float* (*param)(void*, int);
-	bool (*set_param)(void*, int, float);
-};
-
 // the engines linked into this program, in the order of dsp's engine list
 [[nodiscard]] std::span<const EngineEntry* const> engines();
 [[nodiscard]] const EngineEntry* find_engine(std::string_view name);
-// the master effects (awva_effect_fx)
-[[nodiscard]] const EffectEntry& fx_effect();
 
 // preset i of an entry by number or by name ("5", "pad"): -1 if there is none
 [[nodiscard]] int find_preset(const EngineEntry& e, std::string_view number_or_name);
@@ -109,29 +96,29 @@ private:
 	void* p_;
 };
 
-// An effect instance.
+// The master effects (awva_fx.h): an instance and its regions, owned. Mono in, stereo out, BLOCK
+// frames a call, at the output's scale.
 class Effect {
 public:
-	explicit Effect(const EffectEntry& entry) :
-	    e_(&entry), p_(entry.create()) {}
-	~Effect() {
-		if (p_) e_->destroy(p_);
-	}
+	Effect();
+	~Effect();
 	Effect(const Effect&) = delete;
 	Effect& operator=(const Effect&) = delete;
 
-	[[nodiscard]] const EffectInfo& info() const { return *e_->info; }
-	void init(int sample_rate) { e_->init(p_, sample_rate); }
-	void reset() { e_->reset(p_); }
-	void process(const float* const* in, float* const* out) { e_->process(p_, in, out); }
-	[[nodiscard]] int num_params() const { return e_->info->num_params; }
-	[[nodiscard]] const ParamDesc* param_desc(int i) const { return e_->param_desc(i); }
-	[[nodiscard]] float* param(int i) { return e_->param(p_, i); }
-	bool set_param(int i, float v) { return e_->set_param(p_, i, v); }
+	void init(int sample_rate) { awva_fx_init(hot_, stream_, bulk_, sample_rate); }
+	void reset() { awva_fx_reset(hot_); }
+	void process(const float* in, float* out_l, float* out_r) { awva_fx_process(hot_, in, out_l, out_r); }
+	[[nodiscard]] static int num_params() { return awva_fx_describe()->num_params; }
+	// parameter i's description (i in [0, num_params()))
+	[[nodiscard]] static const nsc_param& param_desc(int i) { return awva_fx_describe()->params[i]; }
+	// a parameter's index by its name: -1 for none
+	[[nodiscard]] static int find_param(std::string_view name);
+	[[nodiscard]] float param(int i) const { return awva_fx_param(hot_, i); }
+	// a write by the one rule (NaN ignored, clamped, rounded unless continuous): false, not written
+	bool set_param(int i, float v) { return awva_fx_set_param(hot_, i, v) != 0; }
 
 private:
-	const EffectEntry* e_;
-	void* p_;
+	void *hot_, *stream_, *bulk_;
 };
 
 } // namespace awva::sdk

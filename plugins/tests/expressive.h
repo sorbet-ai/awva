@@ -22,6 +22,8 @@
 //              MIDI 2.0 by the UMP spec's default translation (values scaled up min-center-max, the
 //              RPN as a Registered Controller), and the AU gets that.
 // Frames are at the rate's own scale (48 kHz times rate / 48000).
+// The plugins play the engine through the master effects (awva_fx.h, at their defaults): a mono
+// reference (an engine's render) is compared after the same effects (through_fx).
 #ifndef AWVA_PLUGINS_TESTS_EXPRESSIVE_H_
 #define AWVA_PLUGINS_TESTS_EXPRESSIVE_H_
 
@@ -30,8 +32,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <new>
 #include <string>
 #include <vector>
+
+#include "awva_fx.h"
+#include "nsc/no_denormals.h"
 
 namespace expressive {
 
@@ -284,29 +290,63 @@ inline std::vector<float> read_f32(const std::string& path) {
 	return v;
 }
 
-// a plugin's stereo output (interleaved) against a mono reference, subnormals flushed, as
-// the plugins give it: the frames that differ (both channels must be it), the first, the largest
-// difference and the reference's peak
+// a mono reference (an engine's render, whole blocks: its last one zero-filled) through the master
+// effects as the plugins run them after the engine: at their defaults, a block at a time,
+// subnormals flushed (awva-host's fx). Stereo, interleaved.
+inline std::vector<float> through_fx(const std::vector<float>& mono, int rate) {
+	struct Region {
+		void* p;
+		explicit Region(size_t n) :
+		    p(::operator new(n, std::align_val_t(AWVA_FX_ALIGN))) { std::memset(p, 0, n); }
+		~Region() { ::operator delete(p, std::align_val_t(AWVA_FX_ALIGN)); }
+		Region(const Region&) = delete;
+		Region& operator=(const Region&) = delete;
+	} hot(AWVA_FX_HOT_BYTES), stream(AWVA_FX_STREAM_BYTES), bulk(AWVA_FX_BULK_BYTES);
+	awva_fx_init(hot.p, stream.p, bulk.p, rate);
+	std::vector<float> out(2 * mono.size());
+	for (size_t b = 0; b < mono.size(); b += AWVA_FX_BLOCK) {
+		float in[AWVA_FX_BLOCK] = {}, l[AWVA_FX_BLOCK], r[AWVA_FX_BLOCK];
+		for (size_t n = 0; n < AWVA_FX_BLOCK && b + n < mono.size(); n++) in[n] = mono[b + n];
+		{
+			const nsc::ScopedNoDenormals ftz;
+			awva_fx_process(hot.p, in, l, r);
+		}
+		for (size_t n = 0; n < AWVA_FX_BLOCK && b + n < mono.size(); n++) {
+			out[2 * (b + n)] = l[n];
+			out[2 * (b + n) + 1] = r[n];
+		}
+	}
+	return out;
+}
+
+// a plugin's stereo output (interleaved) against a mono reference through the master effects
+// (through_fx at the rate), subnormals flushed, as the plugins give it: the frames that differ, the
+// first, the largest difference and the reference's peak. The reference may run on past the
+// output to its block's end (the effects' limiter looks ahead within a block).
 struct Diff {
 	size_t bad = 0, first = 0;
 	double max_diff = 0, peak = 0;
 };
 inline float flush(float x) { return x != 0.0f && std::fabs(x) < 1.17549435e-38f ? std::copysign(0.0f, x) : x; }
-inline Diff differ(const std::vector<float>& out, const std::vector<float>& ref) {
+inline Diff differ(const std::vector<float>& out, const std::vector<float>& ref, int rate) {
 	Diff d;
-	for (size_t i = 0; i < ref.size() && 2 * i + 1 < out.size(); i++) {
-		const float want = flush(ref[i]);
-		d.peak = std::fmax(d.peak, std::fabs(want));
+	const size_t frames = out.size() / 2;
+	if (out.size() % 2 || ref.size() < frames || ref.size() - frames >= AWVA_FX_BLOCK) {
+		d.bad = ref.size() + 1;
+		return d;
+	}
+	const std::vector<float> want = through_fx(ref, rate);
+	for (size_t i = 0; i < frames; i++) {
 		bool same = true;
 		for (int c = 0; c < 2; c++) {
-			const float got = out[2 * i + c];
-			if (std::memcmp(&got, &want, 4) == 0) continue;
+			const float w = flush(want[2 * i + c]), got = out[2 * i + c];
+			d.peak = std::fmax(d.peak, std::fabs(w));
+			if (std::memcmp(&got, &w, 4) == 0) continue;
 			same = false;
-			d.max_diff = std::fmax(d.max_diff, std::fabs(static_cast<double>(got) - want));
+			d.max_diff = std::fmax(d.max_diff, std::fabs(static_cast<double>(got) - w));
 		}
 		if (!same && !d.bad++) d.first = i;
 	}
-	if (out.size() != 2 * ref.size()) d.bad += ref.size();
 	return d;
 }
 

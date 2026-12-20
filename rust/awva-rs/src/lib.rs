@@ -3,7 +3,8 @@
 //! Every engine in Rust for the PC in one static library: a program that links several engines
 //! (the SDK's registry, a host) has one copy of core. Each engine crate exports its components'
 //! tables (awva_<name>_full, awva_<name>_package, awva_<name>_embedded); component/CMakeLists.txt
-//! gives each component library its nsc_entry.
+//! gives each component library its nsc_entry. The master effects' C ABI (awva_fx_*,
+//! component/include/awva_fx.h) is here too: the SDK's Effect.
 #![no_std]
 
 pub use awva_accordion;
@@ -11,6 +12,7 @@ pub use awva_bowed;
 pub use awva_brass;
 pub use awva_clarinet;
 pub use awva_ep;
+pub use awva_fx;
 pub use awva_modal;
 pub use awva_reed;
 pub use awva_sine;

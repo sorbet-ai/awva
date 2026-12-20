@@ -223,26 +223,36 @@ int info_test(const char* lib_path, const char* preset_dir) {
 	const auto* params = in.ext<clap_plugin_params>(CLAP_EXT_PARAMS);
 	const uint32_t count = params ? params->count(in.p) : 0;
 	std::vector<clap_id> ids;
-	bool match = count == static_cast<uint32_t>(nd.num_params) + 1;
+	// the component's, mono, then the master effects' (awva_fx.h: ids FNV-1a of "fx." and the name)
+	const awva_fx_desc& fd = *awva_fx_describe();
+	const uint32_t n_engine = static_cast<uint32_t>(nd.num_params);
+	bool match = count == n_engine + 1 + static_cast<uint32_t>(fd.num_params);
 	for (uint32_t i = 0; i < count; i++) {
 		clap_param_info pi;
 		params->get_info(in.p, i, &pi);
 		ids.push_back(pi.id);
-		if (i < static_cast<uint32_t>(nd.num_params)) {
-			const nsc_param& q = nd.params[i];
-			double v = 0; // (the value after init: the declared default)
-			params->get_value(in.p, pi.id, &v);
-			match = match && pi.default_value == static_cast<double>(q.def) && static_cast<float>(v) == q.def;
-			match = match && pi.id == q.id && std::string(pi.name) == (q.label && *q.label ? q.label : q.name) && pi.min_value == q.min && pi.max_value == q.max &&
-			    ((pi.flags & CLAP_PARAM_IS_STEPPED) != 0) == (q.kind != NSC_PARAM_CONTINUOUS) && pi.id != kMonoId && pi.id != CLAP_INVALID_ID;
-		} else {
+		if (i == n_engine) {
 			match = match && pi.id == kMonoId && std::string(pi.name) == "mono";
+			continue;
 		}
+		const nsc_param& q = i < n_engine ? nd.params[i] : fd.params[i - n_engine - 1];
+		uint32_t id = q.id;
+		if (i > n_engine) {
+			id = 2166136261u;
+			for (const char* c = "fx."; *c; c++) id = (id ^ static_cast<uint8_t>(*c)) * 16777619u;
+			for (const char* c = q.name; *c; c++) id = (id ^ static_cast<uint8_t>(*c)) * 16777619u;
+		}
+		double v = 0; // (the value after init: the declared default)
+		params->get_value(in.p, pi.id, &v);
+		match = match && pi.default_value == static_cast<double>(q.def) && static_cast<float>(v) == q.def;
+		match = match && pi.id == id && std::string(pi.name) == (q.label && *q.label ? q.label : q.name) && pi.min_value == q.min && pi.max_value == q.max &&
+		    ((pi.flags & CLAP_PARAM_IS_STEPPED) != 0) == (q.kind != NSC_PARAM_CONTINUOUS) && pi.id != kMonoId && pi.id != CLAP_INVALID_ID;
 	}
 	bool unique = true;
 	for (size_t i = 0; i < ids.size(); i++)
 		for (size_t j = 0; j < i; j++) unique = unique && ids[i] != ids[j];
-	check(match && unique, std::to_string(nd.num_params) + " parameters as the component's (ids, names, ranges, kinds, defaults: def, the value after init), and mono; ids unique");
+	check(match && unique, std::to_string(nd.num_params) + " parameters as the component's (ids, names, ranges, kinds, defaults: def, the value after init), mono, and the " +
+	        std::to_string(fd.num_params) + " master effects'; ids unique");
 	std::vector<std::string> presets;
 	const int listed = list_presets(&presets);
 	bool names = listed == nd.num_presets;

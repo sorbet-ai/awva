@@ -33,6 +33,8 @@ pub struct Settings {
 	pub learned: BTreeMap<String, Learned>,
 	/// the UI's theme
 	pub theme: Theme,
+	/// the master effects' values, by name (one not there: its default)
+	pub effects: BTreeMap<String, f32>,
 }
 
 impl Settings {
@@ -60,6 +62,7 @@ mod tests {
 		s.learned.insert("fake-endpoint".into(), Learned::Frames(960));
 		s.learned.insert("buds".into(), Learned::SharedOnly);
 		s.theme = Theme::Dark;
+		s.effects.insert("rvmix".into(), 0.4);
 		s.write(&path);
 		assert_eq!(Settings::read(&path), s);
 		let text = String::from_utf8(std::fs::read(&path).expect("the file")).expect("text");

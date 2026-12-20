@@ -220,20 +220,13 @@ inline std::vector<float> play(const std::vector<Timed>& events, uint64_t frames
 }
 inline std::string blocks_name(int b) { return b > 0 ? std::to_string(b) : std::string("random 1..1024"); }
 
-// a plugin's stereo output against a mono reference, flushed: frames that differ
-inline size_t differ(const std::vector<float>& out, const std::vector<float>& ref, size_t* first, double* peak) {
-	size_t bad = 0;
-	*peak = 0;
-	for (size_t i = 0; i < ref.size() && 2 * i + 1 < out.size(); i++) {
-		const float want = flush(ref[i]);
-		*peak = std::fmax(*peak, std::fabs(want));
-		if (std::memcmp(&out[2 * i], &want, 4) != 0 || std::memcmp(&out[2 * i + 1], &want, 4) != 0) {
-			if (!bad) *first = i;
-			bad++;
-		}
-	}
-	if (out.size() != 2 * ref.size()) bad += ref.size();
-	return bad;
+// a plugin's stereo output against a mono reference through the master effects (expressive.h
+// differ): frames that differ
+inline size_t differ(const std::vector<float>& out, const std::vector<float>& ref, int rate, size_t* first, double* peak) {
+	const expressive::Diff d = expressive::differ(out, ref, rate);
+	*first = d.first;
+	*peak = d.peak;
+	return d.bad;
 }
 
 inline uint32_t plugin_voices() {

@@ -64,7 +64,7 @@ pub fn render_offline(
 				k += 1;
 			}
 			let (a, b) = (f as usize, (f + n) as usize);
-			p.inst.as_mut().expect("set above").render(&mut l[a..b], &mut r[a..b]);
+			p.inst.as_mut().expect("set above").render(&mut l[a..b], &mut r[a..b], &mut p.fx, &p.fx_values);
 			f += CHUNK;
 		}
 		return Some((l, r));

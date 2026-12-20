@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
-// The sound engine contract (docs/README.md): what every voice engine and every effect offers its
-// host, an embedded device's synth thread or a program on the PC (sdk/: the renderer, the tests, a
-// plugin). Namespace awva. No HAL, no OS, no heap, no globals:
-// an engine is a plain-data object plus the memory regions its host gives it.
+// The sound engine contract (docs/README.md): what every voice engine offers its host, an embedded
+// device's synth thread or a program on the PC (sdk/: the renderer, the tests, a plugin). Namespace
+// awva. No HAL, no OS, no heap, no globals: an engine is a plain-data object plus the memory regions
+// its host gives it.
 //
 //   VoiceEngine   a polyphonic sound engine: per-voice controls in, a block of audio out
-//   Effect        an audio effect: a block of audio in, a block out (fx.h, the master effects)
+//
+// (The master effects after an engine are Rust, rust/awva-fx, with a C ABI of their own:
+// component/include/awva_fx.h.)
 //
 // Engines are written in the shape every voice_<name>.h has (namespace <name>: struct Engine,
 // init, process, active_voices, the optional presets and live parameters); adapter.h turns that
@@ -195,16 +197,6 @@ struct EngineInfo {
 	return preset ? heroes_of_named(in, preset) : in.heroes;
 }
 
-struct EffectInfo {
-	const char* name;
-	const char* summary;
-	int inputs, outputs; // channels
-	Cost cost;           // per frame (all its channels)
-	Regions regions;
-	int num_params;
-	Heroes heroes;
-};
-
 // The memory of an engine as one object, for hosts that don't place the regions separately (the
 // PC); an embedded host may put StreamMemory and BulkMemory in different RAMs (engine_set.h).
 template <class E> struct Memory {
@@ -255,21 +247,6 @@ concept VoiceEngine = PlainData<E> && PlainData<typename E::StreamMemory> && Pla
 // each engine that declares it: init over any data gives the same bytes, and the same output, as
 // over zeros.
 template <class E> inline constexpr bool init_writes_memory = requires { requires E::init_writes_memory; };
-
-// An audio effect: init(stream, bulk, sample_rate), reset(), process(in, out) with
-// in[0..inputs) and out[0..outputs) BLOCK samples each, live parameters as a VoiceEngine.
-template <class F>
-concept Effect = PlainData<F> && PlainData<typename F::StreamMemory> && PlainData<typename F::BulkMemory> &&
-    requires(F& f, typename F::StreamMemory& fm, typename F::BulkMemory& lm, const float* const* in,
-        float* const* out, int i, float v) {
-	    { F::info } -> std::convertible_to<const EffectInfo&>;
-	    { f.init(fm, lm, i) } -> std::same_as<void>;
-	    { f.reset() } -> std::same_as<void>;
-	    { f.process(in, out) } -> std::same_as<void>;
-	    { F::param_desc(i) } -> std::same_as<const ParamDesc*>;
-	    { f.param(i) } -> std::same_as<float*>;
-	    { f.set_param(i, v) } -> std::same_as<bool>;
-    };
 
 } // namespace awva
 

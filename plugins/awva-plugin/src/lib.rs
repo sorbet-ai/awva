@@ -32,14 +32,17 @@
 //! component takes it at its own step: any host block size gives the same samples, at any rate.
 //! A parameter applies from the first block at or after its time.
 //! Parameters: the component's, by its stable ids, plus "mono" (the component's mono mode,
-//! NSC_MODE_MONO: one voice, played by every held key).
+//! NSC_MODE_MONO: one voice, played by every held key), then the master effects' (awva-host fx:
+//! the board's, its parameter target 1; ids FNV-1a of "fx." and the name, modules effects/<group>).
 //! Presets: the factory presets through preset-discovery and preset-load (clap-wrapper makes them
 //! the VST3's preset list and the AU's factory presets), and preset files (awva-preset/1, the
 //! component's load_preset) through preset-load. State: the sound as an awva-preset/1 file (the
 //! component's save_preset), with the plugin's own beside it in one more key ("awva-plugin": the
-//! output level, mono, the factory preset it started from), which a preset reader skips.
-//! Output: stereo (a mono engine on both channels), at unity (awva's output is nominal +-1),
-//! subnormals flushed.
+//! output level, mono, the factory preset it started from, the master effects by name), which a
+//! preset reader skips.
+//! Output: the engine (a mono engine on both channels) through the master effects (the board's:
+//! chorus and a light plate at their defaults), stereo, nominal +-1, subnormals flushed. The tail is
+//! the engine's and the effects' at their values.
 //!
 //! The parts (the component, its instance and its blocks are awva-host's, as the app's are):
 //!   plugin.rs      the plugin's shared, main-thread and audio-thread parts (clack's)

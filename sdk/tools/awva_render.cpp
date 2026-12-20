@@ -497,7 +497,7 @@ int main(int argc, char** argv) {
 	if (settle > 0) shaping += ", settled " + json_number(settle) + " s";
 	std::fprintf(stderr, "awva_render: %s%s\nawva_render: input %s\n", head, shaping.c_str(), input.c_str());
 
-	sdk::Effect fx(sdk::fx_effect());
+	sdk::Effect fx;
 	if (use_fx) fx.init(sr);
 
 	// the input's own length in whole blocks for a controls file (no rounding of seconds)
@@ -551,9 +551,7 @@ int main(int argc, char** argv) {
 		engine.process(to, g, eo);
 		if (use_fx) {
 			float l[dsp::BLOCK], r[dsp::BLOCK];
-			const float* const in[1] = {buf};
-			float* const fo[2] = {l, r};
-			fx.process(in, fo);
+			fx.process(buf, l, r);
 			for (int n = 0; n < dsp::BLOCK; n++) {
 				out[(static_cast<size_t>(b) * dsp::BLOCK + n) * 2] = l[n];
 				out[(static_cast<size_t>(b) * dsp::BLOCK + n) * 2 + 1] = r[n];

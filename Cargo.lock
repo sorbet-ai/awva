@@ -623,6 +623,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "awva-fx"
+version = "0.0.0"
+dependencies = [
+ "awva-component",
+ "awva-dsp",
+]
+
+[[package]]
 name = "awva-gen"
 version = "0.2.0"
 dependencies = [
@@ -635,6 +643,7 @@ name = "awva-host"
 version = "0.2.0"
 dependencies = [
  "awva-component",
+ "awva-fx",
  "awva-va",
 ]
 

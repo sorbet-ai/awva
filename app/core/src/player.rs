@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The audio thread's side of the sound: the engine instance, the MIDI setup it was given (so a new
-// engine hears the controller's MPE Configuration Message and bend range again), and the safety
-// chain. The live audio callback and the offline renderer both play through this one type.
+// engine hears the controller's MPE Configuration Message and bend range again), the master effects
+// after it (awva-host's, the board's: they outlive an engine swap) and the safety chain. The live audio callback and the offline renderer both play through this one type.
+use awva_host::fx::{self, Fx};
+
 use crate::instance::Instance;
 use crate::safety::{Safety, SafetyResult};
 
@@ -95,10 +97,12 @@ impl MidiSetup {
 /// engine is broken
 pub const ENGINE_BOUND: f32 = 2.0;
 
-#[derive(Default)]
 pub struct Player {
 	/// the audio thread's
 	pub inst: Option<Box<Instance>>,
+	/// the master effects, and their values (the core's, sent to the audio thread)
+	pub fx: Fx,
+	pub fx_values: [f32; fx::COUNT],
 	pub safety: Safety,
 	pub setup: MidiSetup,
 	pub faults: u32,
@@ -109,8 +113,26 @@ pub struct Player {
 	pub stopped: bool,
 }
 
+impl Default for Player {
+	fn default() -> Self {
+		Player {
+			inst: None,
+			fx: Fx::default(),
+			fx_values: fx::defaults(),
+			safety: Safety::default(),
+			setup: MidiSetup::default(),
+			faults: 0,
+			overloads: 0,
+			strict: false,
+			stopped: false,
+		}
+	}
+}
+
 impl Player {
+	/// at a rate: the effects from silence (their values kept)
 	pub fn prepare(&mut self, rate: i32) {
+		self.fx.init(rate);
 		self.safety.prepare(rate);
 	}
 	/// a new instance: the controller's setup replayed into it, faded in; the old one returned
@@ -137,7 +159,7 @@ impl Player {
 	pub fn render(&mut self, l: &mut [f32], r: &mut [f32]) -> SafetyResult {
 		match self.inst.as_mut() {
 			Some(inst) if !self.stopped => {
-				inst.render(l, r);
+				inst.render(l, r, &mut self.fx, &self.fx_values);
 				for i in 0..l.len() {
 					if !(l[i].abs() <= ENGINE_BOUND) || !(r[i].abs() <= ENGINE_BOUND) {
 						l[i] = f32::NAN; // (a fault below: the block muted, the engine reset)
@@ -160,6 +182,7 @@ impl Player {
 			if let Some(i) = self.inst.as_mut() {
 				i.reset();
 			}
+			self.fx.reset();
 		}
 		res
 	}

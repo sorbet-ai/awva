@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
 name = "awva-rs"
-description = "every engine in Rust for the PC, one static library (component/CMakeLists.txt links it)"
+description = "every engine in Rust for the PC and the master effects' C ABI, one static library (component/CMakeLists.txt and the SDK link it)"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -17,6 +17,7 @@ awva-bowed = { path = "../engines/bowed", features = ["pc"] }
 awva-brass = { path = "../engines/brass", features = ["pc"] }
 awva-clarinet = { path = "../engines/clarinet", features = ["pc"] }
 awva-ep = { path = "../engines/ep", features = ["pc"] }
+awva-fx = { path = "../awva-fx", features = ["abi"] }
 awva-modal = { path = "../engines/modal", features = ["pc"] }
 awva-reed = { path = "../engines/reed", features = ["pc"] }
 awva-sine = { path = "../engines/sine", features = ["pc"] }

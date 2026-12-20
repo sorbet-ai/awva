@@ -78,6 +78,8 @@ pub struct Sound {
 	pub heroes: Vec<usize>,
 	pub params: Vec<ParamInfo>,
 	pub mono: bool,
+	/// the master effects after the engine (the board's, awva-host fx): their parameters and values
+	pub effects: Vec<ParamInfo>,
 }
 
 impl Sound {

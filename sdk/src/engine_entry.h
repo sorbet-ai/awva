@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
-// entry_of<E>(): the EngineEntry of a awva::VoiceEngine (and effect_entry_of<F>() for an
-// Effect), for the generated awva_engine_<name> libraries (sdk/CMakeLists.txt).
+// entry_of<E>(): the EngineEntry of a awva::VoiceEngine, for the generated awva_engine_<name>
+// libraries (sdk/CMakeLists.txt).
 #ifndef AWVA_SDK_ENGINE_ENTRY_H_
 #define AWVA_SDK_ENGINE_ENTRY_H_
 
@@ -36,29 +36,6 @@ template <dsp::VoiceEngine E> [[nodiscard]] const EngineEntry& entry_of(const ch
 	    [](void* p, int i) { return static_cast<Box*>(p)->e.param(i); },
 	    [](void* p, int i, float v) { return static_cast<Box*>(p)->e.set_param(i, v); },
 	    [](void* p, const float* v, int index) { static_cast<Box*>(p)->e.load_params(v, index); },
-	};
-	return entry;
-}
-
-template <dsp::Effect F> [[nodiscard]] const EffectEntry& effect_entry_of() {
-	static_assert(sizeof(F) == F::info.regions.hot && alignof(F) <= F::info.regions.align, "EffectInfo::regions.hot is the effect object");
-	struct Box {
-		F f;
-		dsp::Memory<F> m;
-	};
-	static const EffectEntry entry = {
-	    &F::info,
-	    []() -> void* { return new Box(); },
-	    [](void* p) { delete static_cast<Box*>(p); },
-	    [](void* p, int sr) {
-		    Box* b = static_cast<Box*>(p);
-		    b->f.init(b->m.stream, b->m.bulk, sr);
-	    },
-	    [](void* p) { static_cast<Box*>(p)->f.reset(); },
-	    [](void* p, const float* const* in, float* const* out) { static_cast<Box*>(p)->f.process(in, out); },
-	    [](int i) { return F::param_desc(i); },
-	    [](void* p, int i) { return static_cast<Box*>(p)->f.param(i); },
-	    [](void* p, int i, float v) { return static_cast<Box*>(p)->f.set_param(i, v); },
 	};
 	return entry;
 }

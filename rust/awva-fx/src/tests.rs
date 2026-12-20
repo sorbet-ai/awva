@@ -1,0 +1,334 @@
+// SPDX-FileCopyrightText: 2026 Sorbet AI
+// SPDX-License-Identifier: Apache-2.0
+//! The effects' checks: the port's renders (bit for bit the C++ fx.h it replaced), and the effect
+//! contract (the parameters and their writes; random writes over loud noise and silence stay
+//! finite and bounded; silence in, silence out; reset keeps the parameters; instances are
+//! deterministic and independent).
+extern crate std;
+use super::*;
+use std::boxed::Box;
+use std::vec::Vec;
+
+/// an effect and its regions on the heap
+struct Owned {
+	fx: Box<Fx>,
+	_stream: Box<Stream>,
+	_bulk: Box<Bulk>,
+}
+
+impl Owned {
+	fn new(rate: i32) -> Owned {
+		// SAFETY: plain data, valid when zero-filled
+		let (mut fx, mut stream, mut bulk): (Box<Fx>, Box<Stream>, Box<Bulk>) =
+			unsafe { (Box::new_zeroed().assume_init(), Box::new_zeroed().assume_init(), Box::new_zeroed().assume_init()) };
+		// SAFETY: the regions are this effect's, as long as it lives
+		unsafe { fx.init(&mut *stream, &mut *bulk, rate) };
+		Owned { fx, _stream: stream, _bulk: bulk }
+	}
+}
+
+impl core::ops::Deref for Owned {
+	type Target = Fx;
+	fn deref(&self) -> &Fx {
+		&self.fx
+	}
+}
+impl core::ops::DerefMut for Owned {
+	fn deref_mut(&mut self) -> &mut Fx {
+		&mut self.fx
+	}
+}
+
+struct Rng(u32);
+impl Rng {
+	fn next(&mut self) -> f32 {
+		self.0 = self.0.wrapping_mul(1664525).wrapping_add(1013904223);
+		(self.0 >> 8) as f32 * (1.0 / 16777216.0)
+	}
+}
+
+fn idx(name: &str) -> usize {
+	INFO.iter().position(|p| p.d.name.to_bytes() == name.as_bytes()).expect(name)
+}
+
+fn fuzz_value(r: &mut Rng, lo: f32, hi: f32) -> f32 {
+	let (u, span) = (r.next(), hi - lo);
+	if u < 0.55 {
+		lo + r.next() * span
+	} else if u < 0.70 {
+		lo
+	} else if u < 0.85 {
+		hi
+	} else if u < 0.92 {
+		if r.next() < 0.5 { lo - 10.0 * span - 1.0 } else { hi + 10.0 * span + 1.0 }
+	} else if u < 0.96 {
+		f32::NAN
+	} else if r.next() < 0.5 {
+		f32::INFINITY
+	} else {
+		f32::NEG_INFINITY
+	}
+}
+
+/// FNV-1a 64 of the output's bits, L and R interleaved
+struct Hash(u64);
+impl Hash {
+	fn add(&mut self, x: f32) {
+		for k in 0..4 {
+			self.0 ^= ((x.to_bits() >> (8 * k)) & 0xff) as u64;
+			self.0 = self.0.wrapping_mul(1099511628211);
+		}
+	}
+}
+
+/// nblocks of noise bursts (loud for 150 blocks, then 150 of silence) at amplitude amp, `each`
+/// before each block; the output's hash, its peak and how many samples weren't finite
+fn run(f: &mut Fx, nblocks: usize, seed: u32, amp: f32, mut each: impl FnMut(&mut Fx, usize, &mut Rng)) -> (u64, f32, usize) {
+	let mut r = Rng(seed);
+	let mut h = Hash(1469598103934665603);
+	let (mut peak, mut bad) = (0.0f32, 0);
+	for b in 0..nblocks {
+		each(f, b, &mut r);
+		let loud = (b / 150) % 2 == 0;
+		let input: [f32; BLOCK] = core::array::from_fn(|_| if loud { amp * (2.0 * r.next() - 1.0) } else { 0.0 });
+		let (mut l, mut rr) = ([0.0; BLOCK], [0.0; BLOCK]);
+		f.process(&input, &mut l, &mut rr);
+		for n in 0..BLOCK {
+			for x in [l[n], rr[n]] {
+				h.add(x);
+				if x.is_finite() {
+					peak = peak.max(x.abs());
+				} else {
+					bad += 1;
+				}
+			}
+		}
+	}
+	(h.0, peak, bad)
+}
+
+fn all_on(f: &mut Fx) {
+	for (n, v) in [
+		("drive", 0.3),
+		("tilt", 0.4),
+		("phmix", 0.6),
+		("chmix", 0.5),
+		("chens", 0.5),
+		("trdepth", 0.5),
+		("dlmix", 0.3),
+		("rvmix", 0.3),
+		("width", 1.5),
+		("level", 0.8),
+	] {
+		f.set_param(idx(n), v);
+	}
+}
+
+fn fuzz(f: &mut Fx, _: usize, r: &mut Rng) {
+	for _ in 0..1 + (r.next() * 4.0) as i32 {
+		let i = (r.next() * NPARAM as f32) as usize % NPARAM;
+		f.set_param(i, fuzz_value(r, INFO[i].d.min, INFO[i].d.max));
+	}
+}
+
+/// the renders of the C++ fx.h this crate replaced (awva 1adc682, dsp/include/awva/fx.h through
+/// its adapter's x4 and x0.25, gcc -O2 -ffp-contract=off on x86-64): the same scenarios, the same
+/// hashes. Rust never contracts a multiply-add, so the board's renders are these too.
+#[test]
+fn renders_are_the_cpp_fx_bit_for_bit() {
+	let scen: [(&str, u64, &dyn Fn() -> u64); 10] = [
+		("defaults", 0x4738b430d58e45b1, &|| run(&mut Owned::new(48000), 1200, 1, 0.5, |_, _, _| {}).0),
+		("all_on", 0xd3c63281a9bcb8d1, &|| {
+			let mut f = Owned::new(48000);
+			all_on(&mut f);
+			run(&mut f, 1200, 2, 0.9, |_, _, _| {}).0
+		}),
+		("fuzz", 0xe05eda3aaa9ffcae, &|| run(&mut Owned::new(48000), 3000, 3, 1.0, fuzz).0),
+		("rate_11025", 0x48eeb5a52c846e7f, &|| {
+			let mut f = Owned::new(11025);
+			all_on(&mut f);
+			run(&mut f, 400, 4, 0.5, |_, _, _| {}).0
+		}),
+		("rate_44100", 0x981d1d40eed2cba4, &|| {
+			let mut f = Owned::new(44100);
+			all_on(&mut f);
+			run(&mut f, 400, 5, 0.5, |_, _, _| {}).0
+		}),
+		("rate_96000", 0x3f10ff1e7ee65ba0, &|| {
+			let mut f = Owned::new(96000);
+			all_on(&mut f);
+			run(&mut f, 400, 6, 0.5, |_, _, _| {}).0
+		}),
+		("rate_192000", 0xcbff31214dc27ece, &|| {
+			let mut f = Owned::new(192000);
+			all_on(&mut f);
+			run(&mut f, 400, 7, 0.5, |_, _, _| {}).0
+		}),
+		("delay_jumps", 0xfb72cfaecd915b1a, &|| {
+			let mut f = Owned::new(48000);
+			f.set_param(idx("dlmix"), 0.5);
+			f.set_param(idx("dlfb"), 0.8);
+			run(&mut f, 1500, 8, 0.7, |f, b, _| {
+				let odd = (b / 100) % 2 == 1;
+				if b % 100 == 0 {
+					f.set_param(idx("dltime"), if odd { 600.0 } else { 50.0 });
+				}
+				if b % 100 == 50 {
+					f.set_param(idx("dltime"), if odd { 590.0 } else { 60.0 });
+				}
+				if b % 37 == 0 {
+					f.set_param(idx("rvpre"), (b % 150) as f32);
+				}
+				if b % 53 == 0 {
+					f.set_param(idx("chdepth"), (b % 7) as f32 / 6.0);
+				}
+			})
+			.0
+		}),
+		("bypass_reset", 0x395e56fc14b2259a, &|| {
+			let mut f = Owned::new(48000);
+			all_on(&mut f);
+			run(&mut f, 1500, 9, 0.6, |f, b, _| {
+				if b % 200 == 100 {
+					f.set_param(idx("bypass"), 1.0);
+				}
+				if b % 200 == 160 {
+					f.set_param(idx("bypass"), 0.0);
+				}
+				if b == 700 {
+					f.reset();
+				}
+				if b == 900 {
+					for n in ["dlmix", "rvmix", "chmix"] {
+						f.set_param(idx(n), 0.0);
+					}
+				}
+				if b == 1000 {
+					all_on(f);
+				}
+			})
+			.0
+		}),
+		("loud", 0x8670bf8edbbd74bc, &|| {
+			let mut f = Owned::new(48000);
+			for (n, v) in [("drive", 1.0), ("level", 2.0), ("dlmix", 1.0), ("dlfb", 0.95), ("rvmix", 1.0), ("rvdecay", 15.0)] {
+				f.set_param(idx(n), v);
+			}
+			run(&mut f, 1200, 10, 8.0, |_, _, _| {}).0
+		}),
+	];
+	let mut wrong = Vec::new();
+	for (name, want, render) in scen {
+		let got = render();
+		if got != want {
+			wrong.push(std::format!("{name}: {got:#018x}, the C++ {want:#018x}"));
+		}
+	}
+	assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn parameters_and_their_writes() {
+	let mut f = Owned::new(48000);
+	let mut names = std::collections::BTreeSet::new();
+	assert!(param_desc(NPARAM).is_none() && f.param(NPARAM) == 0.0 && !f.set_param(NPARAM, 0.5));
+	for (i, p) in PARAMS.iter().enumerate() {
+		let d = param_desc(i).expect("a parameter");
+		assert!(names.insert(d.name), "{:?} twice", d.name);
+		assert!(d.min <= d.max && f.param(i) == d.def && d.def >= d.min && d.def <= d.max, "{:?}", d.name);
+		// SAFETY: the table's strings: constant, NUL-terminated
+		assert_eq!(unsafe { CStr::from_ptr(p.name) }, d.name);
+		assert_eq!((p.id, p.min, p.max, p.def, p.kind), (fnv1a(d.name.to_bytes()), d.min, d.max, d.def, d.kind as i32));
+		// SAFETY: as the name
+		assert_eq!(unsafe { CStr::from_ptr(p.label) }, d.text.label);
+		assert!(!d.text.label.is_empty() && !d.text.hover.is_empty() && p.icon.is_null());
+		let v0 = f.param(i);
+		assert!(!f.set_param(i, f32::NAN) && f.param(i) == v0 && written(i, f32::NAN).is_none());
+		assert_eq!(written(i, d.max + 100.0), Some(d.max));
+		assert!(f.set_param(i, d.max + 100.0) && f.param(i) == d.max);
+		assert!(f.set_param(i, d.min - 100.0) && f.param(i) == d.min);
+	}
+	for h in HEROES {
+		assert!(INFO.iter().any(|p| p.d.name == h), "{h:?} is a parameter");
+	}
+}
+
+#[test]
+fn random_writes_over_noise_and_silence_stay_finite_and_bounded() {
+	let mut f = Owned::new(48000);
+	let (_, peak, bad) = run(&mut f, 8 * 48000 / BLOCK, 7, 4.0, fuzz);
+	assert_eq!(bad, 0);
+	// the limiter's ceiling and the final clamp (4.5 at the engines' scale)
+	assert!(peak <= 4.5 * SCALE, "{peak}");
+	assert_eq!(f.guard_trips(), 0);
+}
+
+#[test]
+fn silence_in_silence_out_and_reset_keeps_the_parameters() {
+	let mut f = Owned::new(48000);
+	// every stage on: the longest tails
+	for i in 0..NPARAM {
+		let d = param_desc(i).expect("a parameter");
+		if d.kind == ParamKind::Continuous {
+			let v = f.param(i);
+			f.set_param(i, v + 0.3 * (d.max - v));
+		}
+	}
+	let want: Vec<f32> = (0..NPARAM).map(|i| f.param(i)).collect();
+	run(&mut f, 48000 / BLOCK, 3, 4.0, |_, _, _| {});
+	f.reset();
+	assert_eq!((0..NPARAM).map(|i| f.param(i)).collect::<Vec<_>>(), want);
+	let (_, peak, _) = run(&mut f, 48000 / BLOCK, 3, 0.0, |_, _, _| {});
+	assert!(peak < 2.5e-7, "{peak}");
+}
+
+#[test]
+fn instances_are_deterministic_and_independent() {
+	let (mut a, mut b) = (Owned::new(48000), Owned::new(48000));
+	let n = 2 * 48000 / BLOCK;
+	assert_eq!(run(&mut a, n, 5, 1.0, fuzz).0, run(&mut b, n, 5, 1.0, fuzz).0);
+	// interleaved with another instance playing something else: the same as alone
+	let (mut c, mut d, mut e) = (Owned::new(48000), Owned::new(48000), Owned::new(48000));
+	let (mut hc, mut he) = (Vec::new(), Vec::new());
+	for k in 0..n {
+		run(&mut d, 1, 99 + k as u32, 1.0, fuzz);
+		hc.push(run(&mut c, 1, 5, 1.0, fuzz).0);
+		he.push(run(&mut e, 1, 5, 1.0, fuzz).0);
+	}
+	assert_eq!(hc, he);
+}
+
+#[test]
+fn defaults_are_the_boards() {
+	// (chorus 0.25, a light plate: mix 0.15, 2 s; the others off; unity level and width)
+	let f = Owned::new(48000);
+	for (n, v) in [
+		("chmix", 0.25),
+		("rvmix", 0.15),
+		("rvdecay", 2.0),
+		("drive", 0.0),
+		("phmix", 0.0),
+		("trdepth", 0.0),
+		("dlmix", 0.0),
+		("level", 1.0),
+		("width", 1.0),
+		("bypass", 0.0),
+	] {
+		assert_eq!(f.param(idx(n)), v, "{n}");
+	}
+}
+
+/// the C ABI's header (component/include/awva_fx.h) gives the crate's numbers
+#[test]
+fn the_header_is_the_crates() {
+	let h = include_str!("../../../component/include/awva_fx.h");
+	let def = |name: &str| -> usize {
+		let l = h.lines().find(|l| l.starts_with(&std::format!("#define {name} "))).unwrap_or_else(|| panic!("{name}"));
+		l.split_whitespace().nth(2).and_then(|v| v.parse().ok()).unwrap_or_else(|| panic!("{l}"))
+	};
+	assert_eq!(def("AWVA_FX_BLOCK"), BLOCK);
+	assert_eq!(def("AWVA_FX_HOT_BYTES"), HOT_BYTES);
+	assert_eq!(def("AWVA_FX_STREAM_BYTES"), STREAM_BYTES);
+	assert_eq!(def("AWVA_FX_BULK_BYTES"), BULK_BYTES);
+	assert_eq!(def("AWVA_FX_ALIGN"), ALIGN);
+}

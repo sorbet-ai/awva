@@ -43,6 +43,7 @@ use crate::settings::Settings;
 use crate::spread::StepSpread;
 use crate::wav::WavWriter;
 use awva_host::abi::NSC_BLOCK;
+use awva_host::fx;
 use awva_host::paths::data_dir;
 use awva_host::{Ring, View, text};
 
@@ -115,6 +116,8 @@ impl Options {
 /// the UI thread's commands to the audio thread
 enum Cmd {
 	SetParam(usize, f32),
+	/// a master effect's value (as written: the effect's rule)
+	SetFx(usize, f32),
 	SetPreset(i32),
 	LoadText(String),
 	Mono(bool),
@@ -202,6 +205,7 @@ impl Shared {
 				self.generation.fetch_add(1, Ordering::SeqCst);
 			}
 			Cmd::Master(db) => p.safety.set_target_db(db),
+			Cmd::SetFx(k, v) => p.fx_values[k] = v,
 			Cmd::LoadText(t) => {
 				if let Some(i) = p.inst.as_mut() {
 					let _ = i.load_preset(t.as_bytes());
@@ -350,6 +354,8 @@ pub struct Core {
 	preset: i32,
 	mono: bool,
 	master_db: f32,
+	/// the master effects' values (the audio thread's player has them too)
+	fx_values: [f32; fx::COUNT],
 	lat_last: LatWindow,
 	probe_th: Option<JoinHandle<()>>,
 }
@@ -413,6 +419,7 @@ impl Core {
 			preset: -1,
 			mono: false,
 			master_db: START_DEFAULT_DB,
+			fx_values: fx::defaults(),
 			lat_last: LatWindow::default(),
 			probe_th: None,
 		};
@@ -465,10 +472,16 @@ impl Core {
 		}
 		self.audio = Some(audio);
 		let db = self.settings.master_db.map_or(START_DEFAULT_DB, |db| db.min(START_MAX_DB));
+		// the master effects as they were left (by name; one not there, or not a number: its default)
+		for (i, p) in fx::params().iter().enumerate() {
+			let v = self.settings.effects.get(text(p.name)).and_then(|&v| fx::written(i, v));
+			self.fx_values[i] = v.unwrap_or(p.def);
+		}
 		{
 			let mut a = self.shared.side();
 			a.rate = self.rate;
 			a.player.prepare(self.rate);
+			a.player.fx_values = self.fx_values;
 			a.player.safety.set_target_db(db);
 			a.player.safety.fade_in(0.300);
 		}
@@ -655,6 +668,16 @@ impl Core {
 		self.mono = on;
 		self.send(Cmd::Mono(on));
 	}
+	/// a master effect's value (the board's parameters, target 1 of its protocol), kept in the
+	/// settings (Settings::effects); Err: no such effect parameter, or NaN
+	pub fn set_fx(&mut self, i: usize, v: f32) -> Result<(), String> {
+		let w = fx::written(i, v).ok_or("no such effect parameter")?;
+		self.fx_values[i] = w;
+		self.send(Cmd::SetFx(i, w));
+		self.settings.effects.insert(text(fx::params()[i].name).to_string(), w);
+		self.save_settings();
+		Ok(())
+	}
 	/// every note off, the engine reset
 	pub fn panic(&mut self) {
 		self.send(Cmd::Panic);
@@ -716,6 +739,22 @@ impl Core {
 				})
 				.collect(),
 			mono: self.mono,
+			effects: fx::params()
+				.iter()
+				.zip(self.fx_values)
+				.map(|(p, v)| ParamInfo {
+					name: text(p.name).into(),
+					group: text(p.group).into(),
+					min: p.min as f64,
+					max: p.max as f64,
+					kind: p.kind,
+					def: p.def as f64,
+					value: v as f64,
+					label: text(p.label).into(),
+					hover: text(p.hover).into(),
+					icon: text(p.icon).into(),
+				})
+				.collect(),
 		})
 	}
 

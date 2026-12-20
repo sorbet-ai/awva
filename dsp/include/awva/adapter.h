@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
-// Adapter<Traits>: a voice engine written in the voice_<name>.h shape as a awva::VoiceEngine,
-// and EffectAdapter<Traits> for an effect in the fx.h shape. The engine header stays as it is; a
-// traits struct (engines/<name>.h) names its functions and declares what the engine reads, costs
+// Adapter<Traits>: a voice engine written in the voice_<name>.h shape as a awva::VoiceEngine. The
+// engine header stays as it is; a traits struct (engines/<name>.h) names its functions and declares what the engine reads, costs
 // and needs:
 //
 //   struct traits::<name> {
@@ -250,65 +249,6 @@ template <class T> struct Adapter {
 	static_assert(detail::length(T::short_name) >= 1 && detail::length(T::short_name) <= 6, "an engine declares a short name of 1 to 6 characters (traits short_name)");
 	static_assert(T::led != 0 && T::led <= 0xffffffu, "an engine declares its colour (traits led, 0xrrggbb, not 0)");
 };
-
-
-// An effect in the fx.h shape: struct traits::<name> {
-//     using Engine; using StreamMemory; using BulkMemory;
-//     static constexpr const char* name, *summary; static constexpr int inputs, outputs;
-//     static constexpr Cost cost;   // instructions per frame (COST_REFERENCE)
-//     static void init(Engine&, int sample_rate); static void process(Engine&, const float* const* in, float* const* out);
-// };
-template <class T> struct EffectAdapter {
-	using Traits = T;
-	using Native = typename T::Engine;
-	using StreamMemory = typename T::StreamMemory;
-	using BulkMemory = typename T::BulkMemory;
-	using Params = awva::EngineParams<Native>;
-	static_assert(PlainData<Native>, "an effect is plain data");
-
-
-	Native e;
-	int sample_rate;
-
-	void init(StreamMemory& f, BulkMemory& l, int sr) {
-		detail::attach(e, f, l);
-		T::init(e, sr);
-		sample_rate = sr;
-	}
-	void reset() {
-		detail::SavedParams<Native> saved;
-		saved.save(e);
-		T::init(e, sample_rate);
-		saved.restore(e);
-	}
-	// in and out at the output's scale (nominal +-1); inside, the effect runs at the engines' own
-	// scale (its drive, its limiter and its delay line's quantization are set for it): x 1 / OUTPUT_SCALE
-	// in, x OUTPUT_SCALE out, both exact
-	void process(const float* const* in, float* const* out) {
-		float buf[T::inputs][BLOCK];
-		const float* ins[T::inputs];
-		for (int c = 0; c < T::inputs; c++) {
-			for (int n = 0; n < BLOCK; n++) buf[c][n] = in[c][n] * (1.0f / OUTPUT_SCALE);
-			ins[c] = buf[c];
-		}
-		T::process(e, ins, out);
-		for (int c = 0; c < T::outputs; c++)
-			for (int n = 0; n < BLOCK; n++) out[c][n] *= OUTPUT_SCALE;
-	}
-
-	static constexpr int num_params = Params::count;
-	[[nodiscard]] static const ParamDesc* param_desc(int i) { return Params::desc(i); }
-	[[nodiscard]] float* param(int i) { return Params::ptr(e, i); }
-	[[nodiscard]] bool set_param(int i, float v) {
-		if (!awva::write_param(Params::desc(i), Params::ptr(e, i), v)) return false;
-		Params::changed(e, i);
-		return true;
-	}
-	static constexpr EffectInfo info = {T::name, T::summary, T::inputs, T::outputs, T::cost,
-	    detail::regions<Native, typename T::StreamMemory, typename T::BulkMemory>(), awva::EngineParams<typename T::Engine>::count,
-	    detail::heroes<T>()};
-};
-
 
 } // namespace awva
 

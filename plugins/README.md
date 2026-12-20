@@ -13,7 +13,7 @@
   - AU: MIDI 2.0 (the AU asks its host for it); MIDI 1.0 and MPE, which the system hands the AU as MIDI 2.0.
 
   A note plays on its own MIDI channel, with its own id, so any number of notes can overlap. The engine's voice allocator takes over the oldest voice when it runs out. Each CLAP note gets one NOTE_END, when the engine hands the note back.
-- **Output:** stereo; a mono engine is on both channels.
+- **Output:** stereo: the engine through the master effects (`rust/awva-fx`, the same as the board's: drive, phaser, chorus, tremolo, delay, plate reverb, width, level, limiter; at the board's defaults, a touch of chorus and a light plate), their parameters after the engine's and mono (module `effects/<group>`), kept in the state.
 - **Editor:** the awva app's screen, to `../app/DESIGN.md`: the presets, the hero knobs, every
   parameter, mono, light and dark. It is a child window of the host's (baseview: an HWND on Windows,
   an NSView on macOS, an X11 window on Linux, on a thread of its own there), painted on the CPU

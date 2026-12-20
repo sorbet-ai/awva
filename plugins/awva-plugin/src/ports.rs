@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //! The descriptive extensions: the audio and note ports, the parameters (the component's by their
-//! stable ids, and mono), the voice info, the tail, clap-wrapper's VST3 info, and the voice-controls
+//! stable ids, mono, and the master effects': awva-host fx), the voice info, the tail, clap-wrapper's VST3 info, and the voice-controls
 //! test extension (include/awva_plugin/voice_controls.h).
 use std::ffi::{CStr, c_void};
 use std::sync::atomic::Ordering;
@@ -17,7 +17,7 @@ use clack_plugin::utils::Cookie;
 use clap_sys::ext::tail::{CLAP_EXT_TAIL, clap_plugin_tail};
 
 use awva_host::abi::{NSC_PARAM_CONTINUOUS, NscGlobals, NscVoice};
-use awva_host::text;
+use awva_host::{fx, text};
 
 use crate::AwvaPlugin;
 use crate::plugin::{MONO_ID, MainThread};
@@ -87,7 +87,7 @@ fn strtod(t: &str) -> Option<f64> {
 
 impl PluginMainThreadParams for MainThread<'_> {
 	fn count(&self) -> u32 {
-		self.shared.num_params() as u32 + 1
+		(self.shared.num_params() + 1 + fx::COUNT) as u32
 	}
 	fn get_info(&self, index: u32, info: &mut ParamInfoWriter) {
 		let s = self.shared;
@@ -107,17 +107,29 @@ impl PluginMainThreadParams for MainThread<'_> {
 			});
 			return;
 		}
-		let Some(p) = params.get(i) else { return };
+		// after mono: the master effects', their module "effects/<group>"
+		let module;
+		let (p, id) = match params.get(i) {
+			Some(p) => {
+				module = text(p.group).to_string();
+				(p, p.id)
+			}
+			None => {
+				let Some(p) = fx::params().get(i - params.len() - 1) else { return };
+				module = format!("effects/{}", text(p.group));
+				(p, fx::id(i - params.len() - 1))
+			}
+		};
 		let stepped = if p.kind != NSC_PARAM_CONTINUOUS { ParamInfoFlags::IS_STEPPED } else { ParamInfoFlags::empty() };
 		// the label for people where the engine has one (its text; CLAP, VST3 and AU have no field
 		// for the hover text: the editor shows it), the name otherwise; the id stays the host's key
 		let label = text(p.label);
 		info.set(&ParamInfo {
-			id: ClapId::new(p.id),
+			id: ClapId::new(id),
 			flags: ParamInfoFlags::IS_AUTOMATABLE | stepped,
 			cookie: Cookie::empty(),
 			name: if label.is_empty() { text(p.name).as_bytes() } else { label.as_bytes() },
-			module: text(p.group).as_bytes(),
+			module: module.as_bytes(),
 			min_value: p.min as f64,
 			max_value: p.max as f64,
 			default_value: p.def as f64,
@@ -128,6 +140,9 @@ impl PluginMainThreadParams for MainThread<'_> {
 		if id.get() == MONO_ID {
 			return Some(s.mono_value());
 		}
+		if let Some(k) = fx::index_of(id.get()) {
+			return Some(crate::plugin::load_f32(&s.fx[k]) as f64);
+		}
 		s.index_of(id.get()).map(|i| s.value(i))
 	}
 	fn value_to_text(&self, id: ClapId, v: f64, w: &mut ParamDisplayWriter) -> std::fmt::Result {
@@ -136,8 +151,11 @@ impl PluginMainThreadParams for MainThread<'_> {
 		if id.get() == MONO_ID {
 			return w.write_str(if v >= 0.5 { "on" } else { "off" });
 		}
-		let i = s.index_of(id.get()).ok_or(std::fmt::Error)?;
-		if s.c().params()[i].kind != NSC_PARAM_CONTINUOUS { write!(w, "{}", v.round() as i64) } else { w.write_str(&g4(v)) }
+		let kind = match fx::index_of(id.get()) {
+			Some(k) => fx::params()[k].kind,
+			None => s.c().params()[s.index_of(id.get()).ok_or(std::fmt::Error)?].kind,
+		};
+		if kind != NSC_PARAM_CONTINUOUS { write!(w, "{}", v.round() as i64) } else { w.write_str(&g4(v)) }
 	}
 	fn text_to_value(&self, id: ClapId, t: &CStr) -> Option<f64> {
 		let t = t.to_str().ok()?;
@@ -145,7 +163,7 @@ impl PluginMainThreadParams for MainThread<'_> {
 			if t == "on" || t == "off" {
 				return Some(if t == "on" { 1.0 } else { 0.0 });
 			}
-		} else if self.shared.index_of(id.get()).is_none() {
+		} else if self.shared.index_of(id.get()).is_none() && fx::index_of(id.get()).is_none() {
 			return None;
 		}
 		strtod(t)
@@ -198,7 +216,9 @@ unsafe extern "C" fn tail_get(plugin: *const clap_plugin) -> u32 {
 	unsafe {
 		PluginWrapper::<AwvaPlugin>::handle(plugin, |p| {
 			let s = p.shared();
-			Ok((s.d().tail_seconds as f64 * s.sr.load(Ordering::Acquire) as f64).ceil() as u32)
+			// the engine's, then the master effects' at their values now
+			let t = s.d().tail_seconds as f64 + fx::tail_seconds(&s.fx_values()) as f64;
+			Ok((t * s.sr.load(Ordering::Acquire) as f64).ceil() as u32)
 		})
 	}
 	.unwrap_or(0)

@@ -8,7 +8,7 @@
 namespace awva::sdk {
 
 Shell::Shell(const EngineEntry& engine, const HostConfig& host, bool fx) :
-    engine_(engine), fx_(fx_effect()),
+    engine_(engine),
     midi_(std::make_unique<TimedMidi>(HostConfig{host.sample_rate, host.control_hz, std::min(host.voices, engine.info->max_voices)})),
     sr_(host.sample_rate), nv_(std::min(host.voices, engine.info->max_voices)), fx_on_(fx), vc_(static_cast<size_t>(nv_), note_at_rest),
     g_(dsp::instrument_at_rest) {
@@ -54,9 +54,7 @@ void Shell::render_block() {
 	float* const eo[1] = {mono_};
 	engine_.process(vc_.data(), g_, eo);
 	if (fx_on_) {
-		const float* const in[1] = {mono_};
-		float* const out[2] = {l_, r_};
-		fx_.process(in, out);
+		fx_.process(mono_, l_, r_);
 	} else {
 		std::copy(std::begin(mono_), std::end(mono_), l_);
 		std::copy(std::begin(mono_), std::end(mono_), r_);

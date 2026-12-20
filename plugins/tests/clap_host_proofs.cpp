@@ -44,7 +44,7 @@ int perf_test(const char* ref_path) {
 		const std::vector<float> out = play({}, ref.size(), block, 48000, false, &src);
 		size_t first = 0;
 		double peak = 0;
-		const size_t bad = differ(out, ref, &first, &peak);
+		const size_t bad = differ(out, ref, 48000, &first, &peak);
 		char what[320];
 		std::snprintf(what, sizeof what, "default performance, %d voices, host blocks %s: %zu frames (peak %.3f) bit for bit awva_render --ftz's",
 		    nv, blocks_name(block).c_str(), ref.size(), peak);
@@ -79,7 +79,7 @@ int midifile_test(const char* mid, const char* ref_path, int rate) {
 		const std::vector<float> out = play(events, ref.size(), block, rate);
 		size_t first = 0;
 		double peak = 0;
-		const size_t bad = differ(out, ref, &first, &peak);
+		const size_t bad = differ(out, ref, rate, &first, &peak);
 		char what[320];
 		std::snprintf(what, sizeof what, "MIDI file (%zu events), %d Hz, host blocks %s: %zu frames (peak %.3f) bit for bit awva_render --ftz --midi's",
 		    m.events.size(), rate, blocks_name(block).c_str(), ref.size(), peak);
@@ -148,7 +148,7 @@ std::vector<Timed> as_clap(const std::vector<Ev>& perf, bool midi1) {
 	}
 	return v;
 }
-// the component library, block by block, each event at its frame
+// the component library, block by block, each event at its frame (frames, to its last block's end)
 std::vector<float> render_component(const nsc_component& c, const std::vector<Ev>& perf, uint64_t frames, int rate, int nv, bool mono) {
 	nsc_instance in;
 	const nsc_config cfg = {rate, 0, nv};
@@ -167,8 +167,7 @@ std::vector<float> render_component(const nsc_component& c, const std::vector<Ev
 		out.insert(out.end(), buf[0], buf[0] + NSC_BLOCK);
 	}
 	nsc_instance_free(&in);
-	out.resize(frames);
-	return out;
+	return out; // (whole blocks: the master effects' look-ahead, expressive.h differ)
 }
 
 int ump_test(const char* lib_path) {
@@ -190,7 +189,7 @@ int ump_test(const char* lib_path) {
 					const std::vector<float> out = play(events, frames, block, rate, mono);
 					size_t first = 0;
 					double peak = 0;
-					const size_t bad = differ(out, ref, &first, &peak);
+					const size_t bad = differ(out, ref, rate, &first, &peak);
 					char what[256];
 					std::snprintf(what, sizeof what, "%s dialect, %s, %d Hz, host blocks %s: %llu frames (peak %.3f) bit for bit the component's",
 					    midi1 ? "MIDI (1.0)" : "MIDI2 (MIDI 2.0)", mono ? "mono" : "polyphonic", rate, blocks_name(block).c_str(),
@@ -225,8 +224,8 @@ std::vector<Timed> clap_midi(const std::vector<expressive::Event>& perf) {
 	return v;
 }
 // one comparison: the output against the reference, bit for bit
-void expect_ref(const std::vector<float>& out, const std::vector<float>& ref, const std::string& what) {
-	const expressive::Diff d = expressive::differ(out, ref);
+void expect_ref(const std::vector<float>& out, const std::vector<float>& ref, int rate, const std::string& what) {
+	const expressive::Diff d = expressive::differ(out, ref, rate);
 	char line[400];
 	std::snprintf(line, sizeof line, "%s: %zu frames (peak %.3f) bit for bit awva_render --ftz --ump's", what.c_str(), ref.size(), d.peak);
 	check(!ref.empty() && d.bad == 0 && d.peak > 0.001, line);
@@ -251,9 +250,9 @@ int expressive_test(const char* lib_path, const std::string& dir, int rate) {
 	const std::vector<Timed> as_notes = clap_notes(note), as_ump = clap_ump(ump(note)), as_midi = clap_midi(mp);
 	for (const int block : {256, 1, 33, 0}) {
 		const std::string b = std::to_string(rate) + " Hz, host blocks " + blocks_name(block);
-		expect_ref(play(as_notes, ref_note.size(), block, rate), ref_note, "per-note: CLAP notes, pressure, tuning, brightness expressions, " + b);
-		expect_ref(play(as_ump, ref_note.size(), block, rate), ref_note, "per-note: MIDI 2.0 (MIDI2 dialect), " + b);
-		expect_ref(play(as_midi, ref_mpe.size(), block, rate), ref_mpe, "MPE: MIDI 1.0 (MIDI dialect), " + b);
+		expect_ref(play(as_notes, ref_note.size(), block, rate), ref_note, rate, "per-note: CLAP notes, pressure, tuning, brightness expressions, " + b);
+		expect_ref(play(as_ump, ref_note.size(), block, rate), ref_note, rate, "per-note: MIDI 2.0 (MIDI2 dialect), " + b);
+		expect_ref(play(as_midi, ref_mpe.size(), block, rate), ref_mpe, rate, "MPE: MIDI 1.0 (MIDI dialect), " + b);
 	}
 	// (each dimension reaches the engine: without it the output differs)
 	for (const Kind k : {kPressure, kTuning, kBrightness}) {

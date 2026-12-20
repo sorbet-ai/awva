@@ -1,15 +1,15 @@
 # SPDX-FileCopyrightText: 2026 Sorbet AI
 # SPDX-License-Identifier: Apache-2.0
 # awva_dsp: the engine contract in C++ and the DSP shared with C++ (no HAL, no libm calls, no heap,
-# no globals): what an embedded host builds its own engine with (the firmware's strisy), the master
-# effects, and the MIDI side's headers the SDK and the hosts include. Header only on purpose: an
+# no globals): what an embedded host builds its own engine with (the firmware's strisy), and the
+# MIDI side's headers the SDK and the hosts include. Header only on purpose: an
 # engine is static inline and compiles into the one translation unit that runs it.
-#   awva/engine.h           the contract: VoiceEngine, Effect, NoteControls, EngineInfo
+#   awva/engine.h           the contract: VoiceEngine, NoteControls, EngineInfo
 #   awva/adapter.h          an engine header in the adapter's shape (namespace <name>: Engine, its functions) as a VoiceEngine
 #   awva/engine_set.h       a compile-time set of engines (a host that switches between them)
-#   awva/effects/fx.h       the master effects as an Effect: awva::dsp::effects::fx
 #   awva/{controls,params,dspmath,svf}.h   the shared helpers
-# awva's engines are Rust (../rust/engines/<name>, components: awva-rs, rust/awva_rust.cmake).
+# awva's engines are Rust (../rust/engines/<name>, components: awva-rs, rust/awva_rust.cmake), and so
+# are the master effects (../rust/awva-fx, their C ABI ../component/include/awva_fx.h).
 add_library(awva_dsp INTERFACE)
 add_library(awva::dsp ALIAS awva_dsp)
 target_include_directories(awva_dsp INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include")

@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 use awva_host::abi::NscDesc;
-use awva_host::{Component, Instance, Ring};
+use awva_host::{Component, Instance, Ring, fx};
 use clack_extensions::params::{HostParams, ParamRescanFlags};
 use clack_plugin::prelude::*;
 
@@ -78,6 +78,9 @@ pub struct Shared<'a> {
 	pub next_token: AtomicI32,
 	/// the test extension's voice source (voice_controls.h), set while inactive
 	pub source: Mutex<Option<VoiceSource>>,
+	/// the master effects' values (awva-host's fx: the board's parameters), by index: the plugin
+	/// keeps them here for every thread, the audio thread's effect takes the ones that changed
+	pub fx: Box<[AtomicU32]>,
 }
 
 impl<'a> PluginShared<'a> for Shared<'a> {}
@@ -104,6 +107,7 @@ impl<'a> Shared<'a> {
 			gui_preset: AtomicI32::new(-1),
 			next_token: AtomicI32::new(0),
 			source: Mutex::new(None),
+			fx: fx::defaults().iter().map(|&v| AtomicU32::new(v.to_bits())).collect(),
 			inst,
 		}
 	}
@@ -177,8 +181,22 @@ impl<'a> Shared<'a> {
 	pub fn output_now(&self) -> f32 {
 		self.out_index.map_or(1.0, |i| self.value(i) as f32)
 	}
+	/// the master effects' values now
+	pub fn fx_values(&self) -> [f32; fx::COUNT] {
+		std::array::from_fn(|i| load_f32(&self.fx[i]))
+	}
+	/// an effect's value, by the effect's write rule (NaN: not written)
+	pub fn set_fx(&self, i: usize, v: f32) {
+		if let Some(w) = fx::written(i, v) {
+			store_f32(&self.fx[i], w);
+		}
+	}
 	/// a parameter change (the audio thread, or the main thread while inactive)
 	pub fn param(&self, id: u32, value: f64) {
+		if let Some(k) = fx::index_of(id) {
+			self.set_fx(k, value as f32);
+			return;
+		}
 		if id == MONO_ID {
 			let on = value >= 0.5;
 			self.mono.store(on, Ordering::Release);

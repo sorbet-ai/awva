@@ -157,8 +157,8 @@ std::vector<float> play(const std::vector<expressive::Event>& perf, Path path, u
 }
 std::string blocks_name(int b) { return b > 0 ? std::to_string(b) : std::string("random 1..1024"); }
 
-void expect_ref(const std::vector<float>& out, const std::vector<float>& ref, const std::string& what) {
-	const expressive::Diff d = expressive::differ(out, ref);
+void expect_ref(const std::vector<float>& out, const std::vector<float>& ref, int rate, const std::string& what) {
+	const expressive::Diff d = expressive::differ(out, ref, rate);
 	char line[400];
 	std::snprintf(line, sizeof line, "%s: %zu frames (peak %.3f) bit for bit awva_render --ftz --ump's", what.c_str(), ref.size(), d.peak);
 	check(!ref.empty() && d.bad == 0 && d.peak > 0.001, line);
@@ -187,9 +187,9 @@ int expressive_test(const std::string& dir, int rate) {
 	const std::vector<Event> note = per_note(rate), mp = mpe(rate);
 	for (const int block : {128, 1, 33, 0}) {
 		const std::string b = r + " Hz, render cycles " + blocks_name(block);
-		expect_ref(play(note, Path::midi2_list, ref_note.size(), block, rate), ref_note, "per-note: MIDI 2.0 event lists, " + b);
-		expect_ref(play(mp, Path::midi1, ref_mpe.size(), block, rate), ref_mpe, "MPE: MIDI 1.0 (MusicDeviceMIDIEvent), as MIDI 2.0, " + b);
-		expect_ref(play(mp, Path::midi1_list, ref_mpe.size(), block, rate), ref_mpe, "MPE: MIDI 1.0 event lists, as MIDI 2.0, " + b);
+		expect_ref(play(note, Path::midi2_list, ref_note.size(), block, rate), ref_note, rate, "per-note: MIDI 2.0 event lists, " + b);
+		expect_ref(play(mp, Path::midi1, ref_mpe.size(), block, rate), ref_mpe, rate, "MPE: MIDI 1.0 (MusicDeviceMIDIEvent), as MIDI 2.0, " + b);
+		expect_ref(play(mp, Path::midi1_list, ref_mpe.size(), block, rate), ref_mpe, rate, "MPE: MIDI 1.0 event lists, as MIDI 2.0, " + b);
 	}
 	return 0;
 }

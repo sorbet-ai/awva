@@ -21,4 +21,7 @@ for d in engines/*/; do
   cargo clippy -p "$e" --features module --target thumbv7em-none-eabi --locked --offline -j "$jobs" -- -D warnings
   cargo rustc -p "$e" --release --features module --target thumbv7em-none-eabi --crate-type staticlib --locked --offline -j "$jobs"
 done
-echo "ci/rust.sh: the engines in Rust are clean, their tests pass, their board modules build"
+# the master effects as the firmware links them
+cargo clippy -p awva-fx --features board --target thumbv7em-none-eabi --locked --offline -j "$jobs" -- -D warnings
+cargo rustc -p awva-fx --release --features board --target thumbv7em-none-eabi --crate-type staticlib --locked --offline -j "$jobs"
+echo "ci/rust.sh: the engines and the effects in Rust are clean, their tests pass, their board libraries build"

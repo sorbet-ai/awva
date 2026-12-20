@@ -14,8 +14,8 @@ Ways to host and play them:
 
 | | |
 |---|---|
-| `dsp/` | the C++ kit for an embedded host's own engine (the firmware's strisy), header only: the contract (`engine.h`), the shared helpers, the UMP decoder, the voice allocator, mono (the player), the preset format (`preset.h`), the master effects (`effects/fx.h`); awva's engines are Rust (`rust/`) |
-| `rust/` | the engines in Rust (`sine`, `reed`, `modal`, `va`, `clarinet`, `brass`, `ep`, `accordion`, `wind` and `bowed`), each one `no_std` crate built as a board module and as the PC's component: [docs/rust.md](docs/rust.md); and the engine package (`awva-package`: its reader, checks and writer, the packager): [docs/packages.md](docs/packages.md) |
+| `dsp/` | the C++ kit for an embedded host's own engine (the firmware's strisy), header only: the contract (`engine.h`), the shared helpers, the UMP decoder, the voice allocator, mono (the player), the preset format (`preset.h`); awva's engines are Rust (`rust/`) |
+| `rust/` | the engines in Rust (`sine`, `reed`, `modal`, `va`, `clarinet`, `brass`, `ep`, `accordion`, `wind` and `bowed`), each one `no_std` crate built as a board module and as the PC's component; the master effects after an engine (`awva-fx`: drive, phaser, chorus, tremolo, delay, plate reverb, limiter), the same on a board and in every host, with a C ABI (`component/include/awva_fx.h`): [docs/rust.md](docs/rust.md); and the engine package (`awva-package`: its reader, checks and writer, the packager): [docs/packages.md](docs/packages.md) |
 | `sdk/` | one library per engine, the contract suite, the renderer (`awva_render`), the docs generator (`awva_docs`), the shell, MIDI files |
 | `presets/` | the factory presets, one file each: `<engine>/NN-<name>.preset.json` (below) |
 | `docs/` | the engines' reference pages and how they work, and playing them with MIDI 2.0 and MPE: [docs/README.md](docs/README.md) |

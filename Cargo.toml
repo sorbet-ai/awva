@@ -6,8 +6,9 @@
 # are a workspace of their own, with no version: they build for the board too, with no dependency
 # outside it (rust/Cargo.toml).
 #   host/                  awva-host: a component as a host has it (nsc.h): its descriptor, an
-#                          instance played in 32-frame blocks, the parameters as people see them;
-#                          the plugins and the app are built on it, so they play the same
+#                          instance played in 32-frame blocks, the master effects after it
+#                          (awva-fx), the parameters as people see them; the plugins and the app
+#                          are built on it, so they play the same
 #   plugins/awva-plugin    the plugins: any engine's component as a CLAP (clack), its editor
 #                          (baseview, tiny-skia); clap-wrapper makes the VST3 and the AU
 #                          (plugins/README.md)
@@ -30,6 +31,7 @@ publish = false
 [workspace.dependencies]
 awva-component = { path = "rust/awva-component" }
 awva-package = { path = "rust/awva-package" }
+awva-fx = { path = "rust/awva-fx" }
 awva-host = { path = "host" }
 clap-sys = "=0.5.0"
 # GPUI, pinned to one commit of its repository (main, 2026-12-18): 0.3.0 wakes an idle window on

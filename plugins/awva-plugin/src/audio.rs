@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The audio thread (the plugin active): CLAP notes, their expressions, MIDI 1.0 and MIDI 2.0 as
 //! UMP into the instance's blocks (awva-host's: each event waits for its 32-frame block, played out
-//! at any host block size); the NOTE_ENDs the component hands back; parameter values at their time.
+//! at any host block size); the NOTE_ENDs the component hands back; parameter values at their time;
+//! each block through the master effects (awva-host's fx, at the values the plugin keeps).
 use std::sync::atomic::Ordering;
 
 use clack_extensions::params::PluginAudioProcessorParams;
@@ -18,6 +19,7 @@ use clap_sys::events::{
 use awva_host::Blocks;
 use awva_host::abi::{NscGlobals, NscVoice};
 use awva_host::blocks::QUIET;
+use awva_host::fx::Fx;
 
 use crate::plugin::{MainThread, Shared};
 use crate::ports::VoiceSource;
@@ -63,6 +65,8 @@ pub struct Audio<'a> {
 	g: NscGlobals,
 	/// frames since anything happened (an event, a change, a sound): it sleeps once it is settled
 	quiet: u64,
+	/// the master effects after the engine
+	fx: Fx,
 }
 
 /// the notes the component handed back since the last block: their NOTE_END, at frame t of the call
@@ -191,7 +195,7 @@ impl<'a> Audio<'a> {
 		// SAFETY: the host's two channels: distinct buffers of frames_count frames (process() checked)
 		let (l, r) =
 			unsafe { (std::slice::from_raw_parts_mut(l.add(from as usize), n), std::slice::from_raw_parts_mut(r.add(from as usize), n)) };
-		let (s, notes, source, vc, g) = (self.s, &mut self.notes, self.source, &mut self.vc, &mut self.g);
+		let (s, notes, source, vc, g, fx) = (self.s, &mut self.notes, self.source, &mut self.vc, &mut self.g, &mut self.fx);
 		self.blocks.play(l, r, |i, block, events, buf| {
 			if let Some(src) = source {
 				// SAFETY: the test host's callback, with nv voices to fill (voice_controls.h)
@@ -202,6 +206,8 @@ impl<'a> Audio<'a> {
 				s.inst.process(events, buf);
 				ended_notes(s, notes, from + i as u32, out);
 			}
+			fx.sync(&s.fx_values());
+			fx.process(buf);
 		});
 	}
 	/// nothing can sound until the host's next event: no event waits for its block, the engine is
@@ -253,6 +259,7 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 			// SAFETY: as vc
 			g: unsafe { std::mem::zeroed::<NscGlobals>() },
 			quiet: 0,
+			fx: Fx::new(new_sr),
 		};
 		s.active.store(true, Ordering::Release);
 		Ok(a)
@@ -327,6 +334,7 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 
 	fn reset(&mut self) {
 		self.s.inst.reset();
+		self.fx.reset();
 		self.clear();
 		self.quiet = 0;
 	}

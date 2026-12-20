@@ -5,6 +5,9 @@
 # (an embedded host builds them offline), no version of their own (awva's is the hosts' workspace's,
 # ../Cargo.toml), awva's one toolchain (../rust-toolchain.toml).
 #   awva-dsp         the engines' shared helpers: controls, parameters, the numeric helpers
+#   awva-fx          the master effects after an engine (the board's and every host's): with the
+#                    feature "board" a static library the firmware links (thumbv7em-none-eabi), with
+#                    "abi" their C ABI (component/include/awva_fx.h) in awva-rs
 #   awva-component   an engine as an nsc_component (component/include/nsc/nsc.h, ABI 8): the
 #                    embedded profile (a board module's) and, with the feature "pc", the MIDI side
 #                    and the preset files (a PC's)
@@ -16,7 +19,7 @@
 #                    into the component libraries, the SDK and the hosts)
 [workspace]
 resolver = "3"
-members = ["awva-dsp", "awva-component", "awva-package", "engines/accordion", "engines/bowed", "engines/brass", "engines/clarinet", "engines/ep", "engines/modal", "engines/reed", "engines/sine", "engines/va", "engines/wind", "awva-rs"]
+members = ["awva-dsp", "awva-component", "awva-package", "awva-fx", "engines/accordion", "engines/bowed", "engines/brass", "engines/clarinet", "engines/ep", "engines/modal", "engines/reed", "engines/sine", "engines/va", "engines/wind", "awva-rs"]
 
 [workspace.package]
 edition = "2024"

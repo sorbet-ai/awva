@@ -49,6 +49,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "awva-fx"
+version = "0.0.0"
+dependencies = [
+ "awva-component",
+ "awva-dsp",
+]
+
+[[package]]
 name = "awva-modal"
 version = "0.0.0"
 dependencies = [
@@ -78,6 +86,7 @@ dependencies = [
  "awva-brass",
  "awva-clarinet",
  "awva-ep",
+ "awva-fx",
  "awva-modal",
  "awva-reed",
  "awva-sine",

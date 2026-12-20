@@ -1,0 +1,167 @@
+// SPDX-FileCopyrightText: 2026 Sorbet AI
+// SPDX-License-Identifier: Apache-2.0
+//! The master effects after the engine (awva-fx: the board's own), as every host plays them: the
+//! engine's block (mono, on both channels) in, stereo out, subnormals flushed as the component
+//! flushes its own. Their parameters are the board's (its parameter target 1): the same names,
+//! ranges and defaults, so a sound is the same on the board, in the app and in a DAW.
+//!
+//! A host keeps the values it shows itself (values(), set()): the audio thread's Fx applies the
+//! ones that changed before its next block (sync), so no other thread reads the effect.
+use awva_component::abi::{NSC_BLOCK, NscParam, fnv1a};
+use awva_component::denormals::ScopedNoDenormals;
+
+use crate::blocks::QUIET;
+use awva_fx::{Bulk, Stream};
+
+/// the effects' parameters
+pub const COUNT: usize = awva_fx::NPARAM;
+
+/// their descriptions (nsc_param: a label and a hover text, no icon)
+pub fn params() -> &'static [NscParam] {
+	&awva_fx::PARAMS
+}
+
+/// a parameter's index by its name
+pub fn named(name: &str) -> Option<usize> {
+	params().iter().position(|p| crate::text(p.name) == name)
+}
+
+/// a parameter's id among a host's others: FNV-1a of "fx." and its name (an engine's are its
+/// names' own, so they never meet one: the plugins' tests check); nothing allocated
+pub fn id(i: usize) -> u32 {
+	let mut h = fnv1a(b"fx.");
+	for &b in crate::text(params()[i].name).as_bytes() {
+		h = (h ^ b as u32).wrapping_mul(16777619);
+	}
+	h
+}
+
+/// a parameter's index by its id
+pub fn index_of(id: u32) -> Option<usize> {
+	(0..COUNT).find(|&i| self::id(i) == id)
+}
+
+/// the value a write leaves (the effect's write rule); None: none (NaN, no parameter i)
+pub fn written(i: usize, v: f32) -> Option<f32> {
+	awva_fx::written(i, v)
+}
+
+/// every parameter's default
+pub fn defaults() -> [f32; COUNT] {
+	core::array::from_fn(|i| params()[i].def)
+}
+
+/// how long the effects ring after their input stops at these values, s: until their output is
+/// under blocks::QUIET (600 dB down, where a host may let an instance sleep). The plate's decay is
+/// its time to 60 dB, so ten of them (and a margin), with its pre-delay; the echoes until fb^n is
+/// that far down (a loop of 2T loses fb^2); and 2 s for the rest (the filters, the DC blocker, the
+/// limiter's look-ahead)
+pub fn tail_seconds(v: &[f32; COUNT]) -> f32 {
+	let at = |n: &str| named(n).map_or(0.0, |i| v[i]);
+	let mut t = 2.0f32;
+	if at("bypass") >= 0.5 {
+		return t;
+	}
+	if at("rvmix") > 0.0 {
+		t += 10.5 * at("rvdecay") + at("rvpre") * 0.001;
+	}
+	if at("dlmix") > 0.0 {
+		let fb = at("dlfb").max(1e-3);
+		t += at("dltime") * 0.001 * (QUIET.ln() / fb.ln());
+	}
+	t
+}
+
+/// The effects and their regions, owned: the audio thread's
+pub struct Fx {
+	fx: Box<awva_fx::Fx>,
+	stream: Box<Stream>,
+	bulk: Box<Bulk>,
+	applied: [f32; COUNT],
+}
+
+/// at 48 kHz (a host sets its rate with init)
+impl Default for Fx {
+	fn default() -> Self {
+		Fx::new(48000)
+	}
+}
+
+impl Fx {
+	/// from silence at a rate, every parameter at its default
+	pub fn new(rate: i32) -> Fx {
+		// SAFETY: plain data, valid when zero-filled (the effect's contract)
+		let (fx, stream, bulk) =
+			unsafe { (Box::new_zeroed().assume_init(), Box::new_zeroed().assume_init(), Box::new_zeroed().assume_init()) };
+		let mut f = Fx { fx, stream, bulk, applied: defaults() };
+		f.init(rate);
+		f
+	}
+	/// from silence at a rate, every parameter at its default (the regions stay the effect's: they
+	/// live as long as it)
+	pub fn init(&mut self, rate: i32) {
+		// SAFETY: the regions are this value's, as long as the effect
+		unsafe { self.fx.init(&mut *self.stream, &mut *self.bulk, rate) };
+		self.applied = defaults();
+	}
+	/// back to silence, the values kept
+	pub fn reset(&mut self) {
+		self.fx.reset();
+	}
+	/// the values that changed since the last call written into the effect (each glides there, as
+	/// the board's writes do)
+	pub fn sync(&mut self, values: &[f32; COUNT]) {
+		for (i, (&v, a)) in values.iter().zip(self.applied.iter_mut()).enumerate() {
+			if v.to_bits() != a.to_bits() {
+				self.fx.set_param(i, v);
+				*a = v;
+			}
+		}
+	}
+	/// one block: the engine's (its first channel) through the effects into both channels
+	pub fn process(&mut self, out: &mut [[f32; NSC_BLOCK]; 2]) {
+		let _ftz = ScopedNoDenormals::new(true); // (as the component's process: the reverb's tail never slows the CPU)
+		let input = out[0];
+		let [l, r] = out;
+		self.fx.process(&input, l, r);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn ids_names_and_the_write_rule() {
+		assert_eq!(params().len(), COUNT);
+		for i in 0..COUNT {
+			assert_eq!(index_of(id(i)), Some(i));
+			assert_eq!(id(i), fnv1a(format!("fx.{}", crate::text(params()[i].name)).as_bytes()));
+			assert_eq!(named(crate::text(params()[i].name)), Some(i));
+		}
+		let rv = named("rvmix").expect("rvmix");
+		assert_eq!(written(rv, 7.0), Some(1.0));
+		assert_eq!(written(rv, f32::NAN), None);
+		// (the plate's 2 s to 60 dB, ten times over)
+		assert!(tail_seconds(&defaults()) > 20.0 && tail_seconds(&defaults()) < 30.0, "{}", tail_seconds(&defaults()));
+	}
+
+	#[test]
+	fn a_value_set_plays_and_defaults_are_the_boards() {
+		let (mut a, mut b) = (Fx::new(48000), Fx::new(48000));
+		let mut v = defaults();
+		v[named("rvmix").expect("rvmix")] = 0.0;
+		b.sync(&v);
+		let (mut ba, mut bb) = ([[0.0; NSC_BLOCK]; 2], [[0.0; NSC_BLOCK]; 2]);
+		let mut differ = false;
+		for k in 0..200 {
+			let x = if k < 50 { 0.5 } else { 0.0 };
+			ba[0] = [x; NSC_BLOCK];
+			bb[0] = [x; NSC_BLOCK];
+			a.process(&mut ba);
+			b.process(&mut bb);
+			differ |= ba != bb;
+		}
+		assert!(differ, "the reverb's level changes the sound");
+	}
+}

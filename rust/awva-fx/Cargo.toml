@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 Sorbet AI
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "awva-fx"
+description = "the master effects after an engine: drive, phaser, chorus, tremolo, delay, plate reverb, limiter (no_std)"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# the board's: cargo rustc --crate-type staticlib --features board --target thumbv7em-none-eabi (the
+# firmware links it into its image); the PC's C and C++ programs: through awva-rs (feature abi);
+# the Rust hosts (awva-host): this rlib
+crate-type = ["rlib"]
+
+[features]
+# the C ABI (component/include/awva_fx.h): awva_fx_info, awva_fx_init, awva_fx_process, ...
+abi = []
+# the board's static library: the C ABI and a panic handler that traps
+board = ["abi"]
+
+[dependencies]
+awva-dsp = { path = "../awva-dsp" }
+awva-component = { path = "../awva-component" }

@@ -310,8 +310,8 @@ bool same_bits(const std::vector<float>& a, const std::vector<float>& b) {
 }
 
 // --- expressive ----------------------------------------------------------------------------------------
-void expect_ref(const std::vector<float>& out, const std::vector<float>& ref, const std::string& what) {
-	const expressive::Diff d = expressive::differ(out, ref);
+void expect_ref(const std::vector<float>& out, const std::vector<float>& ref, int rate, const std::string& what) {
+	const expressive::Diff d = expressive::differ(out, ref, rate);
 	char line[400];
 	std::snprintf(line, sizeof line, "%s: %zu frames (peak %.3f) bit for bit awva_render --ftz --ump's", what.c_str(), ref.size(), d.peak);
 	check(!ref.empty() && d.bad == 0 && d.peak > 0.001, line);
@@ -360,8 +360,8 @@ int expressive_test(const char* lib_path, const std::string& dir, int rate) {
 	const std::vector<Event> note = per_note(rate), mp = mpe(rate);
 	for (const int block : {128, 1, 33, 0}) {
 		const std::string b = r + " Hz, host blocks " + blocks_name(block, 400);
-		expect_ref(play_new(note, ref_note.size(), block, rate), ref_note, "per-note: VST3 notes, poly pressure, tuning and brightness note expressions, " + b);
-		expect_ref(play_new(mp, ref_mpe.size(), block, rate), ref_mpe, "MPE: VST3 notes, the channels' bend, pressure and CC74 (IMidiMapping), " + b);
+		expect_ref(play_new(note, ref_note.size(), block, rate), ref_note, rate, "per-note: VST3 notes, poly pressure, tuning and brightness note expressions, " + b);
+		expect_ref(play_new(mp, ref_mpe.size(), block, rate), ref_mpe, rate, "MPE: VST3 notes, the channels' bend, pressure and CC74 (IMidiMapping), " + b);
 	}
 	for (const Kind k : {kPressure, kTuning, kBrightness}) {
 		std::vector<Event> without;

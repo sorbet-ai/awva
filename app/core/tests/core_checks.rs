@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use awva_core::awva_host::abi::NSC_ABI;
 use awva_core::awva_host::paths::cache_dir;
-use awva_core::awva_host::{Component, text};
+use awva_core::awva_host::{Component, fx, text};
 use awva_core::catalog::{AWVA_COMMIT, Catalog, host_tag};
 use awva_core::instance::Instance;
 use awva_core::nsc;
@@ -434,6 +434,9 @@ fn held_note_rms(builtin: &Path, scratch: &Path, sim_db: Option<f64>, name: &str
 	}
 	let mut core = start(o);
 	core.select_engine("builtin:sine").expect("sine plays");
+	// (the master effects bypassed, a held sine is a sine: their chorus and plate would move the
+	// level with where the note falls against their LFOs)
+	core.set_fx(fx::named("bypass").expect("bypass"), 1.0).expect("the effects bypassed");
 	core.set_master_db(-6.0);
 	core.ump(&[0x4090_3c00, 0xc000_0000]); // (MIDI 2.0 Note On, key 60)
 	std::thread::sleep(Duration::from_millis(1500));

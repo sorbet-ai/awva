@@ -16,7 +16,7 @@ use clack_extensions::state::PluginStateImpl;
 use clack_plugin::prelude::*;
 use clack_plugin::stream::{InputStream, OutputStream};
 
-use awva_host::{Component, Instance, cstr, text};
+use awva_host::{Component, Instance, cstr, fx, text};
 
 use crate::plugin::{MainThread, VENDOR};
 
@@ -68,7 +68,13 @@ impl MainThread<'_> {
 		let title = usize::try_from(f).ok().and_then(|f| s.c().presets().get(f)).map_or(s.c().name(), |p| text(p.name));
 		let Ok(Value::Object(mut sound)) = serde_json::from_slice(&s.inst.save_preset(title)) else { return Vec::new() };
 		let output = s.out_index.map_or(1.0, |o| s.inst.param(o));
-		sound.insert(PLUGIN_KEY.into(), json!({"output": output, "mono": s.mono.load(Ordering::Acquire), "factory_preset": f}));
+		// (the master effects by name, as the board's parameter target 1 has them)
+		let effects: serde_json::Map<String, Value> =
+			fx::params().iter().zip(s.fx_values()).map(|(p, v)| (text(p.name).to_string(), json!(v))).collect();
+		sound.insert(
+			PLUGIN_KEY.into(),
+			json!({"output": output, "mono": s.mono.load(Ordering::Acquire), "factory_preset": f, "effects": effects}),
+		);
 		serde_json::to_vec_pretty(&sound).unwrap_or_default()
 	}
 	/// a state into the plugin: false if it isn't this engine's
@@ -81,6 +87,13 @@ impl MainThread<'_> {
 		let leg = field("mono").and_then(Value::as_bool).unwrap_or(false) as i32;
 		let fac =
 			field("factory_preset").and_then(Value::as_i64).filter(|&f| f >= 0 && f < s.d().num_presets as i64).map_or(-1, |f| f as i32);
+
+		// (another engine's state, or not a preset: refused, nothing changed)
+		if self.read_preset(st, output).is_none() {
+			return false;
+		}
+		// the master effects first: the sound's load tells the host to read the values again
+		self.load_effects(field("effects"));
 		// a sound made from a factory preset: restored the way it was made, the preset by its index
 		// (so the component has it as its preset again: its heroes, preset()) and then the values
 		// that differ from it, as edits after it
@@ -108,6 +121,13 @@ impl MainThread<'_> {
 		}
 		s.factory.store(fac, Ordering::Release);
 		true
+	}
+	/// a state's master effects: each by name, one it doesn't name at its default
+	fn load_effects(&self, effects: Option<&Value>) {
+		for (i, p) in fx::params().iter().enumerate() {
+			let v = effects.and_then(|e| e.get(text(p.name))).and_then(Value::as_f64).map_or(p.def, |v| v as f32);
+			self.shared.set_fx(i, v);
+		}
 	}
 }
 

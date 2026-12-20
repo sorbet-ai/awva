@@ -3,13 +3,14 @@
 //
 // The sound's engine instance: awva-host's instance and its blocks, as the plugins have theirs (UMP
 // events queued at absolute frames, a 32-frame block rendered when its first frame is due, a late
-// event to the next block, subnormals flushed), so the app plays what the plugins play, sample for
-// sample (render_equal checks it).
+// event to the next block, each block through the master effects, subnormals flushed), so the app
+// plays what the plugins play, sample for sample (render_equal checks it).
 //
 // Threads: made, initialised and set up on the UI thread; then push(), render() and the setters on
 // the audio thread only; the UI thread reads values through a View (awva-host's, any-thread reads).
 use std::ops::Deref;
 
+use awva_host::fx::{self, Fx};
 use awva_host::{Blocks, Component};
 
 /// the plugins' voices
@@ -65,13 +66,17 @@ impl Instance {
 	pub fn push(&mut self, f: u64, w: &[u32; 4]) {
 		self.blocks.push(f, *w, -1);
 	}
-	pub fn render(&mut self, l: &mut [f32], r: &mut [f32]) {
+	/// the next frames, each block through the master effects (the player's: they outlive an engine
+	/// swap, as the board's) at these values
+	pub fn render(&mut self, l: &mut [f32], r: &mut [f32], effects: &mut Fx, values: &[f32; fx::COUNT]) {
 		let e = &self.engine;
 		self.blocks.play(l, r, |_, _, events, out| {
 			e.process(events, out);
 			// (the app's notes have no ids: the ones handed back are dropped)
 			let mut ids = [0i32; 32];
 			while e.ended(&mut ids) == ids.len() {}
+			effects.sync(values);
+			effects.process(out);
 		});
 	}
 }
