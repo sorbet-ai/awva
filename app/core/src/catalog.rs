@@ -104,7 +104,7 @@ fn factory_presets(c: Component) -> Vec<PresetEntry> {
 	c.presets().iter().enumerate().map(|(i, p)| PresetEntry::factory(text(p.name), i as i32)).collect()
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Catalog {
 	engines: Vec<Engine>,
 	/// the packages' images loaded in this process: each copy's file name, and its component

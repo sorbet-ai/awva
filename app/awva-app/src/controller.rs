@@ -205,9 +205,9 @@ impl Controller {
 		self.refused(r);
 	}
 
+	/// the packages folder scanned again: the catalog read again when the status says it changed
 	pub fn rescan(&mut self) {
 		self.core.rescan();
-		self.reload();
 	}
 
 	pub fn set_theme(&mut self, t: Theme) {

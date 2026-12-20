@@ -13,7 +13,8 @@ pub use awva_core::{
 pub trait Backend {
 	fn catalog(&mut self) -> Vec<EngineInfo>;
 	fn engines_dir(&mut self) -> String;
-	fn rescan(&mut self) -> i32;
+	/// the packages folder scanned again (off the UI thread: the status's catalog changes when done)
+	fn rescan(&mut self);
 	/// Err: why it was refused (each action that can be)
 	fn select_engine(&mut self, key: &str) -> Result<(), String>;
 	fn sound(&mut self) -> Option<Sound>;
@@ -45,7 +46,7 @@ impl Backend for Core {
 	fn engines_dir(&mut self) -> String {
 		Core::engines_dir(self).to_string_lossy().into_owned()
 	}
-	fn rescan(&mut self) -> i32 {
+	fn rescan(&mut self) {
 		Core::rescan(self)
 	}
 	fn select_engine(&mut self, key: &str) -> Result<(), String> {

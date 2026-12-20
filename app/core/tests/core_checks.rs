@@ -12,7 +12,8 @@
 //   - ioquay's own self-test (the policy, glitches and sessions on null devices and fake endpoints)
 //   - packages (.awvapkg, awva-package/2): an image package, a presets-only package, and broken
 //     ones (another awva, another computer, no such engine, a damaged section, the old format),
-//     each listed as the README says; one written or removed while the core runs
+//     each listed as the README says; one written or removed while the core runs (scanned off the UI
+//     thread), or rewritten while it plays
 //   - exclusive mode's Windows volume (simulated) measures as shared at that volume
 //   - a Bluetooth endpoint's buffer raised on its late wake-ups, kept for the next start
 //   - the output chosen, on a fake endpoint list: listed with its bus, kept, missing at the start
@@ -390,15 +391,36 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 	assert!(s.preset == 0 && !s.heroes.is_empty(), "the sound: its preset and heroes");
 	assert!(core.select_engine("package:broken-engine").is_err_and(|e| !e.is_empty()), "a refused package can't be played, and says why");
 
+	// a big package (32 MB) written while the core runs: the refresh returns before it is scanned
+	// (the scan runs off the UI thread), and the catalog has it when the status says so
+	let big = format!("{}{}}}", &preset[..preset.rfind('}').expect("an object")], " ".repeat(32 << 20));
+	write_awvapkg(&root.join("big.awvapkg"), &manifest("big", "va", ""), &[], &[("01-big", &big)]);
+	let g = core.status().catalog;
+	let t = std::time::Instant::now();
+	core.midi_refresh();
+	let (took, before) = (t.elapsed(), core.status().catalog);
+	for _ in 0..1000 {
+		if core.status().catalog != g {
+			break;
+		}
+		std::thread::sleep(Duration::from_millis(5));
+	}
+	assert!(
+		before == g && core.catalog().iter().any(|e| e.key == "package:big" && e.ok),
+		"a refresh doesn't wait for the scan ({took:?}), its catalog in when done"
+	);
+	std::fs::remove_file(root.join("big.awvapkg")).expect("removed");
+	refreshed(&mut core);
+
 	// a package written while the core runs: listed at the next refresh, by itself; one being
 	// written (<name>.awvapkg.tmp) never
 	let g0 = core.status().catalog;
 	let tmp = root.join("va-iter9.awvapkg.tmp");
 	write_awvapkg(&tmp, &manifest("half written", "va", ""), &[], &[("01-fit", &preset)]);
-	core.midi_refresh();
+	refreshed(&mut core);
 	assert!(!core.catalog().iter().any(|e| e.label == "half written"), "a package being written (.tmp) isn't listed");
 	std::fs::rename(&tmp, root.join("va-iter9.awvapkg")).expect("renamed");
-	core.midi_refresh();
+	refreshed(&mut core);
 	assert!(
 		core.catalog().iter().any(|e| e.key == "package:va-iter9") && core.status().catalog != g0,
 		"a package that appears while the core runs is listed at the next refresh, and the UI is told"
@@ -406,7 +428,7 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 	// the package playing, its file removed: it keeps playing, the sound still there
 	assert!(core.select_engine("package:va-iter9").is_ok(), "the new package plays");
 	std::fs::remove_file(root.join("va-iter9.awvapkg")).expect("removed");
-	core.midi_refresh();
+	refreshed(&mut core);
 	assert_eq!(
 		core.sound().expect("a sound").engine.key,
 		"package:va-iter9",
@@ -416,13 +438,13 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 	// is still the one chosen, its presets its own engine's; choosing it again plays the new one
 	let sine_lib = builtin.join(format!("sine{LIBRARY_SUFFIX}"));
 	write_awvapkg(&root.join("swap.awvapkg"), &manifest("swap v1", "va", pin), &[(tag, lib)], &[]);
-	core.midi_refresh();
+	refreshed(&mut core);
 	core.select_engine("package:swap").expect("v1 plays");
 	let n = core.sound().expect("a sound").presets.len();
 	core.select_preset(n as i32 - 1).expect("its last preset");
 	let v1 = core.sound().expect("a sound");
 	write_awvapkg(&root.join("swap.awvapkg"), &manifest("swap v2", "sine", pin), &[(tag, &sine_lib)], &[]);
-	core.midi_refresh();
+	refreshed(&mut core);
 	let s = core.sound().expect("a sound");
 	assert!(
 		s.engine.id == "va" && s.presets == v1.presets && s.preset == v1.preset && core.select_preset(s.preset).is_ok(),
@@ -431,14 +453,27 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 		s.presets.iter().map(|p| &p.name).collect::<Vec<_>>()
 	);
 	write_file(&root.join("swap.awvapkg"), b"AWVA half written");
-	core.midi_refresh();
+	refreshed(&mut core);
 	let s = core.sound().expect("a sound");
 	assert!(s.presets == v1.presets && s.preset == v1.preset, "a package half written while it plays: the sound as it was");
 	write_awvapkg(&root.join("swap.awvapkg"), &manifest("swap v2", "sine", pin), &[(tag, &sine_lib)], &[]);
-	core.midi_refresh();
+	refreshed(&mut core);
 	core.select_engine("package:swap").expect("v2 plays");
 	assert_eq!(core.sound().expect("a sound").engine.id, "sine", "chosen again: the package as it is now");
 	core.stop();
+}
+
+/// the packages folder changed: the refresh scans it again; the new catalog in when the status says so
+fn refreshed(core: &mut Core) {
+	let g = core.status().catalog;
+	core.midi_refresh();
+	for _ in 0..1000 {
+		if core.status().catalog != g {
+			return;
+		}
+		std::thread::sleep(Duration::from_millis(5));
+	}
+	panic!("no new catalog after a refresh");
 }
 
 /// exclusive mode's Windows volume (the null sink simulating it) against shared at that volume: a held

@@ -119,10 +119,8 @@ impl Backend for FakeBackend {
 	fn engines_dir(&mut self) -> String {
 		r"C:\Users\you\AppData\Roaming\awva\engines".into()
 	}
-	fn rescan(&mut self) -> i32 {
-		let mut s = self.0.borrow_mut();
-		s.calls.push("rescan".into());
-		s.catalog.len() as i32
+	fn rescan(&mut self) {
+		self.0.borrow_mut().calls.push("rescan".into());
 	}
 	fn select_engine(&mut self, key: &str) -> Result<(), String> {
 		let mut s = self.0.borrow_mut();

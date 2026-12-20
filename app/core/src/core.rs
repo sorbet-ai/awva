@@ -369,6 +369,27 @@ impl AudioCallback for Shared {
 	}
 }
 
+/// a scan of the packages folder on its own thread: the catalog it makes, and the folder's signature
+/// it started from
+struct Scan {
+	th: JoinHandle<Scanned>,
+	folder: String,
+}
+
+/// a catalog scanned on another thread
+struct Scanned(Catalog);
+
+// SAFETY: a catalog's components are the descriptors of loaded libraries (static, never written;
+// their libraries stay loaded for the process); nothing else in it is tied to a thread
+unsafe impl Send for Scanned {}
+
+impl Scanned {
+	fn scan(mut self, builtin_dir: &Path, user_dir: &Path) -> Self {
+		self.0.scan(builtin_dir, user_dir);
+		self
+	}
+}
+
 /// one core a process
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
@@ -394,8 +415,9 @@ pub struct Core {
 	probe: Option<Consumer<(f32, f32)>>,
 	start_ns: u64,
 	catalog: Catalog,
-	/// the packages folder at the last scan (Catalog::signature)
+	/// the packages folder at the last scan (Catalog::signature), and the scan running
 	folder: String,
+	scan: Option<Scan>,
 	catalog_gen: u32,
 	builtin_dir: PathBuf,
 	user_dir: PathBuf,
@@ -480,6 +502,7 @@ impl Core {
 			start_ns: now_ns(),
 			catalog: Catalog::default(),
 			folder: String::new(),
+			scan: None,
 			catalog_gen: 0,
 			builtin_dir: PathBuf::new(),
 			user_dir: PathBuf::new(),
@@ -624,6 +647,9 @@ impl Core {
 			return;
 		}
 		self.shut = true;
+		if let Some(s) = self.scan.take() {
+			let _ = s.th.join();
+		}
 		if let Some(mut m) = self.midi.take() {
 			m.stop();
 		}
@@ -655,16 +681,31 @@ impl Core {
 	pub fn builtin_dir(&self) -> &Path {
 		&self.builtin_dir
 	}
-	/// scan the packages folder again; the number of engines (midi_refresh() also does it by
-	/// itself when the folder changed)
-	pub fn rescan(&mut self) -> i32 {
-		self.catalog.scan(&self.builtin_dir, &self.user_dir);
-		self.folder = Catalog::signature(&self.user_dir);
-		// (the sound is the engine as it was chosen, its entry with its presets and component, whatever
-		// the folder holds now: its package changed, half written or gone; chosen again, it plays the
-		// catalog's)
-		self.catalog_gen += 1;
-		self.catalog.engines().len() as i32
+	/// scan the packages folder again, off the UI thread (midi_refresh() also does it by itself when
+	/// the folder changed): status().catalog changes when the new catalog is in. One scan at a time:
+	/// a change during it is seen at the next refresh
+	pub fn rescan(&mut self) {
+		if self.scan.is_some() {
+			return;
+		}
+		let (b, u) = (self.builtin_dir.clone(), self.user_dir.clone());
+		let folder = Catalog::signature(&u);
+		let cat = Scanned(self.catalog.clone()); // (with the libraries it loaded: a rescan reuses them)
+		self.scan = Some(Scan { th: std::thread::spawn(move || cat.scan(&b, &u)), folder });
+	}
+	/// a scan that has finished: its catalog in. (The sound is the engine as it was chosen, its entry
+	/// with its presets and component, whatever the folder holds now: its package changed, half
+	/// written or gone; chosen again, it plays the catalog's.)
+	fn take_scan(&mut self) {
+		if !self.scan.as_ref().is_some_and(|s| s.th.is_finished()) {
+			return;
+		}
+		let s = self.scan.take().expect("a scan");
+		if let Ok(Scanned(cat)) = s.th.join() {
+			self.catalog = cat;
+			self.folder = s.folder;
+			self.catalog_gen += 1;
+		}
 	}
 	/// the packages folder changed since the last scan: scan it again
 	fn rescan_if_changed(&mut self) {
@@ -843,7 +884,9 @@ impl Core {
 		})
 	}
 
-	pub fn status(&self) -> Status {
+	/// the figures (a scan that has finished taken in first)
+	pub fn status(&mut self) -> Status {
+		self.take_scan();
 		let sh = &self.shared;
 		let g = sh.min_gain.swap(1.0);
 		let i = self.audio_state();
@@ -887,6 +930,7 @@ impl Core {
 	pub fn midi_refresh(&mut self) {
 		self.drain_rets();
 		self.write_settings();
+		self.take_scan();
 		if let Some(m) = self.midi.as_mut() {
 			m.refresh();
 		}
