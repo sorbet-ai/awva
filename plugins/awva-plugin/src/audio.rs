@@ -7,6 +7,7 @@
 use std::sync::atomic::Ordering;
 
 use clack_extensions::params::PluginAudioProcessorParams;
+use clack_extensions::tail::HostTail;
 use clack_plugin::prelude::*;
 use clack_plugin::process::ConstantMask;
 use clap_sys::events::{
@@ -19,7 +20,7 @@ use clap_sys::events::{
 use awva_host::Blocks;
 use awva_host::abi::{NscGlobals, NscVoice};
 use awva_host::blocks::QUIET;
-use awva_host::fx::Fx;
+use awva_host::fx::{self, Fx};
 
 use crate::plugin::{MainThread, Shared};
 use crate::ports::VoiceSource;
@@ -67,6 +68,11 @@ pub struct Audio<'a> {
 	quiet: u64,
 	/// the master effects after the engine
 	fx: Fx,
+	/// the host, its tail extension, and the effects' values it was last told the tail for (it is
+	/// told when that tail changes)
+	host: HostAudioProcessorHandle<'a>,
+	host_tail: Option<HostTail>,
+	told: [f32; fx::COUNT],
 }
 
 /// the notes the component handed back since the last block: their NOTE_END, at frame t of the call
@@ -210,6 +216,17 @@ impl<'a> Audio<'a> {
 			fx.process(buf);
 		});
 	}
+	/// the host told when the effects' values change their tail (CLAP: on the audio thread)
+	fn tell_tail(&mut self) {
+		let v = self.s.fx_values();
+		if v != self.told {
+			let changed = fx::tail_seconds(&v) != fx::tail_seconds(&self.told);
+			self.told = v;
+			if changed && let Some(t) = self.host_tail {
+				t.changed(&mut self.host);
+			}
+		}
+	}
 	/// nothing can sound until the host's next event: no event waits for its block, the engine is
 	/// idle, every released note has had its NOTE_END (and no voice source plays without events)
 	fn idle(&self) -> bool {
@@ -229,7 +246,7 @@ impl<'a> Audio<'a> {
 
 impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 	fn activate(
-		_host: HostAudioProcessorHandle<'a>,
+		host: HostAudioProcessorHandle<'a>,
 		_main: &MainThread<'a>,
 		s: &'a Shared<'a>,
 		cfg: PluginAudioConfiguration,
@@ -260,6 +277,9 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 			g: unsafe { std::mem::zeroed::<NscGlobals>() },
 			quiet: 0,
 			fx: Fx::new(new_sr).ok_or(PluginError::Message("a sample rate the effects don't run at"))?,
+			host_tail: host.shared().get_extension(),
+			host,
+			told: s.fx_values(),
 		};
 		s.active.store(true, Ordering::Release);
 		Ok(a)
@@ -321,6 +341,7 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 		}
 		let quiet = out.iter().all(|c| c.iter().all(|&x| x.abs() < QUIET)); // (asleep, the host plays exact zeros)
 		self.quiet = if quiet && !stirred && self.idle() { self.quiet + n as u64 } else { 0 };
+		self.tell_tail();
 		let settled = self.quiet as f64 >= SETTLE_SECONDS * self.s.sr.load(Ordering::Acquire) as f64 + self.fx.hold_frames() as f64;
 		Ok(if settled { ProcessStatus::Sleep } else { ProcessStatus::Continue })
 	}

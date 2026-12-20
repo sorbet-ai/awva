@@ -9,7 +9,6 @@
 //! ones that changed before its next block (sync), so no other thread reads the effect.
 use awva_component::abi::{NSC_BLOCK, NscParam, fnv1a};
 
-use crate::blocks::QUIET;
 use awva_fx::{Bulk, Stream};
 use std::mem::MaybeUninit;
 
@@ -49,23 +48,26 @@ pub fn defaults() -> [f32; COUNT] {
 	core::array::from_fn(|i| params()[i].def)
 }
 
+/// where a tail ends: 120 dB under full scale (below any playback chain's noise)
+pub const TAIL: f32 = 1e-6;
+
 /// how long the effects ring after their input stops at these values, s: until their output is
-/// under blocks::QUIET (600 dB down, where a host may let an instance sleep). The plate's decay is
-/// its time to 60 dB, so ten of them (and a margin), with its pre-delay; the echoes until fb^n is
-/// that far down (a loop of 2T loses fb^2); and 2 s for the rest (the filters, the DC blocker, the
-/// limiter's look-ahead)
+/// under TAIL (what a host's tail extension reports; the plugin says when it changes). The plate's
+/// decay is its time to 60 dB, so two of them, with its pre-delay; the echoes until fb^n is that
+/// far down, or under the delay line's step, where they end; and 0.5 s for the rest (the
+/// filters, the DC blocker, the limiter's look-ahead)
 pub fn tail_seconds(v: &[f32; COUNT]) -> f32 {
 	let at = |n: &str| named(n).map_or(0.0, |i| v[i]);
-	let mut t = 2.0f32;
+	let mut t = 0.5f32;
 	if at("bypass") >= 0.5 {
 		return t;
 	}
 	if at("rvmix") > 0.0 {
-		t += 10.5 * at("rvdecay") + at("rvpre") * 0.001;
+		t += 2.0 * at("rvdecay") + at("rvpre") * 0.001;
 	}
 	if at("dlmix") > 0.0 {
 		let fb = at("dlfb").max(1e-3);
-		t += at("dltime") * 0.001 * (QUIET.ln() / fb.ln());
+		t += at("dltime") * 0.001 * (TAIL.max(awva_fx::DELAY_FLOOR).ln() / fb.ln());
 	}
 	t
 }
@@ -147,8 +149,40 @@ mod tests {
 		let rv = named("rvmix").expect("rvmix");
 		assert_eq!(stored_value(rv, 7.0), Some(1.0));
 		assert_eq!(stored_value(rv, f32::NAN), None);
-		// (the plate's 2 s to 60 dB, ten times over)
-		assert!(tail_seconds(&defaults()) > 20.0 && tail_seconds(&defaults()) < 30.0, "{}", tail_seconds(&defaults()));
+	}
+
+	/// the tail reported is where the output really falls under TAIL (-120 dB): never before it,
+	/// and not far after (a plate starts under full scale, so two decays overshoot by a part of one)
+	#[test]
+	fn the_tail_is_where_the_output_falls_under_120_db() {
+		for set in [&[][..], &[("rvdecay", 5.0), ("rvpre", 150.0)], &[("rvmix", 0.0), ("dlmix", 0.5), ("dltime", 650.0), ("dlfb", 0.7)]] {
+			let mut v = defaults();
+			for &(n, x) in set {
+				v[named(n).expect("a parameter")] = x;
+			}
+			let mut f = Fx::default();
+			f.sync(&v);
+			let (rate, said) = (48000.0, tail_seconds(&v));
+			let (mut last, mut frame) = (0usize, 0usize);
+			let mut r = 1u32;
+			let input = 4800; // 0.1 s of noise, then silence
+			while frame < ((said.min(60.0) + 2.0) * rate) as usize + input {
+				let mut b = [[0.0f32; NSC_BLOCK]; 2];
+				for x in b[0].iter_mut() {
+					r = r.wrapping_mul(1664525).wrapping_add(1013904223);
+					*x = if frame < input { 0.5 * ((r >> 8) as f32 / 8388608.0 - 1.0) } else { 0.0 };
+				}
+				f.process(&mut b);
+				for n in 0..NSC_BLOCK {
+					if b[0][n].abs() >= TAIL || b[1][n].abs() >= TAIL {
+						last = frame + n;
+					}
+				}
+				frame += NSC_BLOCK;
+			}
+			let rang = (last.saturating_sub(input)) as f32 / rate;
+			assert!(rang <= said && said <= 1.4 * rang + 1.0, "{set:?}: it rang {rang} s, the tail says {said} s");
+		}
 	}
 
 	#[test]

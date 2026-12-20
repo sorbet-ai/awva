@@ -83,6 +83,8 @@ const PD_MASK: u32 = PD_LEN as u32 - 1;
 const RV_LEN: usize = 16384; // reverb ring, half rate
 const RV_MASK: u32 = RV_LEN as u32 - 1;
 const DL_SCALE: f32 = 4096.0; // int16 full scale = +-8
+/// the delay line's step (int16) at the output's scale: an echo under it is gone (84 dB down)
+pub const DELAY_FLOOR: f32 = SCALE / DL_SCALE;
 
 /// the effects run at the host's rate up to this; above it at a half or a quarter of it (the
 /// lines, the chorus's and the reverb's geometry are sized for it: every rate sounds the same)
