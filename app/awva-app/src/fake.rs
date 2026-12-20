@@ -6,7 +6,6 @@
 // output. The state is shared, so a test can change it under the screen (a port unplugged) and read
 // what the screen asked of it (calls).
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::core::*;
@@ -14,7 +13,7 @@ use crate::core::*;
 pub struct FakeState {
 	pub catalog: Vec<EngineInfo>,
 	pub sound: Sound,
-	pub settings: HashMap<String, String>,
+	pub theme: Theme,
 	/// what the screen asked, in order ("master -17", "param 3 0.250", ...)
 	pub calls: Vec<String>,
 	pub status: Status,
@@ -24,12 +23,12 @@ pub struct FakeState {
 	pub chosen: String,
 	pub notice: String,
 	pub device: String,
-	pub bus: String,
+	pub bus: Bus,
 	pub audio_message: String,
 	/// what plays when it isn't what was asked for
-	pub plays: Option<String>,
+	pub plays: Option<AudioMode>,
 	pub buffer: i64,
-	pub mode: String,
+	pub mode: AudioMode,
 }
 
 #[derive(Clone)]
@@ -39,12 +38,12 @@ const CATALOG: &str = include_str!("../fixtures/catalog.json");
 const SOUND_BOWED: &str = include_str!("../fixtures/sound_bowed.json");
 const SOUND_VA: &str = include_str!("../fixtures/sound_va.json");
 
-fn port(name: &str, enabled: bool, state: &str, message: &str) -> MidiPortInfo {
-	MidiPortInfo { name: name.into(), enabled, state: state.into(), message: message.into() }
+fn port(name: &str, enabled: bool, state: PortState, message: &str) -> MidiPortInfo {
+	MidiPortInfo { name: name.into(), enabled, state, message: message.into() }
 }
 
-fn output(id: &str, name: &str, bus: &str, is_default: bool) -> OutputDeviceInfo {
-	OutputDeviceInfo { id: id.into(), name: name.into(), bus: bus.into(), is_default }
+fn output(id: &str, name: &str, bus: Bus, is_default: bool) -> OutputDeviceInfo {
+	OutputDeviceInfo { id: id.into(), name: name.into(), bus, is_default }
 }
 
 impl FakeBackend {
@@ -78,7 +77,7 @@ impl FakeBackend {
 		Self(Rc::new(RefCell::new(FakeState {
 			catalog,
 			sound,
-			settings: HashMap::new(),
+			theme: Theme::System,
 			calls: Vec::new(),
 			status: Status {
 				master_db: -18.0,
@@ -86,25 +85,25 @@ impl FakeBackend {
 				peak_r: 0.27,
 				cpu: 0.04,
 				voices: 3,
-				audio_state: 1,
+				audio_state: StreamState::Running,
 				sample_rate: 48000,
 				buffer_frames: 144,
 				..Default::default()
 			},
-			ports: vec![port("MPE controller", true, "open", ""), port("Keyboard", false, "closed", "")],
+			ports: vec![port("MPE controller", true, PortState::Open, ""), port("Keyboard", false, PortState::Closed, "")],
 			outputs: vec![
-				output("spk", "Speakers", "other", true),
-				output("dac", "USB DAC", "usb", false),
-				output("buds", "Buds", "bluetooth", false),
+				output("spk", "Speakers", Bus::Other, true),
+				output("dac", "USB DAC", Bus::Usb, false),
+				output("buds", "Buds", Bus::Bluetooth, false),
 			],
 			chosen: String::new(),
 			notice: String::new(),
 			device: "Speakers".into(),
-			bus: "other".into(),
+			bus: Bus::Other,
 			audio_message: String::new(),
 			plays: None,
 			buffer: 144,
-			mode: "shared".into(),
+			mode: AudioMode::Shared,
 		})))
 	}
 
@@ -175,20 +174,20 @@ impl Backend for FakeBackend {
 	}
 	fn audio(&mut self) -> AudioInfo {
 		let s = self.0.borrow();
-		let plays = s.plays.clone().unwrap_or_else(|| s.mode.clone());
+		let plays = s.plays.unwrap_or(s.mode);
 		AudioInfo {
 			backend: "WASAPI".into(),
 			device: s.device.clone(),
-			state: "running".into(),
+			state: StreamState::Running,
 			message: s.audio_message.clone(),
 			rate: 48000,
 			buffer: s.buffer,
-			volume: if plays == "exclusive" { 0.3 } else { -1.0 },
+			volume: if plays == AudioMode::Exclusive { 0.3 } else { -1.0 },
 			mode: plays,
-			wanted: s.mode.clone(),
+			wanted: s.mode,
 			frames: 256,
 			exclusive_available: true,
-			bus: s.bus.clone(),
+			bus: s.bus,
 			chosen: s.chosen.clone(),
 			notice: s.notice.clone(),
 			..Default::default()
@@ -197,10 +196,10 @@ impl Backend for FakeBackend {
 	fn audio_restart(&mut self) -> Result<(), String> {
 		Ok(())
 	}
-	fn set_audio_mode(&mut self, mode: &str, frames: i32) -> Result<(), String> {
+	fn set_audio_mode(&mut self, mode: AudioMode, frames: Option<i32>) -> Result<(), String> {
 		let mut s = self.0.borrow_mut();
-		s.calls.push(format!("audio {mode} {frames}"));
-		s.mode = mode.into();
+		s.calls.push(format!("audio {} {}", mode.name(), frames.map_or("kept".into(), |f| f.to_string())));
+		s.mode = mode;
 		Ok(())
 	}
 	fn audio_devices(&mut self) -> Vec<OutputDeviceInfo> {
@@ -231,11 +230,11 @@ impl Backend for FakeBackend {
 			..Default::default()
 		}
 	}
-	fn setting(&mut self, key: &str) -> String {
-		self.0.borrow().settings.get(key).cloned().unwrap_or_default()
+	fn theme(&mut self) -> Theme {
+		self.0.borrow().theme
 	}
-	fn set_setting(&mut self, key: &str, value: &str) {
-		self.0.borrow_mut().settings.insert(key.into(), value.into());
+	fn set_theme(&mut self, t: Theme) {
+		self.0.borrow_mut().theme = t;
 	}
 	fn stop(&mut self) {}
 }

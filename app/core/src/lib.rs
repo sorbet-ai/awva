@@ -34,6 +34,7 @@ pub mod offline;
 pub mod platform;
 pub mod player;
 pub mod safety;
+pub mod settings;
 pub mod spread;
 pub mod wav;
 

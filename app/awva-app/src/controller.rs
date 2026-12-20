@@ -8,37 +8,8 @@ use std::time::{Duration, Instant};
 
 use crate::core::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ThemeChoice {
-	System,
-	Light,
-	Dark,
-}
-
-impl ThemeChoice {
-	pub const ALL: [ThemeChoice; 3] = [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark];
-
-	/// as the core keeps it
-	pub fn name(self) -> &'static str {
-		match self {
-			ThemeChoice::System => "system",
-			ThemeChoice::Light => "light",
-			ThemeChoice::Dark => "dark",
-		}
-	}
-
-	pub fn title(self) -> &'static str {
-		match self {
-			ThemeChoice::System => "System",
-			ThemeChoice::Light => "Light",
-			ThemeChoice::Dark => "Dark",
-		}
-	}
-
-	fn parse(s: &str) -> Self {
-		Self::ALL.into_iter().find(|t| t.name() == s).unwrap_or(ThemeChoice::System)
-	}
-}
+/// the themes the settings offer, in their order, with their titles
+pub const THEMES: [(Theme, &str); 3] = [(Theme::System, "System"), (Theme::Light, "Light"), (Theme::Dark, "Dark")];
 
 pub struct Controller {
 	pub core: Box<dyn Backend>,
@@ -50,7 +21,7 @@ pub struct Controller {
 	/// the output endpoints, read again when the output picker opens
 	pub devices: Vec<OutputDeviceInfo>,
 	pub engines_dir: String,
-	pub theme: ThemeChoice,
+	pub theme: Theme,
 	/// the last refusal, shown until the next action
 	pub message: Option<String>,
 	/// a brief note (the stream opened again by itself), until it times out
@@ -84,13 +55,13 @@ fn shown(s: &Status) -> [i32; 7] {
 		meter(s.peak_l),
 		meter(s.peak_r),
 		s.engine_stopped,
-		s.audio_state,
+		s.audio_state as i32,
 	]
 }
 
 impl Controller {
 	pub fn new(mut core: Box<dyn Backend>) -> Self {
-		let theme = ThemeChoice::parse(&core.setting("theme"));
+		let theme = core.theme();
 		let mut k = Self {
 			core,
 			engines: Vec::new(),
@@ -229,9 +200,9 @@ impl Controller {
 		self.reload();
 	}
 
-	pub fn set_theme(&mut self, t: ThemeChoice) {
+	pub fn set_theme(&mut self, t: Theme) {
 		self.theme = t;
-		self.core.set_setting("theme", t.name());
+		self.core.set_theme(t);
 	}
 
 	pub fn enable_port(&mut self, name: &str, on: bool) {
@@ -239,8 +210,8 @@ impl Controller {
 		self.ports = self.core.midi_ports();
 	}
 
-	/// shared (the default) or exclusive, with its buffer (-1 keeps it)
-	pub fn set_audio_mode(&mut self, mode: &str, frames: i32) {
+	/// shared (the default) or exclusive, with its buffer (None keeps it)
+	pub fn set_audio_mode(&mut self, mode: AudioMode, frames: Option<i32>) {
 		let r = self.core.set_audio_mode(mode, frames);
 		self.refused(r);
 		self.audio = self.core.audio();

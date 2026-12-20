@@ -5,7 +5,8 @@
 // what the core gives and calls the core when the user acts. [`Backend`] is the interface; the real
 // core is awva_core::Core, called directly; the tests also give the screen a fixed one (fake.rs).
 pub use awva_core::{
-	AudioInfo, Core, EngineInfo, LatencyInfo, MidiPortInfo, Options, OutputDeviceInfo, ParamInfo, PresetInfo, Sound, SoundEngine, Status,
+	AudioInfo, AudioMode, Bus, Core, EngineInfo, LatencyInfo, MidiPortInfo, Options, OutputDeviceInfo, ParamInfo, PortState, PresetInfo,
+	Sound, SoundEngine, Status, StreamState, Theme,
 };
 
 /// The core, as the screen sees it.
@@ -27,12 +28,13 @@ pub trait Backend {
 	fn midi_enable(&mut self, name: &str, on: bool);
 	fn audio(&mut self) -> AudioInfo;
 	fn audio_restart(&mut self) -> Result<(), String>;
-	fn set_audio_mode(&mut self, mode: &str, frames: i32) -> Result<(), String>;
+	/// frames: the exclusive buffer asked for (None keeps it)
+	fn set_audio_mode(&mut self, mode: AudioMode, frames: Option<i32>) -> Result<(), String>;
 	fn audio_devices(&mut self) -> Vec<OutputDeviceInfo>;
 	fn set_audio_device(&mut self, id: &str) -> Result<(), String>;
 	fn latency(&mut self) -> LatencyInfo;
-	fn setting(&mut self, key: &str) -> String;
-	fn set_setting(&mut self, key: &str, value: &str);
+	fn theme(&mut self) -> Theme;
+	fn set_theme(&mut self, t: Theme);
 	fn stop(&mut self);
 }
 
@@ -85,7 +87,7 @@ impl Backend for Core {
 	fn audio_restart(&mut self) -> Result<(), String> {
 		Core::restart_audio(self, false)
 	}
-	fn set_audio_mode(&mut self, mode: &str, frames: i32) -> Result<(), String> {
+	fn set_audio_mode(&mut self, mode: AudioMode, frames: Option<i32>) -> Result<(), String> {
 		Core::set_audio_mode(self, mode, frames)
 	}
 	fn audio_devices(&mut self) -> Vec<OutputDeviceInfo> {
@@ -97,11 +99,11 @@ impl Backend for Core {
 	fn latency(&mut self) -> LatencyInfo {
 		Core::latency(self)
 	}
-	fn setting(&mut self, key: &str) -> String {
-		Core::setting(self, key)
+	fn theme(&mut self) -> Theme {
+		Core::theme(self)
 	}
-	fn set_setting(&mut self, key: &str, value: &str) {
-		Core::set_setting(self, key, value)
+	fn set_theme(&mut self, t: Theme) {
+		Core::set_theme(self, t)
 	}
 	/// the core stopped: its threads joined, the probe file finished
 	fn stop(&mut self) {

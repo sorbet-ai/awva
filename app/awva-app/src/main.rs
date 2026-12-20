@@ -156,7 +156,7 @@ fn report_and_stop(k: &mut Controller) {
 	let st = k.core.status();
 	let audio = k.core.audio();
 	let yours: Vec<String> = k.engines.iter().filter(|e| !e.builtin).map(|e| e.label.clone()).collect();
-	println!("awva: {}, {} MIDI messages, {} faults, your engines: [{}]", audio.state, st.midi_events, st.faults, yours.join(", "));
+	println!("awva: {}, {} MIDI messages, {} faults, your engines: [{}]", audio.state.name(), st.midi_events, st.faults, yours.join(", "));
 	k.core.stop();
 }
 

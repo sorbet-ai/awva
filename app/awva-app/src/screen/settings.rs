@@ -10,7 +10,8 @@ use gpui::{Animation, AnimationExt, AnyElement, Div, ElementId, Window, div, px}
 use super::controls::{dot, shadow};
 use super::menu::bus_name;
 use super::{MenuKind, Screen, act};
-use crate::controller::ThemeChoice;
+use crate::controller::THEMES;
+use crate::core::{AudioMode, Bus, PortState, StreamState};
 use crate::icons::Icon;
 use crate::theme::{self, Colors, c, text};
 
@@ -34,18 +35,9 @@ impl Screen {
 
 		col = col.child(head("appearance", k));
 		let mut seg = div().flex().gap(px(4.0));
-		for t in ThemeChoice::ALL {
+		for (t, title) in THEMES {
 			let current = self.k.theme == t;
-			seg = seg.child(self.segment(
-				t.name(),
-				t.title(),
-				current,
-				None,
-				std::rc::Rc::new(move |s, _, _| s.k.set_theme(t)),
-				k,
-				window,
-				cx,
-			));
+			seg = seg.child(self.segment(title, title, current, None, std::rc::Rc::new(move |s, _, _| s.k.set_theme(t)), k, window, cx));
 		}
 		col = col.child(seg);
 
@@ -69,37 +61,39 @@ impl Screen {
 			col = col.child(div().flex().child(face)).child(gap(theme::S2));
 		}
 		let device = if a.device.is_empty() {
-			if a.state == "null" { "None (--no-audio)".to_string() } else { "No device".to_string() }
+			if a.state == StreamState::Null { "None (--no-audio)".to_string() } else { "No device".to_string() }
 		} else {
 			a.device.clone()
 		};
 		col = col.child(text(div(), theme::BODY, k.text1).child(device));
-		let line = if a.state == "running" {
-			let volume = if a.mode == "exclusive" && a.volume >= 0.0 {
+		let running = a.state == StreamState::Running;
+		let wants_exclusive = a.wanted == AudioMode::Exclusive;
+		let line = if running {
+			let volume = if a.mode == AudioMode::Exclusive && a.volume >= 0.0 {
 				format!(" · volume {}%", (a.volume * 100.0).round() as i64)
 			} else {
 				String::new()
 			};
-			format!("{} · {} {} · {} Hz{volume}", bus_name(&a.bus), a.backend, a.mode, a.rate)
+			format!("{} · {} {} · {} Hz{volume}", bus_name(a.bus), a.backend, a.mode.name(), a.rate)
 		} else if a.message.is_empty() {
 			a.backend.clone()
 		} else {
 			a.message.clone()
 		};
-		col = col.child(text(div(), theme::SMALL, if a.state == "failed" { k.error } else { k.text3 }).child(line));
+		col = col.child(text(div(), theme::SMALL, if a.state == StreamState::Failed { k.error } else { k.text3 }).child(line));
 		if !a.notice.is_empty() {
 			col = col.child(text(div(), theme::SMALL, k.butter).child(a.notice.clone()));
 		}
-		if a.state == "running" && !a.message.is_empty() {
+		if running && !a.message.is_empty() {
 			col = col.child(text(div(), theme::SMALL, k.butter).child(a.message.clone()));
 		}
 		if a.exclusive_available {
 			let shared = self.segment(
 				"shared",
 				"Shared",
-				a.wanted != "exclusive",
+				!wants_exclusive,
 				None,
-				std::rc::Rc::new(|s, _, _| s.k.set_audio_mode("shared", -1)),
+				std::rc::Rc::new(|s, _, _| s.k.set_audio_mode(AudioMode::Shared, None)),
 				k,
 				window,
 				cx,
@@ -107,18 +101,18 @@ impl Screen {
 			let exclusive = self.segment(
 				"exclusive",
 				"Exclusive",
-				a.wanted == "exclusive",
+				wants_exclusive,
 				None,
-				std::rc::Rc::new(|s, _, _| s.k.set_audio_mode("exclusive", -1)),
+				std::rc::Rc::new(|s, _, _| s.k.set_audio_mode(AudioMode::Exclusive, None)),
 				k,
 				window,
 				cx,
 			);
 			col = col.child(gap(theme::S2)).child(div().flex().gap(px(4.0)).child(shared).child(exclusive));
-			if a.wanted == "exclusive" && a.bus == "bluetooth" {
+			if wants_exclusive && a.bus == Bus::Bluetooth {
 				// (a Bluetooth output: no buffer offered it can't sustain; the app raises it on glitches)
 				col = col.child(gap(theme::S2));
-				if a.mode == "exclusive" {
+				if a.mode == AudioMode::Exclusive {
 					col = col.child(text(div(), theme::SMALL, k.text3).child(format!("buffer {} frames", a.buffer)));
 				} else {
 					let again = self.button(
@@ -126,14 +120,14 @@ impl Screen {
 						Some(Icon::Refresh),
 						Some("Try exclusive again"),
 						"Try exclusive again",
-						act(|s, _, _| s.k.set_audio_mode("exclusive", -1)),
+						act(|s, _, _| s.k.set_audio_mode(AudioMode::Exclusive, None)),
 						k,
 						window,
 						cx,
 					);
 					col = col.child(div().flex().child(again));
 				}
-			} else if a.wanted == "exclusive" {
+			} else if wants_exclusive {
 				// (256, about 5 ms, the default; 0 the device's smallest: less delay, more risk of glitches)
 				let mut row =
 					div().flex().items_center().gap(px(4.0)).child(text(div(), theme::SMALL, k.text3).mr(px(4.0)).child("buffer"));
@@ -144,7 +138,7 @@ impl Screen {
 						&label,
 						a.frames == f,
 						None,
-						std::rc::Rc::new(move |s, _, _| s.k.set_audio_mode("exclusive", f as i32)),
+						std::rc::Rc::new(move |s, _, _| s.k.set_audio_mode(AudioMode::Exclusive, Some(f as i32))),
 						k,
 						window,
 						cx,
@@ -172,11 +166,11 @@ impl Screen {
 			col = col.child(text(div(), theme::SMALL, k.text3).child("No MIDI inputs"));
 		}
 		for (n, p) in self.k.ports.clone().into_iter().enumerate() {
-			let color = match p.state.as_str() {
-				"open" => k.sage,
-				"busy" => k.butter,
-				"failed" => k.error,
-				_ => k.bg3,
+			let color = match p.state {
+				PortState::Open => k.sage,
+				PortState::Busy => k.butter,
+				PortState::Failed => k.error,
+				PortState::Closed => k.bg3,
 			};
 			let name = p.name.clone();
 			let sw = self.switch(&format!("port-{n}"), &p.name, p.enabled, move |s, on, _, _| s.k.enable_port(&name, on), k, window, cx);

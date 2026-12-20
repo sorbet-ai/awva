@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use awva_app::controller::Controller;
-use awva_app::core::MidiPortInfo;
+use awva_app::core::{AudioMode, Bus, MidiPortInfo, PortState, Theme};
 use awva_app::fake::FakeBackend;
 use awva_app::screen::{Chrome, MenuKind, Screen};
 use awva_app::theme;
@@ -363,7 +363,7 @@ fn tab_walks_the_controls_and_the_keys_work_them() {
 	// the theme button: Enter presses it
 	tab_to(&mut s, "light or dark");
 	s.key("enter");
-	assert_eq!(fake.0.borrow().settings.get("theme").map(String::as_str), Some("dark"));
+	assert_eq!(fake.0.borrow().theme, Theme::Dark);
 	// a knob: the arrows, Home
 	tab_to(&mut s, "knob force_hi");
 	let before = fake.calls().len();
@@ -396,17 +396,13 @@ fn a_midi_port_leaves_and_comes_back() {
 	assert_eq!(s.read(|x| x.midi_line()).0, "No MIDI input");
 	assert!(s.read(|x| x.k.ports.iter().all(|p| p.name != "MPE controller")), "the panel lists the ports that are there");
 	// back, busy in another app first, then open
-	let port = |state: &str, message: &str| MidiPortInfo {
-		name: "MPE controller".into(),
-		enabled: true,
-		state: state.into(),
-		message: message.into(),
-	};
-	fake.0.borrow_mut().ports = vec![port("busy", "held by another app: close it, or turn the port off here"), keyboard.clone()];
+	let port =
+		|state: PortState, message: &str| MidiPortInfo { name: "MPE controller".into(), enabled: true, state, message: message.into() };
+	fake.0.borrow_mut().ports = vec![port(PortState::Busy, "held by another app: close it, or turn the port off here"), keyboard.clone()];
 	s.update(|x| x.slow_tick());
 	let (line, busy) = s.read(|x| x.midi_line());
 	assert!(busy && line.starts_with("MPE controller: held by another app"), "the footer says what to do: {line}");
-	fake.0.borrow_mut().ports = vec![port("open", ""), keyboard];
+	fake.0.borrow_mut().ports = vec![port(PortState::Open, ""), keyboard];
 	s.update(|x| x.slow_tick());
 	assert_eq!(s.read(|x| x.midi_line()), ("MIDI in: MPE controller".to_string(), false), "nothing stale once it is open");
 }
@@ -498,17 +494,17 @@ fn exclusive_output_and_a_bluetooth_one() {
 	s.update(|x| x.open_settings(true));
 	// (Exclusive beside Shared, at y 316)
 	s.click(797.0, 316.0);
-	assert_eq!(fake.calls().last().map(String::as_str), Some("audio exclusive -1"));
-	assert_eq!(s.read(|x| x.k.audio.wanted.clone()), "exclusive");
+	assert_eq!(fake.calls().last().map(String::as_str), Some("audio exclusive kept"));
+	assert_eq!(s.read(|x| x.k.audio.wanted), AudioMode::Exclusive);
 	// a Bluetooth output that plays shared: the reason in the footer, "Try exclusive again"
 	{
 		let mut st = fake.0.borrow_mut();
-		st.bus = "bluetooth".into();
-		st.plays = Some("shared".into());
+		st.bus = Bus::Bluetooth;
+		st.plays = Some(AudioMode::Shared);
 		st.audio_message = "Bluetooth glitched at every buffer: playing shared".into();
 	}
 	s.update(|x| x.slow_tick());
 	let img = s.image();
 	check("bluetooth_light", &img);
-	assert_eq!(s.read(|x| x.k.audio.mode.clone()), "shared");
+	assert_eq!(s.read(|x| x.k.audio.mode), AudioMode::Shared);
 }

@@ -24,7 +24,8 @@ use gpui::{
 };
 
 pub use self::menu::MenuKind;
-use crate::controller::{Controller, ThemeChoice};
+use crate::controller::Controller;
+use crate::core::Theme;
 use crate::theme::{self, Colors, colors};
 
 actions!(awva, [Rescan, Dismiss, FocusNext, FocusPrev]);
@@ -185,9 +186,9 @@ impl Screen {
 
 	pub fn dark(&self, window: &Window) -> bool {
 		match self.k.theme {
-			ThemeChoice::Dark => true,
-			ThemeChoice::Light => false,
-			ThemeChoice::System => {
+			Theme::Dark => true,
+			Theme::Light => false,
+			Theme::System => {
 				self.os_dark.unwrap_or_else(|| matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark))
 			}
 		}
@@ -316,15 +317,15 @@ impl Screen {
 
 	pub fn toggle_theme(&mut self, dark_now: bool, cx: &mut Context<Self>) {
 		let t = match self.k.theme {
-			ThemeChoice::System => {
+			Theme::System => {
 				if dark_now {
-					ThemeChoice::Light
+					Theme::Light
 				} else {
-					ThemeChoice::Dark
+					Theme::Dark
 				}
 			}
-			ThemeChoice::Light => ThemeChoice::Dark,
-			ThemeChoice::Dark => ThemeChoice::Light,
+			Theme::Light => Theme::Dark,
+			Theme::Dark => Theme::Light,
 		};
 		self.k.set_theme(t);
 		cx.notify();

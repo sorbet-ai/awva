@@ -86,14 +86,98 @@ impl Sound {
 	}
 }
 
+/// a MIDI port's state
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PortState {
+	Open,
+	#[default]
+	Closed,
+	/// another app holds it
+	Busy,
+	Failed,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct MidiPortInfo {
 	pub name: String,
 	pub enabled: bool,
-	/// "open", "closed", "busy", "failed"
-	pub state: String,
+	pub state: PortState,
 	pub message: String,
+}
+
+/// the output stream's state: off, running on a device, running on the null sink (no device), or
+/// failed (the sound runs on without a device)
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum StreamState {
+	#[default]
+	Off,
+	Running,
+	Null,
+	Failed,
+}
+
+impl StreamState {
+	pub fn name(self) -> &'static str {
+		match self {
+			StreamState::Off => "off",
+			StreamState::Running => "running",
+			StreamState::Null => "null",
+			StreamState::Failed => "failed",
+		}
+	}
+}
+
+/// how the output plays: through the system's mixer (shared), or the device to this app alone
+/// (exclusive: Windows)
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AudioMode {
+	#[default]
+	Shared,
+	Exclusive,
+}
+
+impl AudioMode {
+	pub fn name(self) -> &'static str {
+		match self {
+			AudioMode::Shared => "shared",
+			AudioMode::Exclusive => "exclusive",
+		}
+	}
+}
+
+/// an output endpoint's bus
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Bus {
+	Bluetooth,
+	Usb,
+	#[default]
+	Other,
+}
+
+/// the UI's look: the system's, or light or dark
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+	#[default]
+	System,
+	Light,
+	Dark,
+}
+
+/// what streams learned about an endpoint: the exclusive buffer it sustains, or that it plays
+/// shared only (a Bluetooth endpoint, ioquay's policy)
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Learned {
+	#[default]
+	Nothing,
+	Frames(u32),
+	SharedOnly,
 }
 
 /// the audio output
@@ -102,23 +186,22 @@ pub struct MidiPortInfo {
 pub struct AudioInfo {
 	pub backend: String,
 	pub device: String,
-	/// "off", "running", "null", "failed"
-	pub state: String,
+	pub state: StreamState,
 	pub message: String,
 	pub rate: i64,
 	pub buffer: i64,
-	/// what plays ("shared", "exclusive", "null") and what was asked for
-	pub mode: String,
-	pub wanted: String,
+	/// what plays (the null sink: its state says so), and what was asked for
+	pub mode: AudioMode,
+	pub wanted: AudioMode,
 	/// the exclusive buffer asked for (0 the device's smallest)
 	pub frames: i64,
 	pub exclusive_available: bool,
 	/// exclusive: the Windows volume the app applies (linear); -1 none
 	pub volume: f64,
-	/// the endpoint's bus ("bluetooth", "usb", "other")
-	pub bus: String,
-	/// the exclusive buffer a Bluetooth endpoint sustains (frames; -1 shared only; 0 none)
-	pub learned: i64,
+	/// the endpoint's bus
+	pub bus: Bus,
+	/// what the stream learned about its endpoint
+	pub learned: Learned,
 	/// the output asked for ("" the system's default); missing: it isn't there (the default plays);
 	/// notice: the line that says so
 	pub chosen: String,
@@ -131,17 +214,17 @@ impl Default for AudioInfo {
 		Self {
 			backend: String::new(),
 			device: String::new(),
-			state: "off".into(),
+			state: StreamState::Off,
 			message: String::new(),
 			rate: 0,
 			buffer: 0,
-			mode: "shared".into(),
-			wanted: "shared".into(),
+			mode: AudioMode::Shared,
+			wanted: AudioMode::Shared,
 			frames: 128,
 			exclusive_available: false,
 			volume: -1.0,
-			bus: "other".into(),
-			learned: 0,
+			bus: Bus::Other,
+			learned: Learned::Nothing,
 			chosen: String::new(),
 			missing: false,
 			notice: String::new(),
@@ -155,8 +238,7 @@ impl Default for AudioInfo {
 pub struct OutputDeviceInfo {
 	pub id: String,
 	pub name: String,
-	/// "bluetooth", "usb", "other"
-	pub bus: String,
+	pub bus: Bus,
 	#[serde(rename = "default")]
 	pub is_default: bool,
 }
@@ -166,7 +248,7 @@ pub struct OutputDeviceInfo {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct LatencyInfo {
-	pub mode: String,
+	pub mode: AudioMode,
 	pub rate: i64,
 	pub period_frames: i64,
 	pub period_ms: f64,
@@ -193,7 +275,7 @@ pub struct LatencyInfo {
 impl Default for LatencyInfo {
 	fn default() -> Self {
 		Self {
-			mode: String::new(),
+			mode: AudioMode::Shared,
 			rate: 0,
 			period_frames: 0,
 			period_ms: 0.0,
@@ -217,12 +299,6 @@ impl Default for LatencyInfo {
 	}
 }
 
-/// audio states
-pub const AUDIO_OFF: i32 = 0;
-pub const AUDIO_RUNNING: i32 = 1;
-pub const AUDIO_NULL: i32 = 2;
-pub const AUDIO_FAILED: i32 = 3;
-
 /// the figures any thread may read
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Status {
@@ -237,8 +313,7 @@ pub struct Status {
 	pub cpu: f32,
 	/// the engine's active voices
 	pub voices: i32,
-	/// AUDIO_*
-	pub audio_state: i32,
+	pub audio_state: StreamState,
 	pub sample_rate: i32,
 	pub buffer_frames: i32,
 	/// MIDI messages received, ever

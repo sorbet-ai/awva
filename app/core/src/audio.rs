@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 
 use ioquay_sys as ioq;
 
-use crate::info::{AUDIO_FAILED, AUDIO_NULL, AUDIO_RUNNING};
+use crate::info::{AudioMode, Bus, Learned, StreamState};
 use crate::platform::now_ns;
 
 /// the most frames a render call is given
@@ -51,13 +51,12 @@ pub struct Glitch {
 }
 
 /// an output endpoint, as devices() lists it (nothing opened): its id (WASAPI's endpoint id,
-/// CoreAudio's device UID, ALSA's PCM name), its name, its bus ("bluetooth", "usb", "other"), the
-/// system's default
+/// CoreAudio's device UID, ALSA's PCM name), its name, its bus, the system's default
 #[derive(Clone, Debug, Default)]
 pub struct OutputDevice {
 	pub id: String,
 	pub name: String,
-	pub bus: String,
+	pub bus: Bus,
 	pub is_default: bool,
 }
 
@@ -65,13 +64,12 @@ pub struct OutputDevice {
 pub struct AudioConfig {
 	/// the output chosen (an OutputDevice id); "" the system's default
 	pub device: String,
-	/// WASAPI exclusive mode (Windows), on request only
-	pub exclusive: bool,
+	/// shared, or WASAPI exclusive mode (Windows) on request only
+	pub mode: AudioMode,
 	/// the exclusive buffer asked for, frames (the device aligns it; 0: its smallest)
 	pub frames: i32,
-	/// what earlier streams learned per endpoint (its id): the exclusive buffer it sustains, frames,
-	/// or -1 shared only (ioquay's Bluetooth policy)
-	pub learned: BTreeMap<String, i32>,
+	/// what earlier streams learned per endpoint (its id)
+	pub learned: BTreeMap<String, Learned>,
 	/// the null sink as an endpoint (tests)
 	#[cfg(feature = "testing")]
 	pub simulate: Simulation,
@@ -81,7 +79,7 @@ impl Default for AudioConfig {
 	fn default() -> Self {
 		Self {
 			device: String::new(),
-			exclusive: false,
+			mode: AudioMode::Shared,
 			frames: 256,
 			learned: BTreeMap::new(),
 			#[cfg(feature = "testing")]
@@ -97,9 +95,9 @@ impl Default for AudioConfig {
 pub struct Simulation {
 	/// apply an exclusive endpoint volume of this level
 	pub volume_db: Option<f32>,
-	/// a fake exclusive endpoint: its bus ("bluetooth", "usb", "other"; "" none), the least time
-	/// between its wake-ups (ms: a late wake-up whenever a period is shorter)
-	pub bus: String,
+	/// a fake exclusive endpoint: its bus (None: none), the least time between its wake-ups (ms: a
+	/// late wake-up whenever a period is shorter)
+	pub bus: Option<Bus>,
 	pub wake_ms: f64,
 	/// a fake endpoint list: devices() gives it, the first the default; the one chosen (or the
 	/// default) is the fake endpoint, on its bus
@@ -113,10 +111,10 @@ fn simulation(cfg: &AudioConfig, c: &mut ioq::ioq_stream_config, id: &mut String
 	let sim = &cfg.simulate;
 	let mut t = ioq::ioq_test_stream::default();
 	let mut name = String::new();
-	if !sim.bus.is_empty() || !sim.devices.is_empty() {
+	if sim.bus.is_some() || !sim.devices.is_empty() {
 		// the fake endpoint: the one chosen from the fake list (or its first), else "fake-endpoint"
 		*id = "fake-endpoint".into();
-		let mut bus = bus_from_name(&sim.bus);
+		let mut bus = ioquay_bus(sim.bus.unwrap_or_default());
 		if let Some(first) = sim.devices.first() {
 			let mut d = first;
 			*missing = !cfg.device.is_empty();
@@ -128,12 +126,12 @@ fn simulation(cfg: &AudioConfig, c: &mut ioq::ioq_stream_config, id: &mut String
 			}
 			id.clone_from(&d.id);
 			name.clone_from(&d.name);
-			bus = bus_from_name(&d.bus);
+			bus = ioquay_bus(d.bus);
 		}
 		t.fake = 1;
 		t.bus = bus;
 		t.wake_us = (sim.wake_ms * 1000.0).round() as i32;
-		c.exclusive = cfg.exclusive as i32;
+		c.exclusive = (cfg.mode == AudioMode::Exclusive) as i32;
 		ioq::set_text(&mut c.device, id);
 	}
 	if let Some(db) = sim.volume_db {
@@ -149,10 +147,9 @@ pub struct AudioState {
 	pub backend: String,
 	pub device: String,
 	pub message: String,
-	/// "shared", "exclusive", "null"
-	pub mode: String,
-	/// AUDIO_*
-	pub state: i32,
+	/// what plays (the null sink: the state says so)
+	pub mode: AudioMode,
+	pub state: StreamState,
 	pub rate: i32,
 	/// the device buffer, frames (reported by the driver)
 	pub buffer: i32,
@@ -167,10 +164,9 @@ pub struct AudioState {
 	pub endpoint: String,
 	/// the output chosen isn't there: the default plays
 	pub missing: bool,
-	/// "bluetooth", "usb", "other"
-	pub bus: String,
-	/// the exclusive buffer this endpoint sustains (frames; -1 shared only; 0 none)
-	pub learned: i32,
+	pub bus: Bus,
+	/// what the stream learned about its endpoint
+	pub learned: Learned,
 	/// since the start
 	pub glitches: u32,
 	/// streams opened again by themselves
@@ -183,8 +179,8 @@ impl Default for AudioState {
 			backend: String::new(),
 			device: String::new(),
 			message: String::new(),
-			mode: "shared".into(),
-			state: 0,
+			mode: AudioMode::Shared,
+			state: StreamState::Off,
 			rate: 48000,
 			buffer: 0,
 			period: 0,
@@ -193,27 +189,42 @@ impl Default for AudioState {
 			exclusive_available: false,
 			endpoint: String::new(),
 			missing: false,
-			bus: "other".into(),
-			learned: 0,
+			bus: Bus::Other,
+			learned: Learned::Nothing,
 			glitches: 0,
 			recoveries: 0,
 		}
 	}
 }
 
-fn bus_name(b: i32) -> &'static str {
+// ioquay's numbers for a bus and for what a stream learned (its frames, -1 shared only, 0 nothing)
+fn bus_of(b: i32) -> Bus {
 	match b {
-		ioq::IOQ_BUS_BLUETOOTH => "bluetooth",
-		ioq::IOQ_BUS_USB => "usb",
-		_ => "other",
+		ioq::IOQ_BUS_BLUETOOTH => Bus::Bluetooth,
+		ioq::IOQ_BUS_USB => Bus::Usb,
+		_ => Bus::Other,
 	}
 }
 #[cfg(feature = "testing")]
-fn bus_from_name(s: &str) -> i32 {
-	match s {
-		"bluetooth" => ioq::IOQ_BUS_BLUETOOTH,
-		"usb" => ioq::IOQ_BUS_USB,
-		_ => ioq::IOQ_BUS_UNKNOWN,
+fn ioquay_bus(b: Bus) -> i32 {
+	match b {
+		Bus::Bluetooth => ioq::IOQ_BUS_BLUETOOTH,
+		Bus::Usb => ioq::IOQ_BUS_USB,
+		Bus::Other => ioq::IOQ_BUS_UNKNOWN,
+	}
+}
+fn learned_of(n: i32) -> Learned {
+	match n {
+		..0 => Learned::SharedOnly,
+		0 => Learned::Nothing,
+		n => Learned::Frames(n as u32),
+	}
+}
+fn ioquay_learned(l: Learned) -> i32 {
+	match l {
+		Learned::Nothing => 0,
+		Learned::Frames(n) => n.min(i32::MAX as u32) as i32,
+		Learned::SharedOnly => -1,
 	}
 }
 
@@ -388,7 +399,7 @@ impl AudioOut {
 		if !ioq_ready(!self.null) {
 			self.failed = Some(AudioState {
 				backend: backend_name().into(),
-				state: AUDIO_FAILED,
+				state: StreamState::Failed,
 				message: "the audio system can't be started".into(),
 				..Default::default()
 			});
@@ -436,14 +447,15 @@ impl AudioOut {
 			} else if let Some(d) = def {
 				id = d;
 			}
-			c.exclusive = cfg.exclusive as i32;
-			c.period = if cfg.exclusive { cfg.frames } else { 128 }; // (shared: the smallest engine period of at least 128 frames)
+			let exclusive = cfg.mode == AudioMode::Exclusive;
+			c.exclusive = exclusive as i32;
+			c.period = if exclusive { cfg.frames } else { 128 }; // (shared: the smallest engine period of at least 128 frames)
 			c.shared_queue = 1; // (one period ahead of the mixer)
 			c.reopen_on_storm = 1;
 			c.keep_running = 1;
 			c.whole_buffers = 1;
 		}
-		c.learned = cfg.learned.get(&id).copied().unwrap_or(0);
+		c.learned = ioquay_learned(cfg.learned.get(&id).copied().unwrap_or_default());
 		self.opened = Opened { missing, name };
 		self.glitch_seq = 0;
 		let mut ctx =
@@ -511,21 +523,20 @@ impl AudioOut {
 		};
 		if self.null && !self.fake {
 			i.device = "no audio device".into();
-			i.mode = "null".into();
-			i.state = AUDIO_NULL;
+			i.state = StreamState::Null;
 		} else {
 			i.device = if !self.opened.name.is_empty() { self.opened.name.clone() } else { ioq::text(&st.device_name) };
-			i.mode = if st.exclusive != 0 { "exclusive" } else { "shared" }.into();
+			i.mode = if st.exclusive != 0 { AudioMode::Exclusive } else { AudioMode::Shared };
 			i.state = if self.null {
-				AUDIO_NULL
+				StreamState::Null
 			} else if st.state == ioq::IOQ_STREAM_RUNNING {
-				AUDIO_RUNNING
+				StreamState::Running
 			} else {
-				AUDIO_FAILED
+				StreamState::Failed
 			};
 			i.endpoint = ioq::text(&st.device_id);
-			i.bus = bus_name(st.bus).into();
-			i.learned = st.learned;
+			i.bus = bus_of(st.bus);
+			i.learned = learned_of(st.learned);
 			i.exclusive_available = cfg!(windows) || self.fake;
 			i.message = message(&st);
 		}
@@ -552,8 +563,9 @@ impl AudioOut {
 		let chosen = all.iter().rev().find(|d| !self.config.device.is_empty() && self.config.device == ioq::text(&d.id));
 		let def = all.iter().rev().find(|d| d.is_default != 0);
 		let Some(pick) = chosen.or(def) else { return 0 };
-		let shared_only = self.config.learned.get(&ioq::text(&pick.id)).is_some_and(|&l| l < 0);
-		let r = if self.config.exclusive && !shared_only && pick.exclusive_rate > 0 { pick.exclusive_rate } else { pick.shared_rate };
+		let shared_only = self.config.learned.get(&ioq::text(&pick.id)) == Some(&Learned::SharedOnly);
+		let exclusive = self.config.mode == AudioMode::Exclusive && !shared_only;
+		let r = if exclusive && pick.exclusive_rate > 0 { pick.exclusive_rate } else { pick.shared_rate };
 		if r > 0 { r } else { pick.native_rate }
 	}
 
@@ -574,12 +586,7 @@ impl AudioOut {
 		}
 		system_devices()
 			.iter()
-			.map(|d| OutputDevice {
-				id: ioq::text(&d.id),
-				name: ioq::text(&d.name),
-				bus: bus_name(d.bus).into(),
-				is_default: d.is_default != 0,
-			})
+			.map(|d| OutputDevice { id: ioq::text(&d.id), name: ioq::text(&d.name), bus: bus_of(d.bus), is_default: d.is_default != 0 })
 			.collect()
 	}
 

@@ -31,8 +31,9 @@ use awva_core::offline::mpe_controller_performance;
 use awva_core::platform::{LIBRARY_SUFFIX, read_file, write_file};
 use awva_core::player::Player;
 use awva_core::safety::{CEILING, DELAY, START_MAX_DB, Safety, db_to_gain};
+use awva_core::settings::Settings;
 use awva_core::spread::{PER_STEP, StepSpread};
-use awva_core::{Core, Options};
+use awva_core::{AudioMode, Bus, Core, Learned, Options};
 use awva_package::{BOARD_TAG, KIND_IMAGE, KIND_MANIFEST, KIND_PRESET, ModuleHeader, crc32, put_field, write_package};
 use serde_json::Value;
 
@@ -483,7 +484,7 @@ fn fake_endpoint(
 	}));
 	core.select_engine("builtin:sine").expect("sine plays");
 	if ask {
-		let _ = core.set_audio_mode("exclusive", 144);
+		let _ = core.set_audio_mode(AudioMode::Exclusive, Some(144));
 	}
 	std::thread::sleep(Duration::from_millis(1000));
 	let lat = core.latency();
@@ -498,41 +499,47 @@ fn bluetooth_checks(builtin: &Path, scratch: &Path) {
 	// a Bluetooth endpoint waking every 20 ms: 480 frames (10 ms) come late, 960 (20 ms) play
 	let (a, lat) = fake_endpoint(builtin, scratch, "bluetooth", 20, &settings, true);
 	assert!(
-		a.mode == "exclusive"
+		a.mode == AudioMode::Exclusive
 			&& a.buffer == 960
 			&& lat.buffer_frames == 960
-			&& a.learned == 960
-			&& a.bus == "bluetooth"
+			&& a.learned == Learned::Frames(960)
+			&& a.bus == Bus::Bluetooth
 			&& a.message.is_empty()
 			&& lat.recoveries == 1,
 		"Bluetooth, wakes every 20 ms: {a:?} {lat:?}"
 	);
-	let saved = String::from_utf8(read_file(&settings, 1 << 16).unwrap_or_default()).unwrap_or_default();
-	assert!(
-		saved.contains("\"exclusive_buffer_learned:fake-endpoint\": \"960\""),
-		"the buffer it sustains is kept in the settings: {saved}"
+	let saved = Settings::read(&settings);
+	assert_eq!(
+		saved.learned.get("fake-endpoint"),
+		Some(&Learned::Frames(960)),
+		"the buffer it sustains is kept in the settings: {saved:?}"
 	);
 	// the next start: at 960 at once, no glitch
 	let (b, lat) = fake_endpoint(builtin, scratch, "bluetooth", 20, &settings, false);
-	assert!(b.mode == "exclusive" && b.buffer == 960 && lat.glitches == 0, "the next start plays at 960 at once: {b:?} {lat:?}");
+	assert!(b.mode == AudioMode::Exclusive && b.buffer == 960 && lat.glitches == 0, "the next start plays at 960 at once: {b:?} {lat:?}");
 	// one waking every 40 ms: no buffer up to twice its period plays: shared, with the notice
 	let _ = std::fs::remove_file(&settings);
 	let (c, _) = fake_endpoint(builtin, scratch, "bluetooth", 40, &settings, true);
 	assert!(
-		c.mode == "shared"
-			&& c.wanted == "exclusive"
+		c.mode == AudioMode::Shared
+			&& c.wanted == AudioMode::Exclusive
 			&& c.buffer == 480
-			&& c.learned == -1
+			&& c.learned == Learned::SharedOnly
 			&& c.message == "Bluetooth output: exclusive mode glitched up to 960 frames, playing shared",
 		"Bluetooth, wakes every 40 ms: {c:?}"
 	);
-	let saved = String::from_utf8(read_file(&settings, 1 << 16).unwrap_or_default()).unwrap_or_default();
-	assert!(saved.contains("\"exclusive_buffer_learned:fake-endpoint\": \"shared\""), "shared only is kept in the settings: {saved}");
+	let saved = Settings::read(&settings);
+	assert_eq!(saved.learned.get("fake-endpoint"), Some(&Learned::SharedOnly), "shared only is kept in the settings: {saved:?}");
 	// a USB endpoint waking every 20 ms: exactly as asked (144 frames), its glitches counted, nothing raised
 	let _ = std::fs::remove_file(&settings);
 	let (d, lat) = fake_endpoint(builtin, scratch, "usb", 20, &settings, true);
 	assert!(
-		d.mode == "exclusive" && d.buffer == 144 && lat.glitches > 10 && lat.recoveries == 0 && d.learned == 0 && d.message.is_empty(),
+		d.mode == AudioMode::Exclusive
+			&& d.buffer == 144
+			&& lat.glitches > 10
+			&& lat.recoveries == 0
+			&& d.learned == Learned::Nothing
+			&& d.message.is_empty(),
 		"USB, wakes every 20 ms: {d:?} {lat:?}"
 	);
 	let _ = std::fs::remove_file(&settings);
@@ -554,33 +561,36 @@ fn output_device_checks(builtin: &Path, scratch: &Path) {
 	};
 	let mut core = start_on(list);
 	let d = core.audio_devices();
-	let listed =
-		d.len() == 3 && d[0].name == "Speakers" && d[0].is_default && d[1].bus == "usb" && d[2].bus == "bluetooth" && !d[2].is_default;
+	let listed = d.len() == 3
+		&& d[0].name == "Speakers"
+		&& d[0].is_default
+		&& d[1].bus == Bus::Usb
+		&& d[2].bus == Bus::Bluetooth
+		&& !d[2].is_default;
 	let a = core.audio();
 	assert!(
 		listed && a.device == "Speakers" && a.chosen.is_empty() && !a.missing,
 		"every endpoint listed with its bus and the default; the default plays: {d:?} {a:?}"
 	);
 	core.set_master_db(0.0);
-	let _ = core.set_audio_mode("exclusive", 144);
+	let _ = core.set_audio_mode(AudioMode::Exclusive, Some(144));
 	let usb = core.set_audio_device("usb-dac").is_ok();
 	let st = core.status();
 	let a = core.audio();
 	assert!(
-		usb && a.device == "USB DAC" && a.bus == "usb" && a.mode == "exclusive" && a.buffer == 144 && st.master_db == -12.0,
+		usb && a.device == "USB DAC" && a.bus == Bus::Usb && a.mode == AudioMode::Exclusive && a.buffer == 144 && st.master_db == -12.0,
 		"the USB DAC chosen plays exclusive at 144 frames, the level -12 dB: {a:?} {}",
 		st.master_db
 	);
 	let bt = core.set_audio_device("buds").is_ok();
 	let a = core.audio();
 	assert!(
-		bt && a.device == "Buds" && a.bus == "bluetooth" && a.buffer == 480,
+		bt && a.device == "Buds" && a.bus == Bus::Bluetooth && a.buffer == 480,
 		"Bluetooth buds chosen: exclusive at the device's period at least: {a:?}"
 	);
 	assert!(core.set_audio_device("nosuch").is_err() && core.audio().device == "Buds", "an output not listed is refused");
 	core.stop();
-	let saved = String::from_utf8(read_file(&settings, 1 << 16).unwrap_or_default()).unwrap_or_default();
-	assert!(saved.contains("\"output_device\": \"buds\""), "the choice is kept in the settings: {saved}");
+	assert_eq!(Settings::read(&settings).output_device, "buds", "the choice is kept in the settings");
 	// the next start, the buds gone: the default plays, and says so
 	let mut core = start_on(serde_json::json!([{"id": "speakers", "name": "Speakers", "bus": "other"}]));
 	let a = core.audio();

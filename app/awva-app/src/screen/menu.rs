@@ -10,6 +10,7 @@ use gpui::{Animation, AnimationExt, AnyElement, ElementId, SharedString, Window,
 
 use super::controls::{dot, shadow};
 use super::{Act, Screen, act};
+use crate::core::Bus;
 use crate::theme::{self, Colors, c, text};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,11 +53,11 @@ pub fn rescan_keys() -> &'static str {
 }
 
 /// a bus as the output list names it
-pub fn bus_name(bus: &str) -> &'static str {
+pub fn bus_name(bus: Bus) -> &'static str {
 	match bus {
-		"bluetooth" => "Bluetooth",
-		"usb" => "USB",
-		_ => "wired",
+		Bus::Bluetooth => "Bluetooth",
+		Bus::Usb => "USB",
+		Bus::Other => "wired",
 	}
 }
 
@@ -127,7 +128,7 @@ impl Screen {
 				for d in &k.devices {
 					let id = d.id.clone();
 					items.push(MenuItem {
-						trailing: bus_name(&d.bus).into(),
+						trailing: bus_name(d.bus).into(),
 						selected: d.id == chosen,
 						..MenuItem::item(&d.name, act(move |s, _, _| s.k.set_audio_device(&id)))
 					});

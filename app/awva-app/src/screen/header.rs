@@ -134,7 +134,7 @@ impl Screen {
 			.child(preset)
 			.child(next);
 
-		let any_open = self.k.ports.iter().any(|p| p.state == "open");
+		let any_open = self.k.ports.iter().any(|p| p.state == crate::core::PortState::Open);
 		let midi_color = if self.k.midi_active {
 			k.blue
 		} else if any_open {

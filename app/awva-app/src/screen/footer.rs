@@ -8,33 +8,34 @@ use gpui::{AnyElement, div, px};
 
 use super::Screen;
 use super::controls::dot;
+use crate::core::{AudioMode, PortState, StreamState};
 use crate::theme::{self, Colors, text};
 
 impl Screen {
 	/// the audio part of the footer's line
 	pub fn audio_line(&self) -> String {
 		let a = &self.k.audio;
-		match a.state.as_str() {
-			"running" => format!(
+		match a.state {
+			StreamState::Running => format!(
 				"{}{} · {:.1} kHz · key to sound {:.1} ms",
 				a.device,
-				if a.mode == "exclusive" { " (exclusive)" } else { "" },
+				if a.mode == AudioMode::Exclusive { " (exclusive)" } else { "" },
 				a.rate as f64 / 1000.0,
 				self.k.latency.total_ms
 			),
-			"null" => "No audio output (--no-audio)".into(),
-			"failed" => format!("Audio: {}", if a.message.is_empty() { "not running" } else { &a.message }),
-			_ => "Audio off".into(),
+			StreamState::Null => "No audio output (--no-audio)".into(),
+			StreamState::Failed => format!("Audio: {}", if a.message.is_empty() { "not running" } else { &a.message }),
+			StreamState::Off => "Audio off".into(),
 		}
 	}
 
 	/// the MIDI part of the footer's line, and whether it asks for an action
 	pub fn midi_line(&self) -> (String, bool) {
 		let ports = &self.k.ports;
-		if let Some(b) = ports.iter().find(|p| p.state == "busy" || p.state == "failed") {
+		if let Some(b) = ports.iter().find(|p| matches!(p.state, PortState::Busy | PortState::Failed)) {
 			return (format!("{}: {}", b.name, b.message), true);
 		}
-		let open: Vec<&str> = ports.iter().filter(|p| p.state == "open").map(|p| p.name.as_str()).collect();
+		let open: Vec<&str> = ports.iter().filter(|p| p.state == PortState::Open).map(|p| p.name.as_str()).collect();
 		if open.is_empty() { ("No MIDI input".into(), false) } else { (format!("MIDI in: {}", open.join(", ")), false) }
 	}
 
@@ -43,8 +44,9 @@ impl Screen {
 		let st = self.k.status;
 		// exclusive asked for, shared playing (a Bluetooth output that glitched at every buffer, a
 		// volume that can't be read, a device that refused): the reason, in one line
-		let fallback = a.state == "running" && a.wanted == "exclusive" && a.mode != "exclusive" && !a.message.is_empty();
-		let failed = a.state == "failed";
+		let running = a.state == StreamState::Running;
+		let fallback = running && a.wanted == AudioMode::Exclusive && a.mode != AudioMode::Exclusive && !a.message.is_empty();
+		let failed = a.state == StreamState::Failed;
 		let mut row = div()
 			.h(px(theme::FOOTER))
 			.flex_none()
@@ -52,7 +54,7 @@ impl Screen {
 			.flex()
 			.items_center()
 			.child(dot(
-				if a.state == "running" {
+				if running {
 					k.sage
 				} else if failed {
 					k.error

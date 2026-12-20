@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use awva_app::core::{Backend, Core, Options, Status};
+use awva_app::core::{Backend, Bus, Core, Options, Status, StreamState, Theme};
 use serde_json::json;
 
 fn builtin() -> PathBuf {
@@ -72,7 +72,7 @@ fn the_core_as_the_screen_sees_it() {
 	for id in ["va", "bowed", "brass"] {
 		assert!(engines.iter().any(|e| e.id == id), "no {id}");
 	}
-	assert_eq!(core!().audio().state, "null");
+	assert_eq!(core!().audio().state, StreamState::Null);
 
 	// an engine plays, with its presets and heroes
 	assert!(core!().select_engine("builtin:va").is_ok());
@@ -120,7 +120,7 @@ fn the_core_as_the_screen_sees_it() {
 	let d = core!().audio_devices();
 	assert_eq!(d.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["Speakers", "Buds"]);
 	assert!(d[0].is_default);
-	assert_eq!(d[1].bus, "bluetooth");
+	assert_eq!(d[1].bus, Bus::Bluetooth);
 	assert!(core!().set_audio_device("buds").is_ok());
 	assert_eq!(core!().audio().device, "Buds");
 	assert_eq!(core!().audio().chosen, "buds");
@@ -129,8 +129,8 @@ fn the_core_as_the_screen_sees_it() {
 	assert_eq!(core!().audio().device, "Speakers");
 
 	// settings round trip
-	core!().set_setting("theme", "dark");
-	assert_eq!(core!().setting("theme"), "dark");
+	core!().set_theme(Theme::Dark);
+	assert_eq!(core!().theme(), Theme::Dark);
 
 	core!().stop();
 	let _ = std::fs::remove_dir_all(none);

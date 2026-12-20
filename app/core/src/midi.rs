@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use ioquay_sys as ioq;
 
-use crate::info::MidiPortInfo;
+use crate::info::{MidiPortInfo, PortState};
 use crate::offline::ump_words;
 
 /// ioquay's device slots (IOQ_MIDI_MAX)
@@ -159,25 +159,25 @@ impl MidiIn {
 					unsafe { ioq::ioq_midi_close(id.as_ptr()) };
 				}
 				self.release(d.slot);
-				p.state = "closed".into();
+				p.state = PortState::Closed;
 			} else if d.open != 0 {
-				p.state = "open".into();
+				p.state = PortState::Open;
 			} else if !self.take(d.slot) {
-				p.state = "failed".into();
+				p.state = PortState::Failed;
 				p.message = "too many MIDI ports open".into();
 			} else {
 				// SAFETY: a known id
 				let r = unsafe { ioq::ioq_midi_open(id.as_ptr()) };
 				if r == ioq::IOQ_OK {
-					p.state = "open".into();
+					p.state = PortState::Open;
 				} else {
 					self.release(d.slot);
 					if r == ioq::IOQ_ERR_MIDI_IN_USE {
-						p.state = "busy".into();
+						p.state = PortState::Busy;
 						p.message =
 							"another app has this port open; close it there (or install Windows MIDI Services, which lets apps share ports)".into();
 					} else {
-						p.state = "failed".into();
+						p.state = PortState::Failed;
 						p.message = format!("the port can't be opened ({})", if d.os_error != 0 { d.os_error } else { r });
 					}
 				}

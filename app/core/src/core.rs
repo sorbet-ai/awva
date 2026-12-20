@@ -16,7 +16,7 @@
 // than PER_STEP in a step: a late wake-up, a dense controller) goes on over the next steps, in order,
 // so no step gets more than the engine's tables take (the board's sizes: 256 a step), however the
 // buffers split it (spread.rs).
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -39,6 +39,7 @@ use crate::offline::ump_words;
 use crate::platform::{AtomicF32, exe_dir, list_dir, make_dirs, now_ns, read_file, write_file};
 use crate::player::Player;
 use crate::safety::{MASTER_MAX_DB, MASTER_MIN_DB, START_DEFAULT_DB, START_MAX_DB};
+use crate::settings::Settings;
 use crate::spread::StepSpread;
 use crate::wav::WavWriter;
 use awva_host::abi::NSC_BLOCK;
@@ -88,7 +89,7 @@ impl Options {
 			#[cfg(feature = "testing")]
 			simulate: Simulation {
 				volume_db: o.get("simulate_volume_db").and_then(Value::as_f64).map(|v| v as f32),
-				bus: str_of(o, "simulate_bus", ""),
+				bus: o.get("simulate_bus").and_then(|b| <Bus as serde::Deserialize>::deserialize(b).ok()),
 				wake_ms: num_of(o, "simulate_wake_ms", 0.0),
 				devices: o
 					.get("simulate_devices")
@@ -98,7 +99,7 @@ impl Options {
 							.map(|x| OutputDevice {
 								id: str_of(x, "id", ""),
 								name: str_of(x, "name", ""),
-								bus: str_of(x, "bus", "other"),
+								bus: x.get("bus").and_then(|b| <Bus as serde::Deserialize>::deserialize(b).ok()).unwrap_or_default(),
 								is_default: false,
 							})
 							.collect()
@@ -313,8 +314,6 @@ impl AudioCallback for Shared {
 /// one core a process
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
-const LEARNED: &str = "exclusive_buffer_learned:"; // + the endpoint's id
-
 #[derive(Clone, Copy, Default)]
 struct LatWindow {
 	n: i64,
@@ -333,7 +332,7 @@ pub struct Core {
 	builtin_dir: PathBuf,
 	user_dir: PathBuf,
 	settings_path: Option<PathBuf>,
-	settings: BTreeMap<String, String>,
+	settings: Settings,
 	no_audio: bool,
 	shut: bool,
 	config: AudioConfig,
@@ -353,10 +352,6 @@ pub struct Core {
 	master_db: f32,
 	lat_last: LatWindow,
 	probe_th: Option<JoinHandle<()>>,
-}
-
-fn lines(s: &str) -> Vec<String> {
-	s.split('\n').filter(|l| !l.is_empty()).map(String::from).collect()
 }
 
 impl Core {
@@ -402,7 +397,7 @@ impl Core {
 			builtin_dir: PathBuf::new(),
 			user_dir: PathBuf::new(),
 			settings_path: None,
-			settings: BTreeMap::new(),
+			settings: Settings::default(),
 			no_audio: false,
 			shut: false,
 			config: AudioConfig::default(),
@@ -431,7 +426,7 @@ impl Core {
 			Some(p) => Some(p.clone()),
 			None => Some(data_dir().join("settings.json")),
 		};
-		self.load_settings();
+		self.settings = self.settings_path.as_deref().map(Settings::read).unwrap_or_default();
 		self.builtin_dir = o.builtin_dir.clone().unwrap_or_else(|| {
 			let d = exe_dir().join("engines");
 			if list_dir(&d, false).is_empty() { exe_dir().join("..").join("Resources/engines") } else { d }
@@ -444,26 +439,18 @@ impl Core {
 		self.no_audio = o.no_audio;
 		let mut audio = if self.no_audio { AudioOut::null(48000) } else { AudioOut::device() };
 		let mut cfg = AudioConfig {
-			device: self.setting("output_device"), // ("" the system's default)
-			exclusive: self.setting("audio_mode") == "exclusive",
-			frames: 256, // (exclusive: 256 frames, about 5 ms, unless chosen; 0 is the device's smallest)
+			device: self.settings.output_device.clone(), // ("" the system's default)
+			mode: self.settings.audio_mode,
+			// (exclusive: 256 frames, about 5 ms, unless chosen; 0 is the device's smallest)
+			frames: self.settings.exclusive_buffer.map_or(256, |f| f.max(0)),
+			// what earlier streams learned per endpoint: the exclusive buffer it sustains, or shared only
+			learned: self.settings.learned.clone(),
 			..Default::default()
 		};
-		if let Some(f) = self.number::<i32>("exclusive_buffer") {
-			cfg.frames = f.max(0);
-		}
 		// (the null sink's only: ioquay's fake endpoints and test volume)
 		#[cfg(feature = "testing")]
 		if self.no_audio {
 			cfg.simulate = o.simulate.clone();
-		}
-		// what earlier streams learned per endpoint: the exclusive buffer it sustains, or shared only
-		for (k, v) in &self.settings {
-			if let Some(ep) = k.strip_prefix(LEARNED)
-				&& let Some(frames) = if v == "shared" { Some(-1) } else { v.parse().ok() }
-			{
-				cfg.learned.insert(ep.to_string(), frames);
-			}
 		}
 		if self.no_audio
 			&& let Some(p) = o.null_period
@@ -477,7 +464,7 @@ impl Core {
 			self.rate = 48000;
 		}
 		self.audio = Some(audio);
-		let db = self.number::<f32>("master_db").map_or(START_DEFAULT_DB, |db| db.min(START_MAX_DB));
+		let db = self.settings.master_db.map_or(START_DEFAULT_DB, |db| db.min(START_MAX_DB));
 		{
 			let mut a = self.shared.side();
 			a.rate = self.rate;
@@ -488,8 +475,8 @@ impl Core {
 		self.master_db = db;
 
 		// the sound: the last engine and preset, else the first engine
-		let key = self.setting("engine");
-		let saved_preset = self.number::<i32>("preset");
+		let key = self.settings.engine.clone();
+		let saved_preset = self.settings.preset;
 		let e = match self.catalog.find(&key) {
 			Some(e) if e.ok => Some(e.key.clone()),
 			_ => self.catalog.engines().iter().find(|x| x.ok).map(|x| x.key.clone()),
@@ -524,7 +511,7 @@ impl Core {
 		self.start_audio();
 		if !o.no_midi {
 			let mut midi = MidiIn::default();
-			midi.set_disabled(lines(&self.setting("midi_off")).into_iter().collect());
+			midi.set_disabled(self.settings.midi_off.clone());
 			let sh = self.shared.clone();
 			midi.start(Box::new(move |slot, w, ns| {
 				let mut e = MidiEv { ns, w: [0; 4] };
@@ -628,8 +615,9 @@ impl Core {
 		self.preset = preset;
 		self.mono = false;
 		self.send(Cmd::Swap(strict, Some(inst)));
-		self.set_setting("engine", key);
-		self.set_setting("preset", &preset.to_string());
+		self.settings.engine = key.to_string();
+		self.settings.preset = Some(preset);
+		self.save_settings();
 		Ok(())
 	}
 
@@ -650,7 +638,8 @@ impl Core {
 			self.send(Cmd::LoadText(p.text));
 		}
 		self.preset = i;
-		self.set_setting("preset", &i.to_string());
+		self.settings.preset = Some(i);
+		self.save_settings();
 		Ok(())
 	}
 	pub fn set_param(&mut self, i: usize, v: f32) -> Result<(), String> {
@@ -675,7 +664,8 @@ impl Core {
 		let db = db.clamp(MASTER_MIN_DB, MASTER_MAX_DB);
 		self.master_db = db;
 		self.send(Cmd::Master(db));
-		self.set_setting("master_db", &db.to_string());
+		self.settings.master_db = Some(db);
+		self.save_settings();
 	}
 
 	/// the knobs: a preset file's own heroes, else the factory preset's, else the engine's (awva-host's,
@@ -794,7 +784,7 @@ impl Core {
 		let mut restart = def && (self.config.device.is_empty() || a.missing);
 		if devs && !self.config.device.is_empty() {
 			let present = audio.devices().iter().any(|d| d.id == self.config.device);
-			restart = restart || present == a.missing || a.state == AUDIO_FAILED;
+			restart = restart || present == a.missing || a.state == StreamState::Failed;
 		}
 		if restart {
 			let _ = self.restart_audio(true);
@@ -809,8 +799,8 @@ impl Core {
 			off.insert(name.to_string());
 		}
 		m.set_disabled(off.clone());
-		let v: String = off.iter().map(|n| format!("{n}\n")).collect();
-		self.set_setting("midi_off", &v);
+		self.settings.midi_off = off;
+		self.save_settings();
 		if let Some(m) = self.midi.as_mut() {
 			m.refresh();
 		}
@@ -850,7 +840,7 @@ impl Core {
 			&& let Some(a) = &self.audio
 		{
 			let d = a.info();
-			i.state = AUDIO_FAILED;
+			i.state = StreamState::Failed;
 			i.message = d.message;
 			i.backend = d.backend;
 		}
@@ -861,9 +851,8 @@ impl Core {
 	/// chosen and whether it's there (the notice: the line that says it isn't)
 	pub fn audio(&self) -> AudioInfo {
 		let i = self.audio_state();
-		const NAMES: [&str; 4] = ["off", "running", "null", "failed"];
 		let notice = if i.missing {
-			let n = self.setting("output_device_name");
+			let n = &self.settings.output_device_name;
 			format!("{} isn't connected: playing the default", if n.is_empty() { "The output chosen" } else { n.as_str() })
 		} else {
 			String::new()
@@ -871,17 +860,17 @@ impl Core {
 		AudioInfo {
 			backend: i.backend,
 			device: i.device,
-			state: NAMES[i.state.clamp(0, 3) as usize].into(),
+			state: i.state,
 			message: i.message,
 			rate: i.rate as i64,
 			buffer: i.buffer as i64,
 			mode: i.mode,
-			wanted: if self.config.exclusive { "exclusive" } else { "shared" }.into(),
+			wanted: self.config.mode,
 			frames: self.config.frames as i64,
 			exclusive_available: i.exclusive_available,
 			volume: i.volume as f64,
 			bus: i.bus,
-			learned: i.learned as i64,
+			learned: i.learned,
 			chosen: self.config.device.clone(),
 			missing: i.missing,
 			notice,
@@ -916,29 +905,31 @@ impl Core {
 			}
 		}
 		self.config.device = id.to_string();
-		self.set_setting("output_device", id);
-		self.set_setting("output_device_name", &name);
+		self.settings.output_device = id.to_string();
+		self.settings.output_device_name = name;
+		self.save_settings();
 		self.restart_audio(true)
 	}
 
-	/// the output mode: "shared" (the default) or "exclusive" (Windows: the device to this app alone,
-	/// the Windows volume applied by the app; frames: the buffer asked for, 0 the device's smallest,
-	/// -1 keeps it); restarts the audio, faded in. Kept for the next start.
-	pub fn set_audio_mode(&mut self, mode: &str, frames: i32) -> Result<(), String> {
-		self.config.exclusive = mode == "exclusive";
-		if self.config.exclusive {
+	/// the output mode: shared (the default) or exclusive (Windows: the device to this app alone, the
+	/// Windows volume applied by the app; frames: the buffer asked for, 0 the device's smallest, None
+	/// keeps it); restarts the audio, faded in. Kept for the next start.
+	pub fn set_audio_mode(&mut self, mode: AudioMode, frames: Option<i32>) -> Result<(), String> {
+		self.config.mode = mode;
+		if mode == AudioMode::Exclusive {
 			// (asked again: the endpoint's buffer measured again)
 			let a = self.audio_state();
 			if !a.endpoint.is_empty() {
 				self.config.learned.remove(&a.endpoint);
-				self.erase_setting(&format!("{LEARNED}{}", a.endpoint));
+				self.settings.learned.remove(&a.endpoint);
 			}
 		}
-		if frames >= 0 {
-			self.config.frames = if frames == 0 { 0 } else { frames.clamp(16, 4096) }; // (0: the smallest)
+		if let Some(f) = frames {
+			self.config.frames = if f == 0 { 0 } else { f.clamp(16, 4096) }; // (0: the smallest)
 		}
-		self.set_setting("audio_mode", if self.config.exclusive { "exclusive" } else { "shared" });
-		self.set_setting("exclusive_buffer", &self.config.frames.to_string());
+		self.settings.audio_mode = mode;
+		self.settings.exclusive_buffer = Some(self.config.frames);
+		self.save_settings();
 		if let Some(a) = self.audio.as_mut() {
 			a.configure(&self.config);
 		}
@@ -964,7 +955,7 @@ impl Core {
 				x.render_us,
 				x.pad,
 				a.device,
-				a.mode,
+				a.mode.name(),
 				a.rate,
 				a.buffer,
 				a.period,
@@ -986,14 +977,13 @@ impl Core {
 	fn remember_endpoint(&mut self) {
 		let Some(audio) = &self.audio else { return };
 		let a = audio.info();
-		if a.endpoint.is_empty() || a.learned == 0 {
+		if a.endpoint.is_empty() || a.learned == Learned::Nothing {
 			return;
 		}
-		let v = if a.learned < 0 { "shared".to_string() } else { a.learned.to_string() };
 		self.config.learned.insert(a.endpoint.clone(), a.learned);
-		let k = format!("{LEARNED}{}", a.endpoint);
-		if self.setting(&k) != v {
-			self.set_setting(&k, &v);
+		if self.settings.learned.get(&a.endpoint) != Some(&a.learned) {
+			self.settings.learned.insert(a.endpoint, a.learned);
+			self.save_settings();
 		}
 	}
 
@@ -1084,7 +1074,8 @@ impl Core {
 		}
 		if lowered {
 			self.master_db = START_MAX_DB;
-			self.set_setting("master_db", &START_MAX_DB.to_string());
+			self.settings.master_db = Some(START_MAX_DB);
+			self.save_settings();
 		}
 		self.start_audio();
 		Ok(())
@@ -1112,35 +1103,17 @@ impl Core {
 
 	// --- settings ------------------------------------------------------------------------------------
 
-	/// a setting the UI keeps (e.g. "theme"): "" when unset
-	pub fn setting(&self, k: &str) -> String {
-		self.settings.get(k).cloned().unwrap_or_default()
+	/// the UI's theme, kept between starts
+	pub fn theme(&self) -> Theme {
+		self.settings.theme
 	}
-	/// a setting that is a number; None when unset, or not one
-	fn number<T: std::str::FromStr>(&self, k: &str) -> Option<T> {
-		self.settings.get(k).and_then(|v| v.parse().ok())
-	}
-	pub fn set_setting(&mut self, k: &str, v: &str) {
-		self.settings.insert(k.to_string(), v.to_string());
+	pub fn set_theme(&mut self, t: Theme) {
+		self.settings.theme = t;
 		self.save_settings();
 	}
-	fn erase_setting(&mut self, k: &str) {
-		if self.settings.remove(k).is_some() {
-			self.save_settings();
-		}
-	}
 	fn save_settings(&self) {
-		let Some(path) = &self.settings_path else { return };
-		write_file(path, &serde_json::to_vec_pretty(&self.settings).unwrap_or_default());
-	}
-	fn load_settings(&mut self) {
-		let Some(path) = &self.settings_path else { return };
-		let Some(t) = read_file(path, 1 << 22) else { return };
-		let Ok(Value::Object(m)) = serde_json::from_slice::<Value>(&t) else { return };
-		for (k, v) in m {
-			if let Value::String(s) = v {
-				self.settings.insert(k, s);
-			}
+		if let Some(path) = &self.settings_path {
+			self.settings.write(path);
 		}
 	}
 }
