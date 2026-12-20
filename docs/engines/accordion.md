@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # accordion
 
-<!-- awva_docs: generated from the engine's EngineInfo (sdk/tools/awva_docs.cpp); run it to update, don't edit -->
+<!-- awva_docs: generated from the engine's component (rust/awva-sdk/src/bin/awva_docs.rs); run it to update, don't edit -->
 
 **free-reed accordion: registers, musette tuning, reed chambers, cassotto, a shared bellows (9 presets)**
 

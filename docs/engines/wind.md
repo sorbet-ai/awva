@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # wind
 
-<!-- awva_docs: generated from the engine's EngineInfo (sdk/tools/awva_docs.cpp); run it to update, don't edit -->
+<!-- awva_docs: generated from the engine's component (rust/awva-sdk/src/bin/awva_docs.rs); run it to update, don't edit -->
 
 **woodwinds: reed and jet driven bores, cylindrical and conical (9 presets)**
 

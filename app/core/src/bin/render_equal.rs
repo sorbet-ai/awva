@@ -12,7 +12,6 @@ use std::ffi::{CString, c_char, c_void};
 use std::process::ExitCode;
 
 use awva_core::catalog::PresetEntry;
-use awva_core::nsc;
 use awva_core::offline::{TimedUmp, mpe_controller_performance, render_offline};
 use awva_core::safety::CEILING;
 use clap_sys::audio_buffer::clap_audio_buffer;
@@ -97,10 +96,8 @@ fn load_plugin(path: &str) -> Option<Plugin> {
 		}
 	}
 	// SAFETY: the plugin's library: loading runs its initialisers, as any CLAP host's
-	let lib = unsafe { libloading::Library::new(&p) }.ok()?;
-	// SAFETY: clap_entry, the plugin's exported entry structure
-	let entry: *const clap_plugin_entry = *unsafe { lib.get::<*const clap_plugin_entry>(b"clap_entry\0") }.ok()?;
-	std::mem::forget(lib); // (loaded for the process)
+	let lib = unsafe { awva_core::awva_host::Library::open(&p) }?;
+	let entry = lib.symbol("clap_entry")? as *const clap_plugin_entry; // (the plugin's exported entry structure)
 	let cpath = CString::new(path).ok()?;
 	// SAFETY: the entry as CLAP defines it
 	unsafe {
@@ -275,7 +272,7 @@ fn main() -> ExitCode {
 		eprintln!("render_equal: can't load {}", a[1]);
 		return ExitCode::from(2);
 	};
-	let c = match nsc::load(std::path::Path::new(&a[2])) {
+	let c = match awva_core::awva_host::load(std::path::Path::new(&a[2])) {
 		Ok(c) => c,
 		Err(_) => {
 			eprintln!("render_equal: can't load the component {}", a[2]);

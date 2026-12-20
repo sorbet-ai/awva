@@ -59,6 +59,19 @@ unsafe impl Sync for Instance {}
 /// the most a preset file of an instance may be
 const MAX_PRESET: usize = 1 << 20;
 
+/// What loading a preset file did (nsc_preset_report), its values set
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PresetLoad {
+	/// its schema hash the engine's, every value as it has it, nothing skipped or missing
+	pub exact: bool,
+	/// values out of their range, clamped (steps rounded)
+	pub clamped: i32,
+	/// parameters the engine doesn't have, ignored
+	pub skipped: i32,
+	/// parameters the file doesn't name: their values after init()
+	pub missing: i32,
+}
+
 impl Instance {
 	pub fn new(c: Component) -> Instance {
 		let d = c.desc();
@@ -75,7 +88,12 @@ impl Instance {
 	/// init() at a rate with that many voices, MIDI taken every block: false for a configuration it
 	/// doesn't run
 	pub fn init(&self, rate: i32, voices: i32) -> bool {
-		let cfg = NscConfig { sample_rate: rate, control_hz: 0, voices };
+		self.init_at(rate, voices, 0)
+	}
+	/// init() with MIDI taken at a control rate, Hz (nsc_config control_hz: an embedded host's scan,
+	/// e.g. 500; 0 every block)
+	pub fn init_at(&self, rate: i32, voices: i32, control_hz: i32) -> bool {
+		let cfg = NscConfig { sample_rate: rate, control_hz, voices };
 		// SAFETY: the instance's regions, sized by the descriptor
 		unsafe { (self.c.table().init)(self.s(), self.stream.get(), self.bulk.get(), &cfg) == 0 }
 	}
@@ -130,6 +148,10 @@ impl Instance {
 	pub fn active_voices(&self) -> i32 {
 		self.view().active_voices()
 	}
+	/// the voices init() set
+	pub fn voices(&self) -> i32 {
+		self.view().voices()
+	}
 	/// the note ids the component handed back since the last call, into ids: how many
 	pub fn ended(&self, ids: &mut [i32]) -> usize {
 		// SAFETY: an initialized instance; ids.len() places
@@ -145,20 +167,31 @@ impl Instance {
 	pub fn param(&self, i: usize) -> f32 {
 		self.view().param(i)
 	}
-	pub fn set_param(&self, i: usize, v: f32) {
+	/// false: not taken (NaN, or an index out of range)
+	pub fn set_param(&self, i: usize, v: f32) -> bool {
 		// SAFETY: an initialized instance (an index out of range is refused by the component)
-		unsafe { (self.c.table().set_param)(self.s(), i as i32, v) };
+		unsafe { (self.c.table().set_param)(self.s(), i as i32, v) == 1 }
 	}
 	/// every parameter's value, by index
 	pub fn values(&self) -> Vec<f32> {
 		(0..self.c.params().len()).map(|i| self.param(i)).collect()
 	}
-	/// a preset file (awva-preset/1) into the instance; Err: why the component refused it
-	pub fn load_preset(&self, json: &[u8]) -> Result<(), String> {
+	/// a preset file (awva-preset/1) into the instance, by its parameters' names: what didn't apply
+	/// as written; Err: why the component refused it (nothing changed)
+	pub fn load_preset(&self, json: &[u8]) -> Result<PresetLoad, String> {
 		let mut rep = NscPresetReport { loaded: 0, exact: 0, clamped: 0, skipped: 0, missing: 0, error: std::ptr::null() };
 		// SAFETY: an initialized instance; json.len() bytes; the report filled by the component
 		let r = unsafe { (self.c.table().load_preset)(self.s(), json.as_ptr().cast(), json.len() as u32, &mut rep) };
-		if r == 1 { Ok(()) } else { Err(Some(text(rep.error)).filter(|e| !e.is_empty()).unwrap_or("not this engine's preset").into()) }
+		if r != 1 {
+			return Err(Some(text(rep.error)).filter(|e| !e.is_empty()).unwrap_or("not this engine's preset").into());
+		}
+		Ok(PresetLoad { exact: rep.exact == 1, clamped: rep.clamped, skipped: rep.skipped, missing: rep.missing })
+	}
+	/// every engine parameter's value at once (output not among them), as a preset file's resolved
+	/// values (nsc.h load_values: a host that reads preset files itself); false: a wrong count
+	pub fn load_values(&self, values: &[f32]) -> bool {
+		// SAFETY: an initialized instance; values.len() values
+		unsafe { (self.c.table().load_values)(self.s(), values.as_ptr(), values.len() as i32) == 1 }
 	}
 	/// the sound as a preset file (awva-preset/1) titled title
 	pub fn save_preset(&self, title: &str) -> Vec<u8> {
@@ -190,6 +223,10 @@ impl View {
 		// SAFETY: an any-thread read of a live instance
 		unsafe { (self.c.table().active_voices)(self.state) }
 	}
+	pub fn voices(&self) -> i32 {
+		// SAFETY: an any-thread read of a live instance
+		unsafe { (self.c.table().voices)(self.state) }
+	}
 	/// the sound as a preset file (awva-preset/1) titled title (NULs dropped)
 	pub fn save_preset(&self, title: &str) -> Vec<u8> {
 		let title = CString::new(title.replace('\0', "")).expect("no NUL");
@@ -218,7 +255,7 @@ mod tests {
 		a.set_preset(c.presets().len() as i32 - 1);
 		let file = a.save_preset("the last");
 		assert!(file.starts_with(b"{") && file.ends_with(b"}\n") || file.ends_with(b"}"));
-		assert_eq!(b.load_preset(&file), Ok(()));
+		assert_eq!(b.load_preset(&file), Ok(PresetLoad { exact: true, clamped: 0, skipped: 0, missing: 0 }));
 		assert_eq!(a.values(), b.values());
 		assert!(b.load_preset(b"{\"format\": \"awva-preset/1\", \"engine\": \"another\"}").is_err());
 	}

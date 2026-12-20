@@ -146,4 +146,15 @@ mod tests {
 		let h = pow_of(0.6, LN_0_6, 0.5);
 		assert!((h * h - 0.6).abs() < 1e-15);
 	}
+
+	#[test]
+	fn the_correctly_rounded_power_even_where_a_libm_is_an_ulp_off() {
+		// at every block of 48 kHz (a third of 2 ms) what the platform's pow() gives
+		let y48 = crate::midi::timed::step_seconds(48000, 0) / 0.002;
+		assert_eq!(pow_of(0.998, LN_0_998, y48), 0.998f64.powf(y48));
+		assert_eq!(pow_of(0.6, LN_0_6, y48) as f32, 0.6f64.powf(y48) as f32);
+		// the nearest doubles, computed to 80 digits (0x1.fe1e1459bdd38p-1, 0x1.fe93ccd981d4fp-1)
+		assert_eq!(pow_of(0.998, LN_0_998, 1.8399264029438822).to_bits(), 0x3fef_e1e1_459b_dd38);
+		assert_eq!(pow_of(0.998, LN_0_998, 1.389854065323141).to_bits(), 0x3fef_e93c_cd98_1d4f);
+	}
 }

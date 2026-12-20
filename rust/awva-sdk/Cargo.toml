@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 Sorbet AI
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "awva-sdk"
+description = "awva's programs on the PC: the engines by name or library, the inputs (controls, UMP and MIDI files), the offline render on awva-host's block driver, and the tools built on them"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# (the hosts' crate: the instance, its blocks, the master effects, the component libraries)
+awva-host = { path = "../../host" }
+awva-component = { path = "../awva-component", features = ["pc"] }
+awva-accordion = { path = "../engines/accordion", features = ["pc"] }
+awva-bowed = { path = "../engines/bowed", features = ["pc"] }
+awva-brass = { path = "../engines/brass", features = ["pc"] }
+awva-clarinet = { path = "../engines/clarinet", features = ["pc"] }
+awva-ep = { path = "../engines/ep", features = ["pc"] }
+awva-modal = { path = "../engines/modal", features = ["pc"] }
+awva-reed = { path = "../engines/reed", features = ["pc"] }
+awva-sine = { path = "../engines/sine", features = ["pc"] }
+awva-va = { path = "../engines/va", features = ["pc"] }
+awva-wind = { path = "../engines/wind", features = ["pc"] }

@@ -7,6 +7,10 @@ use crate::conformance::Conformance;
 use awva_dsp::{BLOCK, InstrumentControls, MonoFamily, NoteControls, ParamDesc, write_param};
 use core::ffi::CStr;
 
+/// the core and the count EngineInfo::cost (nsc_desc.cost) is measured on (engine.h COST_REFERENCE)
+pub const COST_REFERENCE: &str =
+	"Cortex-M7 (FPv5-D16), gcc -O3, instructions counted under QEMU: 10 voices at 48 kHz, the engine's worst preset";
+
 /// The hero parameters by name, in display order (engine.h Heroes; unused slots None)
 pub type Heroes = [Option<&'static CStr>; 8];
 
@@ -27,7 +31,7 @@ pub struct EngineInfo {
 	pub max_voices: i32,
 	/// silent and idle this long after the last release
 	pub tail_seconds: f32,
-	/// instructions per voice and frame on the reference core (engine.h COST_REFERENCE), its worst preset
+	/// instructions per voice and frame on the reference core (COST_REFERENCE), its worst preset
 	pub cost: f32,
 	/// its colour, 0xrrggbb, never 0
 	pub led: u32,
@@ -60,7 +64,7 @@ pub unsafe trait Engine: Sized {
 	/// what the conformance checks allow it (docs/conformance.md; the defaults unless it says)
 	const CONFORMANCE: Conformance = Conformance::DEFAULT;
 	/// init() writes every byte of its regions (engine.h init_writes_memory): over memory another
-	/// engine used it starts as over zeros (awva_component::check proves it in the engine's tests)
+	/// engine used it starts as over zeros (the contract suite's memory check proves it)
 	const INIT_WRITES_MEMORY: bool = false;
 	/// its regions (engine.h Region): `()` for one it doesn't need
 	type Stream;
@@ -124,4 +128,15 @@ pub fn heroes_of<E: Engine>(preset: Option<&CStr>) -> Heroes {
 		}
 	}
 	E::INFO.heroes
+}
+
+#[cfg(test)]
+mod tests {
+	extern crate std;
+
+	#[test]
+	fn the_cost_reference_is_engine_hs() {
+		let engine_h = include_str!("../../../dsp/include/awva/engine.h");
+		assert!(engine_h.contains(&std::format!("COST_REFERENCE =\n    \"{}\";", super::COST_REFERENCE)));
+	}
 }

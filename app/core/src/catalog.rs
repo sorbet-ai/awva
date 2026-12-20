@@ -19,7 +19,6 @@ use awva_host::{Component, Instance, text};
 use crate::info::EngineInfo;
 use crate::instance::MAX_VOICES;
 use crate::json::str_of;
-use crate::nsc;
 use crate::platform::{LIBRARY_SUFFIX, file_stamp, list_dir, read_file, write_file};
 
 /// the awva commit the core is built from, all 40 digits: a package's images must be built on it
@@ -136,7 +135,7 @@ impl Catalog {
 			let mut e = Engine { key, label: "built in".into(), source: f.clone(), ..Default::default() };
 			e.c = match had {
 				Some(c) => Some(c),
-				None => nsc::load(&builtin_dir.join(&f)).map_err(|err| e.error = err.text()).ok(),
+				None => awva_host::load(&builtin_dir.join(&f)).map_err(|err| e.error = err.text()).ok(),
 			};
 			e.ok = e.c.is_some();
 			if let Some(c) = e.c {
@@ -249,7 +248,7 @@ impl Catalog {
 						e.error = "the image can't be copied out".into();
 						return;
 					}
-					match nsc::load(&copy) {
+					match awva_host::load(&copy) {
 						Ok(c) => {
 							self.images.push((name, c));
 							c

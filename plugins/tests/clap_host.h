@@ -25,8 +25,6 @@
 #include <vector>
 
 #include "awva_plugin/voice_controls.h"
-#include "awva_sdk/performance.h"
-#include "awva_sdk/smf.h"
 #include "expressive.h"
 #include "nsc/load.h"
 
@@ -299,7 +297,7 @@ inline std::vector<Timed> clap_notes(const std::vector<expressive::Event>& perf)
 }
 
 // the modes (clap_host_test.cpp's header)
-int perf_test(const char* ref_path);                                 // clap_host_proofs.cpp
+int perf_test(const char* ctl_path, const char* ref_path);           // clap_host_proofs.cpp
 int midifile_test(const char* mid, const char* ref_path, int rate);  // clap_host_proofs.cpp
 int ump_test(const char* lib_path);                                  // clap_host_proofs.cpp
 int expressive_test(const char* lib_path, const std::string& dir, int rate); // clap_host_proofs.cpp

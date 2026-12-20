@@ -140,6 +140,9 @@ struct Conformance {
 	int num_preset_tuning = 0;
 	const RateTolerance* rate_tolerances = nullptr;
 	int num_rate_tolerances = 0;
+	// init() writes every byte of its regions: the traits' init_writes_memory (below), set by
+	// adapter.h as preset_tuning is from theirs (the contract suite's memory check proves it)
+	bool init_writes_memory = false;
 };
 
 // the pitch bound at a rate (its tolerance, else rate_cents) and the tolerance if there is one
@@ -198,7 +201,7 @@ struct EngineInfo {
 }
 
 // The memory of an engine as one object, for hosts that don't place the regions separately (the
-// PC); an embedded host may put StreamMemory and BulkMemory in different RAMs (engine_set.h).
+// PC); an embedded host may put StreamMemory and BulkMemory in different RAMs.
 template <class E> struct Memory {
 	AWVA_NO_UNIQUE_ADDRESS typename E::StreamMemory stream;
 	AWVA_NO_UNIQUE_ADDRESS typename E::BulkMemory bulk;
@@ -242,10 +245,10 @@ concept VoiceEngine = PlainData<E> && PlainData<typename E::StreamMemory> && Pla
 
 // An engine whose init() writes every byte of its StreamMemory and BulkMemory declares
 //   static constexpr bool init_writes_memory = true;
-// Then a host that hands it memory another engine used (EngineSet's shared arenas) needn't zero it
-// first: the engine starts from the same state either way. sdk/tests (engine_set) proves it for
-// each engine that declares it: init over any data gives the same bytes, and the same output, as
-// over zeros.
+// Then a host that hands it memory another engine used (one arena its engines share) needn't zero
+// it first: the engine starts from the same state either way. The contract suite proves it for each
+// engine that declares it (awva_contract, memory.init_writes_memory): init over any data gives the
+// same bytes, and the same output, as over zeros.
 template <class E> inline constexpr bool init_writes_memory = requires { requires E::init_writes_memory; };
 
 } // namespace awva

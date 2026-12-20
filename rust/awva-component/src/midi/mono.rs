@@ -120,24 +120,28 @@ pub struct Mono<const MAX: usize> {
 impl<const MAX: usize> Mono<MAX> {
 	const _CHECK: () = assert!(MAX >= 2, "a stack");
 
-	/// as constructed (in place)
-	pub fn init(&mut self, s: MonoStyle) {
+	/// no key held, playing in style s
+	pub const fn new(s: MonoStyle) -> Self {
 		let () = Self::_CHECK;
-		self.st = s;
-		for k in self.k.iter_mut() {
-			*k = KEY_ZERO;
+		Mono {
+			st: s,
+			k: [KEY_ZERO; MAX],
+			n: 0,
+			v: NOTE_AT_REST,
+			sounding: false,
+			finger: -1,
+			pitch: 69.0,
+			target: 69.0,
+			off: 0.0,
+			mv_t: 0.0,
+			mv_len: 0.0,
+			strike_out: 0.0,
+			ref_: 0.0,
 		}
-		self.n = 0;
-		self.v = NOTE_AT_REST;
-		self.sounding = false;
-		self.finger = -1;
-		self.pitch = 69.0;
-		self.target = 69.0;
-		self.off = 0.0;
-		self.mv_t = 0.0;
-		self.mv_len = 0.0;
-		self.strike_out = 0.0;
-		self.ref_ = 0.0;
+	}
+	/// as new(), in place
+	pub fn init(&mut self, s: MonoStyle) {
+		*self = Self::new(s);
 	}
 	pub fn set_style(&mut self, s: MonoStyle) {
 		self.st = s;

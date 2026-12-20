@@ -20,7 +20,7 @@ The crates have no dependencies outside the workspace and allocate nothing. The 
 
 - **The PC.** CMake builds it: `rust/awva_rust.cmake` runs `cargo build -p awva-rs` for the C++ build's target (both of a macOS universal build, joined by `lipo`).
   - `awva_add_component()` gives each component library its `nsc_entry` over one of the engine's profiles: `awva_<name>_full` (the default MIDI tables), `awva_<name>_package` (`AWVA_PACKAGE_MIDI`'s) or `awva_<name>_embedded` (`AWVA_COMPONENT_EMBEDDED`).
-  - The SDK's registry (`awva_engine_<name>`) is the embedded profile (`sdk/src/component_entry.h`), so `awva_render`, the contract suite and the goldens drive it as they drive an engine compiled in.
+  - awva's programs (`rust/awva-sdk`) link every engine's crate and play its components through awva-host. The contract suite (`awva_contract`) plays the embedded profile, and the full one for the checks of its MIDI side.
 - **The board.** An embedded host builds it:
   - `cargo rustc -p awva-<name> --release --target thumbv7em-none-eabi --features module --crate-type staticlib`, with `rust/` as the current directory (`.cargo/config.toml`: `target-cpu=cortex-m7`).
   - That target passes floats in core registers, the board's softfp, and uses the FPU inside functions.
@@ -36,11 +36,11 @@ The crates have no dependencies outside the workspace and allocate nothing. The 
    - **Voices.** `init` gets 1 ..= `INFO.max_voices` voices (the component refuses any other count), so the engine's own arrays of `max_voices` voices need no check.
    - The parameters' text is generated from `param_text/<name>.json` into `src/param_text.rs` (`cmake -P tools/param_text.cmake`).
    - **Regions.** An engine with a stream or a bulk region names it as `Engine::Stream` or `Engine::Bulk` (a `#[repr(C)]` struct). It keeps the pointer `init` gets: the host's region, the engine's until the next `init`.
-   - **Conformance.** What the conformance checks allow it is `Engine::CONFORMANCE`. `nsc_conformance!(Engine, awva_<name>_conformance)` hands it to the SDK's registry, and the contract suite reads it from there (`sdk/src/component_entry.h`). The known failures are in `sdk/tests/known_failures.cmake`.
+   - **Conformance.** What the conformance checks allow it is `Engine::CONFORMANCE`. `nsc_conformance!(Engine, awva_<name>_conformance)` lays it out as engine.h's `Conformance`; the contract suite (`awva_contract`) reads it linked in, and from a component library through its export `awva_conformance()`. The known failures are in `sdk/tests/known_failures.cmake`.
    - **Factory presets.** `cmake -P tools/presets_inc.cmake` lists the files of `presets/<name>` in the crate's `src/presets.rs`: each file's title and the file (`include_str!`). `awva_component::factory::factories` reads them in a constant evaluation into every parameter's value in the engine's order. A file that isn't a preset, lacks a parameter, has one the engine doesn't, or has a value out of its range doesn't compile. The parameters' defaults (`ParamDesc::def`) are the default preset's (`factory::with_defaults`). A test of the crate reads each file with the preset reader and checks every value bit for bit. Only the values reach the image, not the text.
-   - **`INIT_WRITES_MEMORY`.** The crate's own test proves it: `awva_component::check::init_writes_memory(&awva_<name>_embedded)` runs `init` over regions of any bytes and compares the regions and the samples with `init` over zeros.
+   - **`INIT_WRITES_MEMORY`.** It goes into the conformance table, and the contract suite's `memory.init_writes_memory` proves it: `init` over regions of any bytes leaves the regions and plays the samples of `init` over zeros.
 2. **Measure a change** against the build before it.
-   - **The level gate.** `awva_level_gate <before library> <after library> sdk/tests/goldens sdk/tests/performances` plays every preset on every scripted performance and MIDI phrase: every block and 500 Hz, polyphonic and mono. Every render must be finite and within awva's bound, with its true peak at most the earlier one's + 0.1 dB and its RMS within ±0.5 dB. A render over these is a stop, never "close enough".
+   - **How far a render moved.** `awva_render --out before.f32` on the build before, then the same render with `--compare before.f32` on this one: the samples that differ and the largest difference in dB re full scale. `--listen` measures its loudness and true peak.
    - **Instructions.** On the board's side, the firmware's `tools/target_render/profile.sh --modules` gives each module's instructions per block on QEMU, its image size and its stack.
    - The goldens change only if the sound does (`tools/goldens/update.sh`; say by how much in the commit).
 
@@ -48,7 +48,7 @@ The crates have no dependencies outside the workspace and allocate nothing. The 
 
 Each Rust engine against the C++ engine it replaced (the port, finished on 2026-12-19, moved each from `dsp/include/awva/voice_<name>.h` with the same arithmetic):
 - **On the board:** the module as the firmware builds it, counted on QEMU by `profile.sh --modules` (10 voices, the default performance; for an engine with presets, its worst). The C++ module is built by gcc 14.2.1 with the synth DSP's flags, which contract multiply-adds; the Rust module by rustc 1.100.1.
-- **On the PC:** `awva_level_gate`, 80 renders for an engine without presets.
+- **On the PC:** the level gate of the port (`awva_level_gate`, deleted once every engine was ported): each engine's C++ component against its Rust one, every preset on every scripted performance and MIDI phrase, every block and 500 Hz, polyphonic and mono; true peak within +0.1 dB and RMS within ±0.5 dB, else a stop. 80 renders for an engine without presets.
 
 | engine | level gate | instructions a block, C++ → Rust | image, C++ → Rust | stack, C++ → Rust | board render (= the PC golden) |
 |---|---|---:|---:|---:|---|

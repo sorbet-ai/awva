@@ -57,6 +57,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "awva-host"
+version = "0.2.0"
+dependencies = [
+ "awva-component",
+ "awva-fx",
+]
+
+[[package]]
 name = "awva-modal"
 version = "0.0.0"
 dependencies = [
@@ -87,6 +95,24 @@ dependencies = [
  "awva-clarinet",
  "awva-ep",
  "awva-fx",
+ "awva-modal",
+ "awva-reed",
+ "awva-sine",
+ "awva-va",
+ "awva-wind",
+]
+
+[[package]]
+name = "awva-sdk"
+version = "0.0.0"
+dependencies = [
+ "awva-accordion",
+ "awva-bowed",
+ "awva-brass",
+ "awva-clarinet",
+ "awva-component",
+ "awva-ep",
+ "awva-host",
  "awva-modal",
  "awva-reed",
  "awva-sine",

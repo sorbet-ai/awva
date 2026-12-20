@@ -970,6 +970,18 @@ pub fn write(p: &Preset, out: &mut [u8]) -> usize {
 	if w.full { 0 } else { w.n }
 }
 
+impl Default for Preset {
+	fn default() -> Self {
+		Self::EMPTY
+	}
+}
+
+impl Default for Resolved {
+	fn default() -> Self {
+		Self::EMPTY
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	extern crate std;
@@ -1089,17 +1101,5 @@ mod tests {
 		assert!(r.skipped[0].is(b"z") && r.missing[0].is(b"c"));
 		resolve(&p, b"other", 0, &descs, &[0.5, 1.0, 0.25], &mut values, &mut r);
 		assert!(r.refused);
-	}
-}
-
-impl Default for Preset {
-	fn default() -> Self {
-		Self::EMPTY
-	}
-}
-
-impl Default for Resolved {
-	fn default() -> Self {
-		Self::EMPTY
 	}
 }

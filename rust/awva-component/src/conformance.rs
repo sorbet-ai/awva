@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //! What the conformance checks allow an engine (dsp/include/awva/engine.h Conformance,
-//! docs/conformance.md): its tuning's bounds, a preset's own, and the sample rates whose pitch is a
-//! known fault. An engine declares them (Engine::CONFORMANCE); `nsc_conformance!` gives the PC's
-//! programs the table as engine.h lays it out, `awva_<name>_conformance`, which the SDK's registry
-//! reads (sdk/src/component_entry.h). It is not part of the component ABI: a host never needs it.
+//! docs/conformance.md): its tuning's bounds, a preset's own, the sample rates whose pitch is a
+//! known fault, and whether init() writes every byte of its regions. An engine declares them
+//! (Engine::CONFORMANCE, Engine::INIT_WRITES_MEMORY); `nsc_conformance!` gives the PC's programs the
+//! table as engine.h lays it out, `awva_<name>_conformance`, which the contract suite reads (linked
+//! in, or a component library's export `awva_conformance()`: component/CMakeLists.txt). It is not
+//! part of the component ABI: a host never needs it.
 use core::ffi::{CStr, c_char};
 
 /// The tuning a preset is checked to (engine.h Tuning)
@@ -107,6 +109,8 @@ pub struct CConformance {
 	pub num_preset_tuning: i32,
 	pub rate_tolerances: *const CRateTolerance,
 	pub num_rate_tolerances: i32,
+	/// init() writes every byte of its regions (engine.h init_writes_memory)
+	pub init_writes_memory: bool,
 }
 // constant data
 unsafe impl Sync for CConformance {}
@@ -146,7 +150,12 @@ pub const fn c_rate_tolerances<const N: usize>(t: &[RateTolerance]) -> [CRateTol
 	r
 }
 
-pub const fn c_conformance(c: &Conformance, preset_tuning: *const CPresetTuning, rate_tolerances: *const CRateTolerance) -> CConformance {
+pub const fn c_conformance(
+	c: &Conformance,
+	preset_tuning: *const CPresetTuning,
+	rate_tolerances: *const CRateTolerance,
+	init_writes_memory: bool,
+) -> CConformance {
 	CConformance {
 		tuning: c_tuning(&c.tuning),
 		rate_cents: c.rate_cents,
@@ -156,10 +165,34 @@ pub const fn c_conformance(c: &Conformance, preset_tuning: *const CPresetTuning,
 		num_preset_tuning: c.preset_tuning.len() as i32,
 		rate_tolerances,
 		num_rate_tolerances: c.rate_tolerances.len() as i32,
+		init_writes_memory,
 	}
 }
 
-// engine.h's layouts on the PCs (sdk/src/component_entry.h asserts the same sizes)
+impl CConformance {
+	/// engine.h's defaults: what a component library without awva_conformance() is held to
+	pub const DEFAULT: CConformance = c_conformance(&Conformance::DEFAULT, core::ptr::null(), core::ptr::null(), false);
+
+	/// the tuning a preset is checked to, by its name (engine.h tuning_of: its own, else the engine's)
+	pub fn tuning_of(&self, preset: Option<&CStr>) -> &CTuning {
+		// SAFETY: the table's arrays, num_* entries each (constant data of its module)
+		let own = unsafe { slice(self.preset_tuning, self.num_preset_tuning) };
+		// SAFETY: a preset's name in the table is a C string
+		preset.and_then(|p| own.iter().find(|t| unsafe { CStr::from_ptr(t.preset) } == p)).map_or(&self.tuning, |t| &t.tuning)
+	}
+	/// the looser bound at a sample rate, if it has one (engine.h rate_tolerance)
+	pub fn rate_tolerance(&self, rate: i32) -> Option<&CRateTolerance> {
+		// SAFETY: as tuning_of
+		unsafe { slice(self.rate_tolerances, self.num_rate_tolerances) }.iter().find(|t| t.rate == rate)
+	}
+}
+
+/// n entries at p (none for NULL or n <= 0)
+unsafe fn slice<'a, T>(p: *const T, n: i32) -> &'a [T] {
+	if p.is_null() || n <= 0 { &[] } else { unsafe { core::slice::from_raw_parts(p, n as usize) } }
+}
+
+// engine.h's layouts on the PCs (component/CMakeLists.txt's awva_conformance() returns engine.h's)
 #[cfg(target_pointer_width = "64")]
 const _: () = {
 	use core::mem::{offset_of, size_of};
@@ -168,6 +201,7 @@ const _: () = {
 	assert!(size_of::<CRateTolerance>() == 24 && offset_of!(CRateTolerance, why) == 16);
 	assert!(size_of::<CConformance>() == 72);
 	assert!(offset_of!(CConformance, rate_cents) == 24 && offset_of!(CConformance, num_rate_tolerances) == 64);
+	assert!(offset_of!(CConformance, init_writes_memory) == 68);
 };
 
 /// An engine's conformance table for the PC's programs: `nsc_conformance!(Engine,
@@ -184,7 +218,7 @@ macro_rules! nsc_conformance {
 			const NR: usize = if C.rate_tolerances.is_empty() { 1 } else { C.rate_tolerances.len() };
 			static PT: [$crate::conformance::CPresetTuning; NP] = $crate::conformance::c_preset_tuning::<NP>(C.preset_tuning);
 			static RT: [$crate::conformance::CRateTolerance; NR] = $crate::conformance::c_rate_tolerances::<NR>(C.rate_tolerances);
-			$crate::conformance::c_conformance(&C, PT.as_ptr(), RT.as_ptr())
+			$crate::conformance::c_conformance(&C, PT.as_ptr(), RT.as_ptr(), <$E as $crate::engine::Engine>::INIT_WRITES_MEMORY)
 		};
 	};
 }

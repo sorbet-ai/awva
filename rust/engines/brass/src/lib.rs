@@ -1539,11 +1539,6 @@ mod tests {
 		}
 	}
 
-	#[test]
-	fn init_writes_memory() {
-		awva_component::check::init_writes_memory(&super::awva_brass_embedded);
-	}
-
 	/// the factory presets read at compile time are the files as the preset reader reads them
 	#[test]
 	fn factory_presets_are_the_files() {

@@ -4,8 +4,8 @@
  * A private CLAP extension of the awva plugins, for tests: the voices' controls of every block from
  * the host, instead of the plugin's notes. With a source set, the plugin renders each 32-frame
  * block with the component's process_voices() (nsc.h) on the controls the source gives, so a test
- * host can play the SDK's scripted performances through the plugin and compare its output with
- * awva_render's, bit for bit. A DAW never asks for it, and nothing changes without it.
+ * host can play a controls file (a scripted performance's) through the plugin and compare its
+ * output with awva_render --ctl's, bit for bit. A DAW never asks for it, and nothing changes without it.
  */
 #ifndef AWVA_PLUGIN_VOICE_CONTROLS_H_
 #define AWVA_PLUGIN_VOICE_CONTROLS_H_

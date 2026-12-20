@@ -43,7 +43,6 @@ serde = { version = "1", features = ["derive"] }
 # (an object's keys in their order, and every number read back exactly: the plugins' state, the
 # app's settings and generated files)
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
-libloading = "0.8"
 cmake = "0.1"
 # (libclang, loaded at build time: ioquay-sys's declarations from ioquay's headers)
 bindgen = { version = "0.73", default-features = false, features = ["runtime"] }

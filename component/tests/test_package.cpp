@@ -5,7 +5,8 @@
 // by the Rust crate awva-package, which reads them too: package.h and the crate give the same
 // verdicts in the same words), and the packages the packager (awva-package) writes from this
 // build: a component's (its library as this PC's image, its preset files, the manifest) and a
-// presets-only one, read back with package.h's own checks.
+// presets-only one, read back with package.h's own checks. A program of its own (nsc_package_tests).
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <algorithm>
 #include <cstdio>
 #include <cstring>

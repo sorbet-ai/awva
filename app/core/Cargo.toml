@@ -33,7 +33,6 @@ awva-component.workspace = true
 awva-host.workspace = true
 awva-package.workspace = true
 ioquay-sys = { path = "ioquay-sys" }
-libloading.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 clap-sys.workspace = true

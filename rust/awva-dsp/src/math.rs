@@ -219,7 +219,7 @@ mod tests {
 	#[test]
 	fn fastpow2_is_dspmath_h() {
 		// A4 within 0.01% (the approximation's own error)
-		let a4 = 2.0 * 3.141_592_7 * 8.175_799 * fastpow2(69.0 / 12.0);
+		let a4 = 2.0 * core::f32::consts::PI * 8.175_799 * fastpow2(69.0 / 12.0);
 		assert!((a4 - 2.0 * core::f32::consts::PI * 440.0).abs() < 2.0 * core::f32::consts::PI * 440.0 * 1e-4, "{a4}");
 	}
 }

@@ -810,11 +810,3 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 	#[cfg(not(target_arch = "arm"))]
 	loop {}
 }
-
-#[cfg(test)]
-mod tests {
-	#[test]
-	fn init_writes_memory() {
-		awva_component::check::init_writes_memory(&super::awva_reed_embedded);
-	}
-}

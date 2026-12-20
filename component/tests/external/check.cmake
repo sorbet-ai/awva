@@ -43,7 +43,7 @@ execute_process(COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_LIST_DIR}" -B "${
 if(NOT rc EQUAL 0)
   message(FATAL_ERROR "the outside project doesn't configure (${cfg}):\n${log}")
 endif()
-set(build --build "${OUT}" --target external_va external_va_lib awva_conformance)
+set(build --build "${OUT}" --target external_va external_va_lib awva_programs)
 if(BUILD_TYPE)
   list(APPEND build --config "${BUILD_TYPE}")
 endif()

@@ -1,43 +1,49 @@
 # SPDX-FileCopyrightText: 2026 Sorbet AI
 # SPDX-License-Identifier: Apache-2.0
-# The sound engine SDK for the PC (docs/README.md): every engine as its own library, a generic
-# contract test suite that runs on each of them, the renderer and the host shell. It needs only
-# dsp/ (the engines), tools/harness/ (the scripted performances and the renderers' helpers) and
-# third_party/doctest: no OS, no device. Built as part of an including project, or on its own:  cmake -S sdk -B build/sdk && cmake --build build/sdk && ctest --test-dir build/sdk
+# The build of awva's engines on the PC and of every check on them (docs/README.md): the engines in
+# Rust (rust/), each as its component library (component/), awva's programs (rust/awva-sdk), and the
+# tests: the goldens, the contract suite and the conformance on every engine, the C++ host kit's
+# own (dsp/, the C++ shim). No OS, no device. Built as part of an including project (an embedded
+# host's own engine in C++ is one more engine here: AWVA_ENGINES, its traits), or on its own:
+#   cmake -S sdk -B build/sdk && cmake --build build/sdk && ctest --test-dir build/sdk
 #
-#   awva_engine_<name>       one engine (rust/engines/<name>, or a project's own in C++): its EngineEntry,
-#                              awva_engine_<name>()
-#   awva_engines             every engine, by name: awva::sdk::engines(), find_engine()
-#   awva_performances        the scripted performances of tools/harness, by name
-#   awva_sdk                 the MIDI/MPE mapping, the MIDI file reader, the players, the shell, the
-#                              master effects (Effect: rust/awva-fx's C ABI, from awva-rs)
-#   awva_render              the renderer (sdk/tools/awva_render.cpp)
-#   render_custom              the renderer with one engine and performance compiled with extra
-#                              flags (AWVA_RENDER_*)
-#   tests: contract.<name>.*   the contract suite on each engine (tests/contract*.cpp, docs/conformance.md;
-#                              contract.<name>.soak: the label soak, not run by default)
-#          sdk.*               the shared helpers, the MIDI mapping and files, the shell
-#          awva_render.*     the renderer's log names its engine, preset and input; bad inputs fail;
-#                            the fitting tools' options (--params, the controls round trip)
-#          golden.*          every engine's renders against their hashes (tests/goldens/renders.txt)
+#   awva_cpp_options          awva's C++ flags (-O2, no FMA contraction): a C++ engine's component,
+#                               the tests
+#   awva_programs             awva's programs (rust/awva-sdk: awva_render, awva_controls,
+#                               awva_contract, awva_conformance, nsc_manifest, awva_docs, awva_presets,
+#                               awva_defaults: AWVA_RENDER, ...)
+#   awva_performance_files    the scripted performances as controls files (AWVA_PERFORMANCE_DIR)
+#   tests: contract.<name>.*  the contract suite on each engine (awva_contract, docs/conformance.md;
+#                               contract16.<name>.* at 16 voices; contract.<name>.soak: the label
+#                               soak, not run by default)
+#          conformance.*      the component ABI's checks on each library (component/)
+#          sdk.*              the C++ host kit (dsp/: ump.h, voice_allocator.h, mono.h, the
+#                               helpers) and the C++ shim
+#          preset.*           the preset format (awva/preset.h) on its own
+#          awva_render.*      the renderer's log names its engine, preset and input; bad inputs fail;
+#                               the measuring options (--params, the controls round trip)
+#          golden.*           every engine's renders against their hashes (tests/goldens/renders.txt)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   cmake_minimum_required(VERSION 3.25)
   project(awva_sdk DESCRIPTION "awva sound engine SDK" LANGUAGES CXX)
   set(CMAKE_CXX_STANDARD 20)
   set(CMAKE_CXX_STANDARD_REQUIRED ON)
   set(CMAKE_CXX_EXTENSIONS OFF)
-  # AWVA_SANITIZE: every target of this build (the components too) under AddressSanitizer and
-  # UndefinedBehaviorSanitizer, the first error fatal (CI's sanitizers job). float-divide-by-zero is
-  # not in 'undefined': an engine's x / 0 is an inf or a NaN in its output, found here.
-  option(AWVA_SANITIZE "build every target with -fsanitize=address,undefined,float-divide-by-zero" OFF)
-  if(AWVA_SANITIZE)
-    set(san -fsanitize=address,undefined,float-divide-by-zero -fno-sanitize-recover=all -fno-omit-frame-pointer)
-    add_compile_options(${san} -g)
-    add_link_options(${san})
-  endif()
   add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../dsp" "${CMAKE_BINARY_DIR}/dsp")
+  # awva_host_options: what every C++ program of this build takes (an including project gives its
+  # own). AWVA_SANITIZE: those programs (the C++ kit's tests and the shim's, the C++ shim compiled
+  # in) under AddressSanitizer and UndefinedBehaviorSanitizer, the first error fatal (CI's
+  # sanitizers job); float-divide-by-zero is not in 'undefined': a C++ engine's x / 0 is an inf or a
+  # NaN in its output, found here. Not a component library: awva's programs, which load them, are
+  # Rust, and a sanitized library loads only into a sanitized program.
+  option(AWVA_SANITIZE "build the C++ programs with -fsanitize=address,undefined,float-divide-by-zero" OFF)
   add_library(awva_host_options INTERFACE)
   target_compile_options(awva_host_options INTERFACE -Wall -Wextra)
+  if(AWVA_SANITIZE)
+    set(san -fsanitize=address,undefined,float-divide-by-zero -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_compile_options(awva_host_options INTERFACE ${san} -g)
+    target_link_options(awva_host_options INTERFACE ${san})
+  endif()
   enable_testing()
 endif()
 # AWVA_HARNESS_DIR, AWVA_DOCTEST_DIR: this repository's unless given (-D, or by the including
@@ -55,228 +61,22 @@ foreach(_v HARNESS_DIR:tools/harness DOCTEST_DIR:third_party/doctest)
 endforeach()
 cmake_path(NORMAL_PATH AWVA_HARNESS_DIR)
 cmake_path(NORMAL_PATH AWVA_DOCTEST_DIR)
-set(_gen "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
-# every engine and effect library: the flags of the renderers (-O2, no FMA contraction: renders are
-# reproducible and the golden checksums hold)
-add_library(awva_sdk_options INTERFACE)
-target_compile_options(awva_sdk_options INTERFACE -O2 -ffp-contract=off)
-target_include_directories(awva_sdk_options INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../component/include") # (awva_fx.h, nsc/)
-target_link_libraries(awva_sdk_options INTERFACE awva::dsp awva_host_options)
-target_compile_definitions(awva_sdk_options INTERFACE _USE_MATH_DEFINES) # (M_PI with the MSVC libraries)
+# awva's C++: the renderers' flags (-O2, no FMA contraction: a C++ engine's samples are the same on
+# every machine and the golden checksums hold), a component library's and the tests' (a test adds
+# awva_host_options, a program's)
+add_library(awva_cpp_options INTERFACE)
+target_compile_options(awva_cpp_options INTERFACE -O2 -ffp-contract=off -Wall -Wextra)
+target_include_directories(awva_cpp_options INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/../component/include") # (nsc/, awva_fx.h)
+target_link_libraries(awva_cpp_options INTERFACE awva::dsp)
+target_compile_definitions(awva_cpp_options INTERFACE _USE_MATH_DEFINES) # (M_PI with the MSVC libraries)
 
-# --- one library per engine -----------------------------------------------------------------------
-set(_entries "")
-set(_calls "")
-foreach(v IN LISTS AWVA_ENGINES)
-  if(AWVA_ENGINE_${v}_RUST) # (an engine in Rust: its component's embedded profile, from awva-rs)
-    awva_rust_library()
-    file(CONFIGURE OUTPUT "${_gen}/engine_${v}.cpp" @ONLY CONTENT "// generated by sdk/CMakeLists.txt: the ${v} engine (Rust) for programs on the PC
-#include \"component_entry.h\"
-
-extern \"C\" const nsc_component awva_${v}_embedded;
-extern \"C\" const awva::dsp::Conformance awva_${v}_conformance;
-
-const awva::sdk::EngineEntry& awva_engine_${v}() {
-	return awva::sdk::entry_of_component<awva_${v}_embedded, awva_${v}_conformance>(\"${AWVA_ENGINE_${v}_HEADER}\");
-}
-")
-  else()
-    file(CONFIGURE OUTPUT "${_gen}/engine_${v}.cpp" @ONLY CONTENT "// generated by sdk/CMakeLists.txt: the ${v} engine for programs on the PC
-#include \"${AWVA_ENGINE_${v}_TRAITS}\"
-#include \"engine_entry.h\"
-
-const awva::sdk::EngineEntry& awva_engine_${v}() {
-	return awva::sdk::entry_of<awva::dsp::engines::${v}>(\"${AWVA_ENGINE_${v}_HEADER}\");
-}
-")
-  endif()
-  add_library(awva_engine_${v} STATIC "${_gen}/engine_${v}.cpp")
-  target_link_libraries(awva_engine_${v} PUBLIC awva_sdk_options)
-  if(AWVA_ENGINE_${v}_RUST)
-    target_link_libraries(awva_engine_${v} PUBLIC awva_rs)
-  endif()
-  string(APPEND _entries "const awva::sdk::EngineEntry& awva_engine_${v}();\n")
-  string(APPEND _calls "\t    &awva_engine_${v}(),\n")
-endforeach()
-
-# the registry of every engine (awva::sdk::engines())
-file(CONFIGURE OUTPUT "${_gen}/engines.cpp" @ONLY CONTENT "// generated by sdk/CMakeLists.txt: every engine (AWVA_ENGINES)
-#include \"awva_sdk/engines.h\"
-
-${_entries}
-std::span<const awva::sdk::EngineEntry* const> awva::sdk::engines() {
-	static const EngineEntry* const list[] = {
-${_calls}	};
-	return list;
-}
-")
-add_library(awva_engines STATIC "${_gen}/engines.cpp" src/registry.cpp)
-target_link_libraries(awva_engines PUBLIC awva_sdk_options)
-foreach(v IN LISTS AWVA_ENGINES)
-  target_link_libraries(awva_engines PUBLIC awva_engine_${v})
-endforeach()
-
-# --- the scripted performances (tools/harness/performance.h, perf_<name>.h) ----------------------------
-function(awva_performance_source out name header)
-  string(MAKE_C_IDENTIFIER "${name}" id)
-  file(CONFIGURE OUTPUT "${out}" @ONLY CONTENT "// generated by sdk/CMakeLists.txt: the scripted performance \"${name}\" (${header})
-#include <math.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <string.h>
-
-#include \"awva_sdk/performance.h\"
-
-namespace perf_${id} {
-#include \"${header}\"
-}
-
-static void perf_block(int b, int nv, awva::NoteControls* vc, awva::InstrumentControls& g) {
-	perf_${id}::Ctl v[NVOICES_MAX];
-	float gl[8];
-	perf_${id}::block_controls(b, v, nv, gl);
-	for (int i = 0; i < nv; i++) {
-		vc[i].pitch = v[i].note;
-		vc[i].pressure = v[i].pres;
-		vc[i].pressure_rate = v[i].pres > 0.0f ? v[i].pres_rate : (v[i].pres_rate < 0.0f ? v[i].pres_rate : 0.0f); // (released: never positive)
-		vc[i].timbre = v[i].timbre;
-		vc[i].gate = v[i].pres > 0.0f;
-	}
-	g = {gl[7], {gl[0], {gl[4], gl[5], gl[6]}}}; // (the performances' globals: acc_abs, acc_x, acc_y, acc_z, rot_x, rot_y, rot_z, pedal)
-}
-
-extern const awva::sdk::ScriptedPerformance awva_perf_${id};
-const awva::sdk::ScriptedPerformance awva_perf_${id} = {\"${name}\", \"${header}\", SAMPLERATE, NVOICES_MAX, perf_block};
-")
-endfunction()
-
-file(GLOB _perf_headers "${AWVA_HARNESS_DIR}/perf_*.h")
-list(SORT _perf_headers)
-list(PREPEND _perf_headers "${AWVA_HARNESS_DIR}/performance.h")
-set(_perf_srcs "")
-set(_perf_decls "")
-set(_perf_list "")
-set(AWVA_PERFORMANCES "")
-foreach(h IN LISTS _perf_headers)
-  get_filename_component(hn "${h}" NAME_WE)
-  if(hn STREQUAL "performance")
-    set(name default)
-  else()
-    string(REGEX REPLACE "^perf_" "" name "${hn}")
-  endif()
-  string(MAKE_C_IDENTIFIER "${name}" id)
-  awva_performance_source("${_gen}/perf_${id}.cpp" "${name}" "${h}")
-  list(APPEND _perf_srcs "${_gen}/perf_${id}.cpp")
-  list(APPEND AWVA_PERFORMANCES ${name})
-  string(APPEND _perf_decls "extern const awva::sdk::ScriptedPerformance awva_perf_${id};\n")
-  string(APPEND _perf_list "\t    &awva_perf_${id},\n")
-endforeach()
-if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-  set(AWVA_PERFORMANCES "${AWVA_PERFORMANCES}" PARENT_SCOPE) # (tests/CMakeLists.txt's render tests)
-endif()
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${AWVA_HARNESS_DIR}")
-file(CONFIGURE OUTPUT "${_gen}/performances.cpp" @ONLY CONTENT "// generated by sdk/CMakeLists.txt: the scripted performances of tools/harness
-#include \"awva_sdk/performance.h\"
-
-${_perf_decls}
-std::span<const awva::sdk::ScriptedPerformance* const> awva::sdk::performances() {
-	static const ScriptedPerformance* const list[] = {
-${_perf_list}	};
-	return list;
-}
-")
-add_library(awva_performances STATIC ${_perf_srcs} "${_gen}/performances.cpp")
-target_link_libraries(awva_performances PUBLIC awva_sdk_options)
-target_compile_definitions(awva_performances PRIVATE _USE_MATH_DEFINES)
-# (the performances are 1990s C: unused helpers, old-style casts)
-target_compile_options(awva_performances PRIVATE -Wno-unused-function -Wno-unused-variable -Wno-unused-parameter)
-
-# --- the SDK: MIDI in, MIDI files, the players, the shell ---------------------------------------------
-# sound presets (awva/preset.h): load and save by name; also in every engine's contract program
-add_library(awva_sdk_presets STATIC src/presets.cpp)
-target_link_libraries(awva_sdk_presets PUBLIC awva_sdk_options awva::dsp)
-awva_rust_library() # (awva_rs: the master effects' C ABI)
-add_library(awva_sdk STATIC src/smf.cpp src/shell.cpp src/performance.cpp src/effect.cpp)
-target_include_directories(awva_sdk PRIVATE "${AWVA_HARNESS_DIR}")
-target_link_libraries(awva_sdk PUBLIC awva_sdk_options awva_sdk_presets awva_rs)
-
-add_executable(awva_render tools/awva_render.cpp)
-target_link_libraries(awva_render PRIVATE awva_sdk awva_engines awva_performances)
-
-# the engines' reference pages from their EngineInfo (docs/engines/<name>.md, the index docs/README.md);
-# the test docs.up_to_date fails when they are stale (run awva_docs on docs/ to update them)
-add_executable(awva_docs tools/awva_docs.cpp)
-target_link_libraries(awva_docs PRIVATE awva_sdk awva_engines)
-
-# the factory presets as files (presets/): awva_presets export presets
-add_executable(awva_presets tools/awva_presets.cpp)
-target_link_libraries(awva_presets PRIVATE awva_sdk awva_engines)
-
-# --- render_custom: one engine and one performance with extra compiler flags ---------------------------
-# (configured with -DAWVA_RENDER_VOICE=<engine> and the rest). The performance is compiled into the engine's
-# translation unit, so its test hooks (BOWED_TEST_HOOK and the like) reach the engine.
-set(AWVA_RENDER_VOICE "" CACHE STRING "render_custom: engine (empty: no render_custom)")
-set(AWVA_RENDER_PERF "performance.h" CACHE STRING "render_custom: performance header")
-set(AWVA_RENDER_PERF_DIR "" CACHE PATH "render_custom: extra directory searched for the performance header first")
-set(AWVA_RENDER_FLAGS "" CACHE STRING "render_custom: extra compiler flags")
-if(AWVA_RENDER_VOICE AND AWVA_ENGINE_${AWVA_RENDER_VOICE}_TRAITS) # (an engine compiled with extra flags: a C++ one, a project's own)
-  separate_arguments(_custom_flags UNIX_COMMAND "${AWVA_RENDER_FLAGS}")
-  set(v "${AWVA_RENDER_VOICE}")
-  # the performance: in AWVA_RENDER_PERF_DIR if it is there, else in tools/harness (the log and
-  # the WAV name the file used)
-  set(_perf "${AWVA_HARNESS_DIR}/${AWVA_RENDER_PERF}")
-  if(AWVA_RENDER_PERF_DIR AND EXISTS "${AWVA_RENDER_PERF_DIR}/${AWVA_RENDER_PERF}")
-    set(_perf "${AWVA_RENDER_PERF_DIR}/${AWVA_RENDER_PERF}")
-  elseif(IS_ABSOLUTE "${AWVA_RENDER_PERF}")
-    set(_perf "${AWVA_RENDER_PERF}")
-  endif()
-  if(NOT EXISTS "${_perf}")
-    message(FATAL_ERROR "render_custom: no performance ${AWVA_RENDER_PERF} (in ${AWVA_RENDER_PERF_DIR} or ${AWVA_HARNESS_DIR})")
-  endif()
-  file(CONFIGURE OUTPUT "${_gen}/custom.cpp" @ONLY CONTENT "// generated by sdk/CMakeLists.txt: render_custom's engine (${v}) and performance (${AWVA_RENDER_PERF})
-#include \"${AWVA_ENGINE_${v}_TRAITS}\"
-#include \"engine_entry.h\"
-#include \"awva_sdk/performance.h\"
-#include <math.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <string.h>
-#include \"${_perf}\"
-
-static void perf_block(int b, int nv, awva::NoteControls* vc, awva::InstrumentControls& g) {
-	Ctl v[NVOICES_MAX];
-	float gl[8];
-	block_controls(b, v, nv, gl);
-	for (int i = 0; i < nv; i++) {
-		vc[i].pitch = v[i].note;
-		vc[i].pressure = v[i].pres;
-		vc[i].pressure_rate = v[i].pres > 0.0f ? v[i].pres_rate : (v[i].pres_rate < 0.0f ? v[i].pres_rate : 0.0f); // (released: never positive)
-		vc[i].timbre = v[i].timbre;
-		vc[i].gate = v[i].pres > 0.0f;
-	}
-	g = {gl[7], {gl[0], {gl[4], gl[5], gl[6]}}}; // (the performances' globals: acc_abs, acc_x, acc_y, acc_z, rot_x, rot_y, rot_z, pedal)
-}
-static const awva::sdk::ScriptedPerformance perf = {\"custom\", \"${_perf}\", SAMPLERATE, NVOICES_MAX, perf_block};
-
-std::span<const awva::sdk::EngineEntry* const> awva::sdk::engines() {
-	static const EngineEntry* const list[] = {&entry_of<awva::dsp::engines::${v}>(\"${AWVA_ENGINE_${v}_HEADER}\")};
-	return list;
-}
-std::span<const awva::sdk::ScriptedPerformance* const> awva::sdk::performances() {
-	static const ScriptedPerformance* const list[] = {&perf};
-	return list;
-}
-")
-  add_executable(render_custom tools/awva_render.cpp "${_gen}/custom.cpp" src/registry.cpp)
-  target_include_directories(render_custom PRIVATE "${AWVA_HARNESS_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../component/include")
-  target_link_libraries(render_custom PRIVATE awva_sdk)
-  target_compile_definitions(render_custom PRIVATE _USE_MATH_DEFINES)
-  target_compile_options(render_custom PRIVATE ${_custom_flags})
-elseif(AWVA_RENDER_VOICE)
-  message(WARNING "AWVA_RENDER_VOICE=${AWVA_RENDER_VOICE} is not an engine in C++ (a project's own, with its AWVA_ENGINE_<name>_TRAITS)")
-endif()
+# awva's programs (rust/awva-sdk: awva_render, awva_controls, awva_contract, ...; AWVA_RENDER, ...)
+# and the scripted performances as controls files (tools/harness/performances.cmake:
+# AWVA_PERFORMANCE_DIR)
+awva_programs()
+include("${AWVA_HARNESS_DIR}/performances.cmake")
+awva_performance_files()
 
 # --- tests ------------------------------------------------------------------------------------------
 if(NOT EXISTS "${AWVA_DOCTEST_DIR}/doctest/doctest.h")
@@ -285,62 +85,37 @@ if(NOT EXISTS "${AWVA_DOCTEST_DIR}/doctest/doctest.h")
 endif()
 include("${AWVA_DOCTEST_DIR}/cmake/doctest.cmake")
 
-# the contract suite on every engine (docs/conformance.md): one test program per engine, linked to
-# that engine's library and compiled with its type (the memory checks; an engine in Rust: its
-# component's embedded profile, AWVA_ENGINE_COMPONENT), its known failures
-# (tests/known_failures.cmake: AWVA_KNOWN_<engine>); the soak runs only with the label soak
+# the contract suite on every engine (docs/conformance.md): awva_contract (rust/awva-sdk), one test
+# per engine and check, contract.<name>.<check> at 10 voices and contract16.<name>.<check> at 16,
+# with the engine's known failures (tests/known_failures.cmake: AWVA_KNOWN_<engine>, and at 16 voices
+# AWVA_KNOWN16_<engine> too); the soak, contract.<name>.soak, only with the label soak. An engine in
+# Rust is linked into awva_contract; a project's own engine in C++ is played as its embedded
+# component library (component/CMakeLists.txt: nsc_embedded_<name>)
 include("${CMAKE_CURRENT_SOURCE_DIR}/tests/known_failures.cmake")
+set(_presets --presets "${CMAKE_CURRENT_SOURCE_DIR}/../presets")
 foreach(v IN LISTS AWVA_ENGINES)
   if(AWVA_ENGINE_${v}_RUST)
-    set(_type AWVA_ENGINE_COMPONENT=awva_${v}_embedded)
+    set(_e ${v})
   else()
-    set(_type "AWVA_ENGINE_TRAITS=\"${AWVA_ENGINE_${v}_TRAITS}\"" AWVA_ENGINE_TYPE=awva::engines::${v})
+    set(_e "$<TARGET_FILE:nsc_embedded_${v}>")
   endif()
-  add_executable(awva_engine_${v}_contract tests/main.cpp tests/contract.cpp tests/contract_blocks.cpp tests/contract_denormals.cpp
-    tests/contract_memory.cpp tests/contract_rates.cpp tests/contract_repress.cpp tests/contract_slur.cpp tests/contract_soak.cpp tests/contract_tuning.cpp)
-  list(JOIN AWVA_KNOWN_${v} "," _known)
-  target_compile_definitions(awva_engine_${v}_contract PRIVATE AWVA_ENGINE_ENTRY=awva_engine_${v} "AWVA_KNOWN_FAILURES=\"${_known}\""
-    "AWVA_PRESETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../presets\"" ${_type})
-  target_include_directories(awva_engine_${v}_contract PRIVATE "${AWVA_DOCTEST_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../component/include")
-  target_link_libraries(awva_engine_${v}_contract PRIVATE awva_engine_${v} awva_sdk awva_sdk_presets)
-  doctest_discover_tests(awva_engine_${v}_contract TEST_PREFIX "contract.${v}." PROPERTIES LABELS "contract;unit")
-  add_test(NAME contract.${v}.soak COMMAND awva_engine_${v}_contract --no-skip "--test-case=soak*")
-  set_tests_properties(contract.${v}.soak PROPERTIES LABELS soak)
-  # the engine built with 16 voices (AWVA_VOICES_<ENGINE>: its arrays sized by the build) and the
-  # suite run on all of them: contract16.<name>.*
-  string(TOUPPER "${v}" _V)
-  list(JOIN AWVA_KNOWN16_${v} "," _known16)
-  if(_known16)
-    set(_known16 "${_known},${_known16}")
-  else()
-    set(_known16 "${_known}")
-  endif()
-  add_executable(awva_engine_${v}_contract16 tests/main.cpp tests/contract.cpp tests/contract_blocks.cpp tests/contract_denormals.cpp
-    tests/contract_memory.cpp tests/contract_rates.cpp tests/contract_repress.cpp tests/contract_slur.cpp tests/contract_soak.cpp tests/contract_tuning.cpp
-    "${_gen}/engine_${v}.cpp")
-  target_compile_definitions(awva_engine_${v}_contract16 PRIVATE AWVA_VOICES_${_V}=16 AWVA_CONTRACT_VOICES=16 AWVA_ENGINE_ENTRY=awva_engine_${v}
-    "AWVA_KNOWN_FAILURES=\"${_known16}\"" "AWVA_PRESETS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../presets\"" ${_type})
-  target_include_directories(awva_engine_${v}_contract16 PRIVATE "${AWVA_DOCTEST_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../component/include")
-  target_link_libraries(awva_engine_${v}_contract16 PRIVATE awva_sdk awva_sdk_presets)
-  if(AWVA_ENGINE_${v}_RUST) # (its arrays are 16 voices already: the same component)
-    target_link_libraries(awva_engine_${v}_contract16 PRIVATE awva_rs)
-  endif()
-  doctest_discover_tests(awva_engine_${v}_contract16 TEST_PREFIX "contract16.${v}." PROPERTIES LABELS "contract;unit")
+  awva_contract_tests(contract.${v}. "${_e}" KNOWN ${AWVA_KNOWN_${v}} ARGS ${_presets} LABELS "contract;unit" SOAK)
+  awva_contract_tests(contract16.${v}. "${_e}" VOICES 16 KNOWN ${AWVA_KNOWN_${v}} ${AWVA_KNOWN16_${v}} ARGS ${_presets} LABELS "contract;unit")
 endforeach()
-# a ';' in a check's name splits it in ctest, which then runs no check and passes (one engine's
-# program lists the suite's names)
-list(GET AWVA_ENGINES 0 _first)
-add_test(NAME contract.names_without_semicolons COMMAND awva_engine_${_first}_contract --list-test-cases)
-set_tests_properties(contract.names_without_semicolons PROPERTIES LABELS unit FAIL_REGULAR_EXPRESSION "\;")
 
-add_executable(awva_sdk_tests tests/main.cpp tests/test_helpers.cpp tests/test_midi.cpp tests/test_shell.cpp tests/test_ump.cpp tests/test_voice_allocator.cpp tests/test_mono.cpp
-  tests/test_presets.cpp tests/test_shim.cpp)
+add_executable(awva_sdk_tests tests/main.cpp tests/test_helpers.cpp tests/test_ump.cpp tests/test_voice_allocator.cpp tests/test_mono.cpp
+  tests/test_shim.cpp)
 target_include_directories(awva_sdk_tests PRIVATE "${AWVA_DOCTEST_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../component/include")
-find_package(Threads REQUIRED)
-target_link_libraries(awva_sdk_tests PRIVATE awva_sdk awva_engines awva_performances Threads::Threads)
+target_link_libraries(awva_sdk_tests PRIVATE awva_cpp_options awva_host_options)
 doctest_discover_tests(awva_sdk_tests TEST_PREFIX "sdk." PROPERTIES LABELS unit)
 add_test(NAME sdk.names_without_semicolons COMMAND awva_sdk_tests --list-test-cases) # (a ';' splits a name in ctest)
 set_tests_properties(sdk.names_without_semicolons PROPERTIES LABELS unit FAIL_REGULAR_EXPRESSION "\;")
+
+# the preset format (awva/preset.h) on its own, as an embedded host has it: no SDK
+add_executable(awva_preset_tests tests/main.cpp tests/test_presets.cpp)
+target_include_directories(awva_preset_tests PRIVATE "${AWVA_DOCTEST_DIR}")
+target_link_libraries(awva_preset_tests PRIVATE awva_dsp awva_host_options)
+doctest_discover_tests(awva_preset_tests TEST_PREFIX "preset." PROPERTIES LABELS unit)
 
 # the parameters' text compiled in is the files: dsp/include/awva/param_text/*.inc and docs/icons.md
 # up to date (tools/param_text.cmake: every parameter's text and icon checked), and a build without
@@ -349,7 +124,7 @@ add_test(NAME param_text COMMAND "${CMAKE_COMMAND}" -DCHECK=ON -P "${CMAKE_CURRE
 set_tests_properties(param_text PROPERTIES LABELS unit)
 add_executable(awva_param_text_off tests/main.cpp tests/test_param_text_off.cpp)
 target_include_directories(awva_param_text_off PRIVATE "${AWVA_DOCTEST_DIR}")
-target_link_libraries(awva_param_text_off PRIVATE awva_dsp)
+target_link_libraries(awva_param_text_off PRIVATE awva_dsp awva_host_options)
 doctest_discover_tests(awva_param_text_off TEST_PREFIX "param_text_off." PROPERTIES LABELS unit)
 
 # the factory presets compiled in are the files: rust/engines/*/src/presets.rs up to date
@@ -357,34 +132,36 @@ add_test(NAME presets_inc COMMAND "${CMAKE_COMMAND}" -DCHECK=ON -P "${CMAKE_CURR
 set_tests_properties(presets_inc PROPERTIES LABELS unit)
 
 # the renderer says what it played, and refuses what it can't find
-add_test(NAME awva_render.log_names_engine_preset_performance
-  COMMAND awva_render --engine va --preset pad --seconds 0.5)
-set_tests_properties(awva_render.log_names_engine_preset_performance PROPERTIES LABELS unit
-  PASS_REGULAR_EXPRESSION "engine va \\(rust/engines/va\\), preset [0-9]+ \"pad\".*input scripted performance \"default\" \\([^\n]*performance.h \\([0-9]+ bytes, fnv [0-9a-f]+\\)\\) \\[the default input")
-add_test(NAME awva_render.log_names_ftz COMMAND awva_render --engine accordion --ftz --seconds 0.5)
+set(_default "${AWVA_PERFORMANCE_DIR}/default.ctl")
+add_test(NAME awva_render.log_names_engine_preset_input
+  COMMAND "${AWVA_RENDER}" --engine va --preset pad --ctl "${_default}" --seconds 0.5)
+set_tests_properties(awva_render.log_names_engine_preset_input PROPERTIES LABELS unit
+  PASS_REGULAR_EXPRESSION "engine va \\(rust/engines/va\\), preset [0-9]+ \"pad\".*input controls file [^\n]*default.ctl \\([0-9]+ bytes, fnv [0-9a-f]+\\): 26250 blocks")
+add_test(NAME awva_render.log_names_ftz COMMAND "${AWVA_RENDER}" --engine accordion --ftz --ctl "${_default}" --seconds 0.5)
 set_tests_properties(awva_render.log_names_ftz PROPERTIES LABELS unit PASS_REGULAR_EXPRESSION "48000 Hz, subnormals flushed")
-foreach(t IN ITEMS "unknown_engine;--engine nosuch" "unknown_preset;--engine va --preset nosuch"
-                   "unknown_performance;--engine va --perf nosuch"
-                   "missing_midi;--engine va --midi /nonexistent.mid" "two_inputs;--engine va --perf default --ump x.ump"
-                   "too_many_voices;--engine va --nv 64" "unknown_parameter;--engine va --set nosuch=1"
-                   "bad_set;--engine va --set cut_base" "missing_controls;--engine va --ctl /nonexistent.ctl"
-                   "ctl_and_ump;--engine va --ctl x.ctl --ump x.ump" "bad_notes;--engine va --notes 60,x"
-                   "missing_ump;--engine va --ump /nonexistent.ump"
-                   "mono_without_midi;--engine va --mono" "two_inputs_ump;--engine va --ump x.ump --midi x.mid")
+foreach(t IN ITEMS "no_input;--engine va" "unknown_engine;--engine nosuch --ctl ${_default}" "unknown_preset;--engine va --preset nosuch --ctl ${_default}"
+                   "missing_library;--engine ./nosuch${CMAKE_SHARED_LIBRARY_SUFFIX} --ctl ${_default}"
+                   "missing_midi;--engine va --midi /nonexistent.mid" "two_inputs;--engine va --ctl ${_default} --ump x.ump"
+                   "too_many_voices;--engine va --nv 64 --ctl ${_default}" "unknown_parameter;--engine va --set nosuch=1 --ctl ${_default}"
+                   "bad_set;--engine va --set cut_base --ctl ${_default}" "missing_controls;--engine va --ctl /nonexistent.ctl"
+                   "bad_notes;--engine va --notes 60,x --ctl ${_default}" "missing_ump;--engine va --ump /nonexistent.ump"
+                   "mono_with_controls;--engine va --mono --ctl ${_default}" "two_inputs_ump;--engine va --ump x.ump --midi x.mid"
+                   "transpose_with_midi;--engine va --transpose 12 --ump ${CMAKE_CURRENT_SOURCE_DIR}/tests/goldens/midi2.ump"
+                   "ctl_out_with_midi;--engine va --ctl-out x.ctl --ump ${CMAKE_CURRENT_SOURCE_DIR}/tests/goldens/midi2.ump")
   list(GET t 0 name)
   list(GET t 1 args)
   separate_arguments(args)
-  add_test(NAME awva_render.refuses_${name} COMMAND awva_render ${args})
+  add_test(NAME awva_render.refuses_${name} COMMAND "${AWVA_RENDER}" ${args})
   set_tests_properties(awva_render.refuses_${name} PROPERTIES LABELS unit WILL_FAIL TRUE)
 endforeach()
-add_test(NAME awva_render.log_names_ump COMMAND awva_render --engine va --ump "${CMAKE_CURRENT_SOURCE_DIR}/tests/goldens/midi2.ump" --mono --seconds 0.5)
+add_test(NAME awva_render.log_names_ump COMMAND "${AWVA_RENDER}" --engine va --ump "${CMAKE_CURRENT_SOURCE_DIR}/tests/goldens/midi2.ump" --mono --seconds 0.5)
 set_tests_properties(awva_render.log_names_ump PROPERTIES LABELS unit
   PASS_REGULAR_EXPRESSION "input UMP file [^\n]*midi2.ump \\([0-9]+ bytes, fnv [0-9a-f]+\\): [0-9]+ packets, [0-9.]+ s, mono")
 # --compare: a render against an earlier one, the same (nothing differs) and another (by how much)
 set(_cmp "${CMAKE_CURRENT_BINARY_DIR}/compare_va.f32")
-add_test(NAME awva_render.compare_reference COMMAND awva_render --engine va --seconds 1 --out "${_cmp}")
-add_test(NAME awva_render.compare_same COMMAND awva_render --engine va --seconds 1 --compare "${_cmp}")
-add_test(NAME awva_render.compare_other COMMAND awva_render --engine va --preset 1 --seconds 1 --compare "${_cmp}")
+add_test(NAME awva_render.compare_reference COMMAND "${AWVA_RENDER}" --engine va --ctl "${_default}" --seconds 1 --out "${_cmp}")
+add_test(NAME awva_render.compare_same COMMAND "${AWVA_RENDER}" --engine va --ctl "${_default}" --seconds 1 --compare "${_cmp}")
+add_test(NAME awva_render.compare_other COMMAND "${AWVA_RENDER}" --engine va --preset 1 --ctl "${_default}" --seconds 1 --compare "${_cmp}")
 set_tests_properties(awva_render.compare_reference PROPERTIES LABELS unit FIXTURES_SETUP compare_va)
 set_tests_properties(awva_render.compare_same PROPERTIES LABELS unit FIXTURES_REQUIRED compare_va
   PASS_REGULAR_EXPRESSION "compare [^\n]*compare_va.f32: 0 of 48000 samples differ\n")
@@ -407,28 +184,30 @@ if(EXISTS "${_perf_dir}/goldens.txt")
     list(GET _g 2 _pre)
     list(GET _g 3 _hash)
     get_filename_component(_name "${_file}" NAME_WE)
-    add_test(NAME awva_render.musical.${_name} COMMAND awva_render --engine ${_eng} --preset ${_pre} --ump "${_perf_dir}/${_file}" --expect ${_hash})
+    add_test(NAME awva_render.musical.${_name} COMMAND "${AWVA_RENDER}" --engine ${_eng} --preset ${_pre} --ump "${_perf_dir}/${_file}" --expect ${_hash})
     set_tests_properties(awva_render.musical.${_name} PROPERTIES LABELS unit)
   endforeach()
-  add_test(NAME awva_render.listen_meets_its_loudness COMMAND awva_render --engine wind --preset 3 --ump "${_perf_dir}/sax/sax_legato.ump"
+  add_test(NAME awva_render.listen_meets_its_loudness COMMAND "${AWVA_RENDER}" --engine wind --preset 3 --ump "${_perf_dir}/sax/sax_legato.ump"
     --listen --lufs -23 --wav "${CMAKE_CURRENT_BINARY_DIR}/listen_sax.wav")
   set_tests_properties(awva_render.listen_meets_its_loudness PROPERTIES LABELS unit
     PASS_REGULAR_EXPRESSION "listening render -2[23]\.[0-9]+ LUFS" FAIL_REGULAR_EXPRESSION "refused")
-  add_test(NAME awva_render.listen_refuses_a_clipping_level COMMAND awva_render --engine wind --preset 3 --ump "${_perf_dir}/sax/sax_legato.ump"
+  add_test(NAME awva_render.listen_refuses_a_clipping_level COMMAND "${AWVA_RENDER}" --engine wind --preset 3 --ump "${_perf_dir}/sax/sax_legato.ump"
     --listen --lufs 0 --wav "${CMAKE_CURRENT_BINARY_DIR}/listen_loud.wav")
   set_tests_properties(awva_render.listen_refuses_a_clipping_level PROPERTIES LABELS unit WILL_FAIL TRUE)
 endif()
 
-# the measuring options: the live parameters, and the controls round trip
-add_test(NAME awva_render.params COMMAND awva_render --engine va --preset 0 --set cut_base=40.5 --params)
+# the measuring options: the parameters, the controls round trip (a performance's controls as the
+# engine got them, played back, transposed), and a MIDI input's controls (awva_controls) played as
+# the component's own MIDI side plays them
+add_test(NAME awva_render.params COMMAND "${AWVA_RENDER}" --engine va --preset 0 --set cut_base=40.5 --ctl "${_default}" --params)
 set_tests_properties(awva_render.params PROPERTIES LABELS unit PASS_REGULAR_EXPRESSION "cut_base filter -20 80 40.5")
-add_test(NAME awva_render.ctl_round_trip COMMAND "${CMAKE_COMMAND}" -DRENDER=$<TARGET_FILE:awva_render>
-  -DUMP=${CMAKE_CURRENT_SOURCE_DIR}/tests/goldens/midi2.ump -DOUT=${CMAKE_CURRENT_BINARY_DIR}/render_ctl
+add_test(NAME awva_render.ctl_round_trip COMMAND "${CMAKE_COMMAND}" -DRENDER=${AWVA_RENDER} -DCONTROLS=${AWVA_CONTROLS}
+  -DCTL=${_default} -DUMP=${CMAKE_CURRENT_SOURCE_DIR}/tests/goldens/midi2.ump -DOUT=${CMAKE_CURRENT_BINARY_DIR}/render_ctl
   -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/render_ctl.cmake")
 set_tests_properties(awva_render.ctl_round_trip PROPERTIES LABELS unit)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../docs/README.md")
-  add_test(NAME docs.up_to_date COMMAND awva_docs "${CMAKE_CURRENT_SOURCE_DIR}/../docs" --check)
+  add_test(NAME docs.up_to_date COMMAND "${AWVA_DOCS}" "${CMAKE_CURRENT_SOURCE_DIR}/../docs" --check)
   set_tests_properties(docs.up_to_date PROPERTIES LABELS unit)
 endif()
 
@@ -457,7 +236,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     else()
       set(h missing)
     endif()
-    add_test(NAME ${name} COMMAND awva_render --nv 10 --check --golden-name ${name} --expect ${h} ${ARGN})
+    add_test(NAME ${name} COMMAND "${AWVA_RENDER}" --nv 10 --check --golden-name ${name} --expect ${h} ${ARGN})
     set_tests_properties(${name} PROPERTIES LABELS golden)
   endfunction()
   foreach(v IN LISTS AWVA_ENGINES)
@@ -478,7 +257,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         set(tag "${v}.p${p}")
         set(parg --preset ${p})
       endif()
-      _golden(golden.${tag}.default --engine ${v} ${parg} --perf default)
+      _golden(golden.${tag}.default --engine ${v} ${parg} --ctl "${AWVA_PERFORMANCE_DIR}/default.ctl")
       if(np) # each preset on the MIDI phrases (the default preset's: golden.<engine>.<phrase>, below)
         foreach(ph IN ITEMS mpe midi2 sensor)
           _golden(golden.${tag}.${ph} --engine ${v} ${parg} --ump "${_golden_dir}/${ph}.ump")
@@ -486,7 +265,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       endif()
     endforeach()
     if(v IN_LIST AWVA_PERFORMANCES) # its own performance, tools/harness/perf_<v>.h
-      _golden(golden.${v}.perf --engine ${v} --perf ${v})
+      _golden(golden.${v}.perf --engine ${v} --ctl "${AWVA_PERFORMANCE_DIR}/${v}.ctl")
     endif()
     # the MIDI phrases at the default control rate (every block) and at an embedded host's 500 Hz
     foreach(ph IN ITEMS mpe midi2 sensor)
@@ -496,11 +275,28 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       _golden(golden.${v}.${ph}.mono.500hz --engine ${v} --ump "${_golden_dir}/${ph}.ump" --mono --control-hz 500)
     endforeach()
   endforeach()
-  _golden(golden.va.p5.fx --engine va --preset 5 --perf default --fx)
+  _golden(golden.va.p5.fx --engine va --preset 5 --ctl "${AWVA_PERFORMANCE_DIR}/default.ctl" --fx)
 endif()
 
 # the engine components (component/: the C ABI, each engine as its own library)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../component" "${CMAKE_CURRENT_BINARY_DIR}/component")
+
+# the C++ path: the tests' own engines in C++ (tests/test_engines.h) as component libraries, made by
+# awva_add_component as an embedded host makes its own (their declared defaults measured,
+# awva_component_defaults; their conformance tables its export awva_conformance()), the suites on
+# each: contract.test_plain.* (parameters and their text), contract.test_both.* (two regions,
+# init_writes_memory), conformance.<t>.* (the defaults bit for bit among them)
+foreach(t IN ITEMS test_plain test_both)
+  set(AWVA_ENGINE_${t}_TRAITS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_engines.h")
+  awva_add_component(nsc_${t} ${t} SHARED)
+  set_target_properties(nsc_${t} PROPERTIES OUTPUT_NAME ${t} PREFIX "" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test_engines"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test_engines" ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test_engines")
+  if(APPLE)
+    target_link_options(nsc_${t} PRIVATE -Wl,-exported_symbol,_nsc_entry -Wl,-exported_symbol,_awva_conformance)
+  endif()
+  awva_contract_tests(contract.${t}. "$<TARGET_FILE:nsc_${t}>" KNOWN ${AWVA_KNOWN_${t}} LABELS "contract;unit")
+  awva_conformance_tests("conformance.${t}." "$<TARGET_FILE:nsc_${t}>" LABELS "conformance;unit")
+endforeach()
 
 # the examples (examples/: a C host of a component library, an MPE file through the SDK)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../examples/CMakeLists.txt")

@@ -110,7 +110,8 @@ template <class T> constexpr int num_preset_heroes() {
 	else return 0;
 }
 
-// the optional conformance declarations of a traits struct (engine.h: Conformance, PresetTuning)
+// the optional conformance declarations of a traits struct (engine.h: Conformance, PresetTuning,
+// RateTolerance, init_writes_memory)
 template <class T> constexpr Conformance conformance() {
 	Conformance c{};
 	if constexpr (requires { T::conformance; }) c = T::conformance;
@@ -122,6 +123,7 @@ template <class T> constexpr Conformance conformance() {
 		c.rate_tolerances = T::rate_tolerances;
 		c.num_rate_tolerances = static_cast<int>(std::extent_v<decltype(T::rate_tolerances)>);
 	}
+	c.init_writes_memory = awva::init_writes_memory<T>;
 	return c;
 }
 

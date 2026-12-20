@@ -16,6 +16,9 @@ cargo --version
 cargo fmt --check
 cargo clippy --workspace --locked --offline -j "$jobs" -- -D warnings
 cargo test --workspace --exclude awva-rs --features awva-component/pc --locked --offline -j "$jobs"
+# the example in Rust, a crate of its own (examples/mpe_file: ci test builds and runs it)
+cargo fmt --check --manifest-path ../examples/mpe_file/Cargo.toml
+cargo clippy --manifest-path ../examples/mpe_file/Cargo.toml --locked --offline -j "$jobs" -- -D warnings
 for d in engines/*/; do
   e="awva-$(basename "$d")"
   cargo clippy -p "$e" --features module --target thumbv7em-none-eabi --locked --offline -j "$jobs" -- -D warnings

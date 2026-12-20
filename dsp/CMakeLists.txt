@@ -6,7 +6,6 @@
 # engine is static inline and compiles into the one translation unit that runs it.
 #   awva/engine.h           the contract: VoiceEngine, NoteControls, EngineInfo
 #   awva/adapter.h          an engine header in the adapter's shape (namespace <name>: Engine, its functions) as a VoiceEngine
-#   awva/engine_set.h       a compile-time set of engines (a host that switches between them)
 #   awva/{controls,params,dspmath,svf}.h   the shared helpers
 # awva's engines are Rust (../rust/engines/<name>, components: awva-rs, rust/awva_rust.cmake), and so
 # are the master effects (../rust/awva-fx, their C ABI ../component/include/awva_fx.h).

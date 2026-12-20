@@ -1420,9 +1420,4 @@ mod tests {
 			}
 		}
 	}
-
-	#[test]
-	fn init_writes_memory() {
-		awva_component::check::init_writes_memory(&awva_wind_embedded);
-	}
 }

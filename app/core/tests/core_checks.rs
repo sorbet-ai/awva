@@ -26,7 +26,6 @@ use awva_core::awva_host::paths::cache_dir;
 use awva_core::awva_host::{Component, fx, text};
 use awva_core::catalog::{AWVA_COMMIT, Catalog, host_tag};
 use awva_core::instance::Instance;
-use awva_core::nsc;
 use awva_core::offline::mpe_controller_performance;
 use awva_core::platform::{LIBRARY_SUFFIX, read_file, write_file};
 use awva_core::player::Player;
@@ -46,7 +45,7 @@ fn builtin() -> PathBuf {
 
 fn engine(id: &str) -> Component {
 	let p = builtin().join(format!("{id}{LIBRARY_SUFFIX}"));
-	nsc::load(&p).unwrap_or_else(|e| panic!("{}: {} (plugins/build.sh app, or AWVA_BUILTIN)", p.display(), e.text()))
+	awva_core::awva_host::load(&p).unwrap_or_else(|e| panic!("{}: {} (plugins/build.sh app, or AWVA_BUILTIN)", p.display(), e.text()))
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -252,7 +251,7 @@ fn write_awvapkg(out: &Path, manifest: &str, images: &[(&str, &Path)], presets: 
 	let mut secs: Vec<(u32, String, Vec<u8>)> = vec![(KIND_MANIFEST, "manifest".into(), manifest.as_bytes().to_vec())];
 	for (tag, path) in images {
 		let lib = read_file(path, 64 << 20).expect("the library");
-		let c = nsc::load(path).expect("a component");
+		let c = awva_core::awva_host::load(path).expect("a component");
 		let d = c.desc();
 		let mut h = ModuleHeader {
 			abi: d.abi,
