@@ -59,8 +59,9 @@ impl Chrome {
 	}
 }
 
-/// the traffic lights' room on macOS: the first 20 in, 20 apart and 14 wide; then the gutter
-pub const MAC_LEADING_INSET: f32 = 20.0 + 2.0 * 20.0 + 14.0 + 16.0;
+/// the traffic lights' room on macOS: the first 20 in, each 14 wide and 23 apart (AppKit's 9 px gap
+/// since macOS 26, 6 before: the room is the wider one's), then the gutter
+pub const MAC_LEADING_INSET: f32 = 20.0 + 2.0 * 23.0 + 14.0 + 16.0;
 
 /// a drag in progress (the pointer pressed on a control and moving)
 #[derive(Clone, Copy, Debug)]

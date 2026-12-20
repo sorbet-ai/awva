@@ -317,14 +317,17 @@ fn every_size_every_state() {
 #[test]
 fn the_macos_bar_leaves_the_traffic_lights_room() {
 	let fake = FakeBackend::new("bowed", true);
-	let mut s = open(&fake, 1040.0, 640.0, false, Chrome { draws_controls: false, traffic_lights: true, window_bar: true });
-	let img = s.image();
-	check("main_light_macos_bar", &img);
-	// the logo starts 90 px in: nothing but the bar's colour before it
-	let k = theme::colors(false);
-	for x in 0..85 {
-		for y in 8..48 {
-			assert!(near(img.get_pixel(x, y), rgb(k.bg0), 3), "the traffic lights' room is drawn on at ({x}, {y})");
+	for dark in [false, true] {
+		let mut s = open(&fake, 1040.0, 640.0, dark, Chrome { draws_controls: false, traffic_lights: true, window_bar: true });
+		let img = s.image();
+		check(if dark { "main_dark_macos_bar" } else { "main_light_macos_bar" }, &img);
+		// the logo starts MAC_LEADING_INSET (96) px in: nothing but the bar's colour before it (the
+		// lights end at 80 on macOS 26 and later)
+		let k = theme::colors(dark);
+		for x in 0..awva_app::screen::MAC_LEADING_INSET as u32 - 4 {
+			for y in 8..48 {
+				assert!(near(img.get_pixel(x, y), rgb(k.bg0), 3), "the traffic lights' room is drawn on at ({x}, {y})");
+			}
 		}
 	}
 }
