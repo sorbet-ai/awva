@@ -243,8 +243,8 @@ fn parameters_and_their_writes() {
 		assert_eq!(unsafe { CStr::from_ptr(p.label) }, d.text.label);
 		assert!(!d.text.label.is_empty() && !d.text.hover.is_empty() && p.icon.is_null());
 		let v0 = f.param(i);
-		assert!(!f.set_param(i, f32::NAN) && f.param(i) == v0 && written(i, f32::NAN).is_none());
-		assert_eq!(written(i, d.max + 100.0), Some(d.max));
+		assert!(!f.set_param(i, f32::NAN) && f.param(i) == v0 && stored_value(i, f32::NAN).is_none());
+		assert_eq!(stored_value(i, d.max + 100.0), Some(d.max));
 		assert!(f.set_param(i, d.max + 100.0) && f.param(i) == d.max);
 		assert!(f.set_param(i, d.min - 100.0) && f.param(i) == d.min);
 	}

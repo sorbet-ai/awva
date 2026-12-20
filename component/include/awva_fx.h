@@ -14,7 +14,9 @@
  * one thread (the audio thread, once it plays); param anywhere, as nsc.h's any-thread reads.
  *
  *   awva_fx_describe()                 the parameters (nsc_param: ids, names, groups, ranges,
- *                                      defaults; no words) and the heroes (NULL-terminated)
+ *                                      defaults, and their words for people: a label and a hover
+ *                                      text, no icon; a name is a short code such as "phfb", its
+ *                                      label "Phaser feedback") and the heroes (NULL-terminated)
  *   awva_fx_init(hot, stream, bulk, r) from silence at sample rate r (11025 .. 192000), every
  *                                      parameter at its default
  *   awva_fx_reset(hot)                 back to silence, the parameters kept

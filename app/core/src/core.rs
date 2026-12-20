@@ -474,7 +474,7 @@ impl Core {
 		let db = self.settings.master_db.map_or(START_DEFAULT_DB, |db| db.min(START_MAX_DB));
 		// the master effects as they were left (by name; one not there, or not a number: its default)
 		for (i, p) in fx::params().iter().enumerate() {
-			let v = self.settings.effects.get(text(p.name)).and_then(|&v| fx::written(i, v));
+			let v = self.settings.effects.get(text(p.name)).and_then(|&v| fx::stored_value(i, v));
 			self.fx_values[i] = v.unwrap_or(p.def);
 		}
 		{
@@ -671,7 +671,7 @@ impl Core {
 	/// a master effect's value (the board's parameters, target 1 of its protocol), kept in the
 	/// settings (Settings::effects); Err: no such effect parameter, or NaN
 	pub fn set_fx(&mut self, i: usize, v: f32) -> Result<(), String> {
-		let w = fx::written(i, v).ok_or("no such effect parameter")?;
+		let w = fx::stored_value(i, v).ok_or("no such effect parameter")?;
 		self.fx_values[i] = w;
 		self.send(Cmd::SetFx(i, w));
 		self.settings.effects.insert(text(fx::params()[i].name).to_string(), w);

@@ -187,7 +187,7 @@ impl<'a> Shared<'a> {
 	}
 	/// an effect's value, by the effect's write rule (NaN: not written)
 	pub fn set_fx(&self, i: usize, v: f32) {
-		if let Some(w) = fx::written(i, v) {
+		if let Some(w) = fx::stored_value(i, v) {
 			store_f32(&self.fx[i], w);
 		}
 	}

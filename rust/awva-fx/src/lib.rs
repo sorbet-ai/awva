@@ -33,6 +33,8 @@
 //! produce NaN. All feedback paths are passive (allpasses, one-pole filters, gains < 1) or soft
 //! limited; a per-block guard resets everything if a non-finite value ever appears.
 //! Defaults: chorus 0.25 (a touch of width) and a light plate (mix 0.15, 2 s); unity level.
+//! A parameter's name is a short code for programs and files ("phfb", "chens"); its words for
+//! people are its label and hover text (PARAMS, param_desc: "Phaser feedback").
 //!
 //! Memory (the regions, as an engine's: nsc.h): the state `Fx` (6.1 KB, hot: it holds the chorus
 //! line); `Stream`, the delay line (64 KB, int16) and the pre-delay (16 KB); `Bulk`, the reverb
@@ -223,9 +225,10 @@ pub fn param_desc(i: usize) -> Option<&'static ParamDesc> {
 	INFO.get(i).map(|p| &p.d)
 }
 
-/// the value a write of v leaves in parameter i (Fx::set_param's rule, for a host that keeps the
-/// values itself); None: nothing written (NaN, no parameter i)
-pub fn written(i: usize, v: f32) -> Option<f32> {
+/// the value a write of v leaves stored in parameter i (Fx::set_param's rule: clamped, rounded
+/// unless continuous; for a host that keeps the values itself); None: nothing written (NaN, no
+/// parameter i)
+pub fn stored_value(i: usize, v: f32) -> Option<f32> {
 	INFO.get(i).filter(|_| !v.is_nan()).map(|p| write_rule(&p.d, v))
 }
 

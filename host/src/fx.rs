@@ -42,9 +42,7 @@ pub fn index_of(id: u32) -> Option<usize> {
 }
 
 /// the value a write leaves (the effect's write rule); None: none (NaN, no parameter i)
-pub fn written(i: usize, v: f32) -> Option<f32> {
-	awva_fx::written(i, v)
-}
+pub use awva_fx::stored_value;
 
 /// every parameter's default
 pub fn defaults() -> [f32; COUNT] {
@@ -140,8 +138,8 @@ mod tests {
 			assert_eq!(named(crate::text(params()[i].name)), Some(i));
 		}
 		let rv = named("rvmix").expect("rvmix");
-		assert_eq!(written(rv, 7.0), Some(1.0));
-		assert_eq!(written(rv, f32::NAN), None);
+		assert_eq!(stored_value(rv, 7.0), Some(1.0));
+		assert_eq!(stored_value(rv, f32::NAN), None);
 		// (the plate's 2 s to 60 dB, ten times over)
 		assert!(tail_seconds(&defaults()) > 20.0 && tail_seconds(&defaults()) < 30.0, "{}", tail_seconds(&defaults()));
 	}
