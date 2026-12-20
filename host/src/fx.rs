@@ -119,6 +119,11 @@ impl Fx {
 			}
 		}
 	}
+	/// how long a sound can stay inside the effects without reaching their output, frames: a host
+	/// that sleeps on quiet output waits this long on top (awva_fx::Fx::hold_frames)
+	pub fn hold_frames(&self) -> u32 {
+		self.fx.hold_frames()
+	}
 	/// one block: the engine's (its first channel) through the effects into both channels
 	pub fn process(&mut self, out: &mut [[f32; NSC_BLOCK]; 2]) {
 		let input = out[0];

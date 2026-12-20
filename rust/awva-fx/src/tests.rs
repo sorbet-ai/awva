@@ -578,3 +578,40 @@ fn a_tail_leaves_no_subnormals_whatever_the_hosts_mode() {
 	let sub = st.pd.iter().chain(&bk.rv).filter(|x| x.is_subnormal()).count();
 	assert_eq!(sub, 0, "subnormals in the reverb's memory");
 }
+
+/// how long the output stays exactly quiet (under 1e-30, where the plugin counts towards sleep)
+/// while a sound is still inside the effect: a 50 ms burst into a 650 ms delay, the longest such
+/// gap, frames
+fn longest_hidden_gap(f: &mut Fx) -> usize {
+	let mut r = Rng(51);
+	let (mut l, mut rr) = ([0.0; BLOCK], [0.0; BLOCK]);
+	let (mut quiet, mut longest) = (0usize, 0usize);
+	for b in 0..6 * 48000 / BLOCK {
+		let loud = b < 48000 / 20 / BLOCK;
+		let input: [f32; BLOCK] = core::array::from_fn(|_| if loud { 0.5 * (2.0 * r.next() - 1.0) } else { 0.0 });
+		f.process(&input, &mut l, &mut rr);
+		if l.iter().chain(&rr).all(|x| x.abs() < 1e-30) {
+			quiet += BLOCK;
+		} else {
+			longest = longest.max(quiet);
+			quiet = 0;
+		}
+	}
+	longest
+}
+
+/// the effect says how long a sound can stay inside it without reaching its output (the delay's
+/// two taps, the pre-delay, the plate's lines): a host lets an instance sleep only after its output
+/// has been quiet for longer, or it would cut an echo still to come
+#[test]
+fn no_sound_hides_inside_longer_than_the_effect_says() {
+	for (dl, rv) in [(0.5, 0.0), (0.5, 0.3), (0.0, 0.3)] {
+		let mut f = Owned::new(48000);
+		for (n, v) in [("chmix", 0.0), ("rvmix", rv), ("dlmix", dl), ("dltime", 650.0), ("rvpre", 150.0)] {
+			f.set_param(idx(n), v);
+		}
+		let gap = longest_hidden_gap(&mut f);
+		std::println!("dlmix {dl} rvmix {rv}: {gap} frames quiet before a sound came out");
+		assert!(gap < f.hold_frames() as usize, "{gap} frames hidden, the effect says {}", f.hold_frames());
+	}
+}

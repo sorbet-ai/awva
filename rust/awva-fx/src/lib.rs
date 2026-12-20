@@ -1546,6 +1546,21 @@ impl Core {
 		interpolate(&mut self.rc_upr[..k], &self.yr[at..at + n], out_r);
 	}
 
+	// Fx::hold_frames
+	fn hold_frames(&self) -> u32 {
+		let mut half = 0.0f32; // at the half rate
+		if self.on_delay {
+			let target = clamp(self.s[P_DL_TIME] * 0.001 * self.sr2, 8.0, 0.5 * DL_LEN as f32 - 8.0);
+			half += 2.0 * fmax(fmax(self.dl_t, self.dl_told), target);
+		}
+		if self.on_reverb {
+			let pre = clamp(self.s[P_RV_PRE] * 0.001 * self.sr2, 0.0, (PD_LEN - 4) as f32);
+			half += fmax(self.pd_t, pre) + (self.rv_off[RV_NLINES - 1] + self.rv_len[RV_NLINES - 1]) as f32;
+		}
+		let inner = 2.0 * half + (CH_LEN + LSEG + BLOCK) as f32;
+		(inner as u32 + BLOCK as u32) << self.stages
+	}
+
 	// one block at the effects' rate: self.m in (the output's scale), out
 	fn block(&mut self, values: &Values, out_l: &mut [f32; BLOCK], out_r: &mut [f32; BLOCK]) {
 		self.update_controls(values);
@@ -1649,6 +1664,15 @@ impl Fx {
 	/// continuous); false: nothing written
 	pub fn set_param(&mut self, i: usize, v: f32) -> bool {
 		self.values.set(i, v)
+	}
+
+	/// how long a sound can stay inside the effect without reaching its output, frames at the
+	/// host's rate: the delay's second tap (at its time now and where it glides to), the
+	/// pre-delay, the plate's lines (one trip through them all), the chorus line, the limiter's
+	/// look-ahead and a block. A host that lets an instance sleep when its output has been quiet
+	/// waits this long on top, or an echo still inside would be cut (and play stale at the wake).
+	pub fn hold_frames(&self) -> u32 {
+		self.core.hold_frames()
 	}
 
 	/// how many times the guard started the effects over from silence (a non-finite value)

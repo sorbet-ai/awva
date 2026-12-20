@@ -309,8 +309,9 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 			self.s.param(v.param_id, v.value);
 		}
 		self.render(l, r, done, n, &mut out);
-		// silence is said (the constant mask); an instance idle and unchanged for SETTLE_SECONDS lets
-		// the host sleep it until its next event (its time then goes on from where it slept: as if
+		// silence is said (the constant mask); an instance idle and unchanged for SETTLE_SECONDS, and
+		// for as long as a sound can stay inside the effects unheard (an echo to come), lets the
+		// host sleep it until its next event (its time then goes on from where it slept: as if
 		// the silence had been shorter)
 		// SAFETY: the host's two channels of n frames (checked above), written by render
 		let out = unsafe { [std::slice::from_raw_parts(l, n as usize), std::slice::from_raw_parts(r, n as usize)] };
@@ -320,7 +321,7 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 		}
 		let quiet = out.iter().all(|c| c.iter().all(|&x| x.abs() < QUIET)); // (asleep, the host plays exact zeros)
 		self.quiet = if quiet && !stirred && self.idle() { self.quiet + n as u64 } else { 0 };
-		let settled = self.quiet as f64 >= SETTLE_SECONDS * self.s.sr.load(Ordering::Acquire) as f64;
+		let settled = self.quiet as f64 >= SETTLE_SECONDS * self.s.sr.load(Ordering::Acquire) as f64 + self.fx.hold_frames() as f64;
 		Ok(if settled { ProcessStatus::Sleep } else { ProcessStatus::Continue })
 	}
 
