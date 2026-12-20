@@ -11,8 +11,6 @@ publish.workspace = true
 # the PC's component: the MIDI side (UMP in, the voice allocator, mono) and the preset files;
 # without it, the embedded profile (a board module's: process_voices and load_values)
 pc = []
-# the checks an engine's crate runs in its tests (awva_component::check: std, test builds only)
-check = []
 # the parameters' words left out of the tables (NULL), as AWVA_PARAM_TEXT 0
 no-param-text = []
 # a board module's component: its engine's delay lines sized for the board's 48 kHz (awva_dsp::DELAY_RATE)

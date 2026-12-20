@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # ep
 
-<!-- awva_docs: generated from the engine's EngineInfo (sdk/tools/awva_docs.cpp); run it to update, don't edit -->
+<!-- awva_docs: generated from the engine's component (rust/awva-sdk/src/bin/awva_docs.rs); run it to update, don't edit -->
 
 **electric pianos: modal tines and reeds, pickups, damper (14 presets)**
 

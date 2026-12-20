@@ -16,10 +16,13 @@
 #   awva-package     the engine package (.awvapkg): read, checked, written; the packager (std:
 #                    the binary awva-package; docs/packages.md)
 #   awva-rs          every engine for the PC in one staticlib (component/CMakeLists.txt links it
-#                    into the component libraries, the SDK and the hosts)
+#                    into the component libraries and the C hosts)
+#   awva-sdk         the programs on the PC (awva_render, awva_controls, ...): every engine by name
+#                    or component library, played through awva-host (../host, the hosts' crate: its
+#                    only dependencies are here)
 [workspace]
 resolver = "3"
-members = ["awva-dsp", "awva-component", "awva-package", "awva-fx", "engines/accordion", "engines/bowed", "engines/brass", "engines/clarinet", "engines/ep", "engines/modal", "engines/reed", "engines/sine", "engines/va", "engines/wind", "awva-rs"]
+members = ["awva-dsp", "awva-component", "awva-package", "awva-fx", "engines/accordion", "engines/bowed", "engines/brass", "engines/clarinet", "engines/ep", "engines/modal", "engines/reed", "engines/sine", "engines/va", "engines/wind", "awva-rs", "awva-sdk"]
 
 [workspace.package]
 edition = "2024"

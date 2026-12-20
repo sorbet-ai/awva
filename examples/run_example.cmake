@@ -4,7 +4,8 @@
 # The examples' tests (CMakeLists.txt):
 #   MODE=twice     run CMD twice: it must succeed (a non-silent, finite render) with the same hash,
 #                  and print EXPECT (a regex) if given
-#   MODE=renderer  mpe_file writes its demo, renders it, and its hash must be awva_render's
+#   MODE=renderer  mpe_file writes its demo, renders it, and its hash must be awva_render's (--ftz:
+#                  an instance on a PC flushes subnormals, as mpe_file's does)
 #   HASH           the hash both must give, on every OS (CI showed Linux, macOS and Windows agree;
 #                  a change to the engine or the example that changes the sound updates it here)
 file(MAKE_DIRECTORY "${OUT}")
@@ -39,7 +40,7 @@ elseif(MODE STREQUAL "renderer")
   endif()
   run_hash(a "${MPE}" "${mid}" "${OUT}/mpe_va.wav" va)
   run_hash(b "${MPE}" "${mid}" "${OUT}/mpe_va.wav" va)
-  run_hash(r "${RENDER}" --engine va --midi "${mid}")
+  run_hash(r "${RENDER}" --engine va --midi "${mid}" --ftz)
   if(NOT a STREQUAL b OR NOT a STREQUAL r)
     message(FATAL_ERROR "mpe_file ${a} / ${b}, awva_render ${r}: they must be the same")
   endif()

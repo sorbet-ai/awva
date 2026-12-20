@@ -849,11 +849,6 @@ mod tests {
 	extern crate std;
 	use super::*;
 
-	#[test]
-	fn init_writes_memory() {
-		awva_component::check::init_writes_memory(&awva_reed_embedded);
-	}
-
 	/// the output's DC blocker has the same corner (~10 Hz) at every rate (the per-sample and
 	/// per-block steps given at 48 kHz: step48)
 	#[test]
@@ -878,20 +873,5 @@ mod tests {
 			let f = corner(rate);
 			assert!((f / f48 - 1.0).abs() < 0.02, "{rate} Hz: {f} Hz against {f48} Hz");
 		}
-	}
-
-	#[test]
-	fn presets_and_reset() {
-		awva_component::check::presets_and_reset::<super::Reed>();
-	}
-
-	#[test]
-	fn low_rates_hold() {
-		awva_component::check::low_rates_hold(&super::awva_reed_embedded);
-	}
-
-	#[test]
-	fn low_notes_hold_their_pitch() {
-		awva_component::check::low_notes_hold_their_pitch(&super::awva_reed_embedded);
 	}
 }

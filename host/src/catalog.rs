@@ -72,7 +72,7 @@ impl Preset {
 				inst.set_preset(*index);
 				Ok(())
 			}
-			Preset::File { text, .. } => inst.load_preset(text.as_bytes()),
+			Preset::File { text, .. } => inst.load_preset(text.as_bytes()).map(|_| ()),
 		}
 	}
 	/// every factory preset of a component

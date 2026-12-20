@@ -5,7 +5,7 @@
 awva's engines are per-note sound engines: each note gets a pitch and its own continuous controls (pressure, the pressure's rate, a per-note timbre: MIDI 2.0's Registered Per-Note Controller 74, MPE's CC74), and the engine gets global inputs: the sustain pedal and, from a host with a motion sensor, the instrument's motion. They are Rust (`rust/engines/`, [rust.md](rust.md)), one `no_std` crate each: the same code, and the same samples, on an embedded device and on a PC.
 
 - **[Playing with MIDI 2.0 and MPE](midi.md):** how MIDI 2.0, MPE and plain MIDI 1.0 reach the engines' controls.
-- **The engine contract:** `dsp/include/awva/engine.h` (the `VoiceEngine` concept, `EngineInfo`, the memory regions). The SDK's contract suite (`sdk/tests/contract.cpp`) checks every engine against it.
+- **The engine contract:** `dsp/include/awva/engine.h` (the `VoiceEngine` concept, `EngineInfo`, the memory regions). The contract suite (`awva_contract`, `rust/awva-sdk/src/contract`) checks every engine's component against it.
 - **[Conformance](conformance.md):** the checks every engine gets, at the engine contract and at the component ABI (`awva_conformance`, for any component and any host's CI), how a new engine opts in, and the known failures.
 - **The component ABI:** [`component/README.md`](../component/README.md), each engine as its own library through a C interface.
 - **Using an engine in your own program:** from plain C or through the SDK, with the examples in [`examples/`](../examples/): the repository's [README](../README.md#use-an-engine-in-your-own-program).
@@ -14,9 +14,9 @@ awva's engines are per-note sound engines: each note gets a pitch and its own co
 
 ## The engines
 
-Each page has a reference part generated from the engine's `EngineInfo` (inputs, presets, parameters, hero parameters, cost and memory) by `awva_docs` (`sdk/tools/awva_docs.cpp`), followed by a hand-written account of how it works and how it plays. The test `docs.up_to_date` fails when the generated parts are stale; to update them, build the SDK and run `awva_docs docs`.
+Each page has a reference part generated from the engine's component (its descriptor: inputs, presets, parameters, hero parameters, cost and memory) by `awva_docs` (`rust/awva-sdk/src/bin/awva_docs.rs`), followed by a hand-written account of how it works and how it plays. The test `docs.up_to_date` fails when the generated parts are stale; to update them, run `cargo run --release --manifest-path rust/Cargo.toml -p awva-sdk --bin awva_docs -- docs` (or a build's `awva_docs docs`).
 
-<!-- awva_docs: generated from the engine's EngineInfo (sdk/tools/awva_docs.cpp); run it to update, don't edit -->
+<!-- awva_docs: generated from the engine's component (rust/awva-sdk/src/bin/awva_docs.rs); run it to update, don't edit -->
 
 | engine | what it is | presets | parameters |
 |---|---|---|---|

@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
-//! MIDI with time, in integer frames (awva_sdk/timed_midi.h): the one step rule of the component.
+//! MIDI with time, in integer frames: the one step rule of the component.
 //! MIDI is taken in steps of the host's control rate: at h Hz step k is at frame ceil(k sr / h);
 //! at 0 every engine block, step k at frame k BLOCK. Before a block that starts at frame f, every
 //! step at or before f runs, each with the events whose frame is at or before the step's.
@@ -8,9 +8,8 @@
 //! Notes and the host's note ids: a Note On may carry the host's id for the note (-1: none). The
 //! note is tracked by (channel, key) until it has ended: released and then either its tail has
 //! passed or the engine is idle, or another note took its key. ended() hands out the ids of the
-//! notes that ended, every Note On's id exactly once (timed_midi.h has the guarantee in full: NOTE_IDS
-//! tracked at once, the oldest ending early past that; a Note On the queue can't take ends at once;
-//! reset() ends them all).
+//! notes that ended, every Note On's id exactly once: NOTE_IDS tracked at once, the oldest ending
+//! early past that; a Note On the queue can't take ends at once; reset() ends them all.
 #![allow(clippy::needless_range_loop, clippy::neg_cmp_op_on_partial_ord, clippy::manual_clamp)] // (the C++'s loops and comparisons, NaN behaviour included)
 use super::mapper::NoteMapper;
 use super::mono::MonoStyle;
@@ -67,7 +66,6 @@ pub struct TimedMidi<const QUEUE: usize, const NOTE_IDS: usize, const ENDED: usi
 	queued: usize,
 	steps: u64,
 	now: u64,
-	base: u64,
 	notes: [Note; NOTE_IDS],
 	ages: u64,
 	done: [i32; ENDED], // (a ring: done_n from done_head)
@@ -95,33 +93,12 @@ impl<const QUEUE: usize, const NOTE_IDS: usize, const ENDED: usize, const STEP_Q
 		self.queued = 0;
 		self.steps = 0;
 		self.now = 0;
-		self.base = 0;
 		for t in self.notes.iter_mut() {
 			*t = NOTE_NONE;
 		}
 		self.ages = 0;
 		self.done_head = 0;
 		self.done_n = 0;
-	}
-
-	/// another control rate (Hz; 0: every engine block), from the next step on: the grid starts
-	/// again at the frame the last advance() reached
-	pub fn set_control_hz(&mut self, hz: i32) {
-		self.hz = if hz < 0 { 0 } else { hz };
-		self.midi.set_step(step_seconds(self.sr, self.hz));
-		if self.steps > 0 {
-			self.base = self.now;
-			self.steps = 1; // (the step at now has run)
-		}
-	}
-	pub fn control_hz(&self) -> i32 {
-		self.hz
-	}
-
-	/// another voice count (the mapper's, reset() keeps it)
-	pub fn set_voices(&mut self, voices: i32) {
-		self.midi.set_voices(voices);
-		self.voices = self.midi.num_voices();
 	}
 
 	/// Back to the start, as a fresh TimedMidi, mono and its style kept. Every tracked note's id,
@@ -149,7 +126,6 @@ impl<const QUEUE: usize, const NOTE_IDS: usize, const ENDED: usize, const STEP_Q
 		self.queued = 0;
 		self.steps = 0;
 		self.now = 0;
-		self.base = 0;
 		for t in self.notes.iter_mut() {
 			*t = NOTE_NONE;
 		}
@@ -180,8 +156,8 @@ impl<const QUEUE: usize, const NOTE_IDS: usize, const ENDED: usize, const STEP_Q
 	/// the rest wait, in order, for the next step, never dropped.
 	pub fn advance(&mut self, f: u64) {
 		let mut taken = 0;
-		while self.base + step_frame(self.steps, self.sr, self.hz) <= f {
-			let fs = self.base + step_frame(self.steps, self.sr, self.hz);
+		while step_frame(self.steps, self.sr, self.hz) <= f {
+			let fs = step_frame(self.steps, self.sr, self.hz);
 			while taken < self.queued && self.queue[taken].frame <= fs && !self.midi.full() {
 				let e = self.queue[taken];
 				self.feed(&e);
@@ -345,6 +321,7 @@ mod tests {
 	extern crate std;
 	use super::*;
 	use crate::midi::ump::midi1;
+	use crate::shim::FullMidi;
 	use std::boxed::Box;
 	use std::vec::Vec;
 
@@ -364,6 +341,18 @@ mod tests {
 		assert_eq!(step_frame(3, 48000, 0), 96);
 		let v: Vec<u64> = (0..6).map(|k| step_frame(k, 44100, 500)).collect();
 		assert_eq!(v, [0, 89, 177, 265, 353, 441]);
+		// at 500 Hz step k is the first frame at or after k x 2 ms, frame for frame; at 0 every
+		// block; a step's length is the factors' (their time constants' own step)
+		for sr in [44100u64, 48000] {
+			for k in 0..200_000u64 {
+				let f = step_frame(k, sr as i32, 500);
+				assert!(f * 500 >= k * sr && (f == 0 || (f - 1) * 500 < k * sr), "{sr} Hz, step {k}: frame {f}");
+				assert_eq!(step_frame(k, sr as i32, 0), k * BLOCK as u64);
+			}
+			let sr = sr as i32;
+			assert_eq!(step_seconds(sr, 500), 0.002);
+			assert_eq!(step_seconds(sr, 0), BLOCK as f64 / sr as f64);
+		}
 	}
 
 	#[test]
@@ -375,6 +364,29 @@ mod tests {
 		t.advance(192); // step 2 at 192
 		assert_eq!(t.midi().voices()[0].gate, 1);
 		assert_eq!(t.midi().voices()[0].pitch, 60.0);
+	}
+
+	#[test]
+	fn a_block_of_more_events_than_a_steps_queue_loses_none() {
+		// a PC component's tables (a block brings more than a step takes); a controller's burst
+		// between a Note On and its Note Off: the Note Off is not dropped
+		const STEP: usize = 512; // (FullMidi's step queue)
+		const _: () = assert!(FullMidi::MAX_EVENTS as usize >= STEP + 2);
+		// SAFETY: every field is valid as zeros; init() writes them
+		let mut t: Box<FullMidi> = unsafe { Box::new_zeroed().assume_init() };
+		t.init(48000, 0, 10);
+		assert!(t.midi1(0, &[0x90, 60, 100], 1));
+		for _ in 0..STEP {
+			assert!(t.midi1(0, &[0xb0, 7, 100], -1));
+		}
+		assert!(t.midi1(0, &[0x80, 60, 0], -1));
+		for k in 0..=4 {
+			t.advance(k * BLOCK as u64);
+		}
+		assert!(t.midi().voices().iter().all(|c| c.gate == 0));
+		assert_eq!(t.midi().notes_held(), 0);
+		let mut ids = [0i32; 4];
+		assert_eq!(t.ended(&mut ids, 0, false), 1); // (released: its id ends)
 	}
 
 	#[test]

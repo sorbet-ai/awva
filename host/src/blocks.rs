@@ -96,20 +96,32 @@ impl Blocks {
 		Ok(())
 	}
 	/// the next l.len() frames into l and r (the same length). A block is rendered by
-	/// `render(i, block, events, out)` when its first frame is due, at frame i of l: block its index
-	/// since the start, events its events (frames -31 .. 31: before 0 a late one), out its two channels.
+	/// `render(i, block, events, out)` when its first frame is due, at frame i of l: block and events
+	/// as next_block() gives them, out its two channels.
 	pub fn play(&mut self, l: &mut [f32], r: &mut [f32], mut render: impl FnMut(usize, u64, &[NscEvent], &mut [[f32; NSC_BLOCK]; 2])) {
 		for (i, (l, r)) in l.iter_mut().zip(r.iter_mut()).enumerate() {
 			if self.pos == NSC_BLOCK {
-				let n = self.take_block_events();
-				render(i, self.blocks, &self.block_ev[..n], &mut self.buf);
-				self.blocks += 1;
+				let (block, n) = self.take_block();
+				render(i, block, &self.block_ev[..n], &mut self.buf);
 				self.pos = 0;
 			}
 			*l = flush(self.buf[0][self.pos]);
 			*r = flush(self.buf[1][self.pos]);
 			self.pos += 1;
 		}
+	}
+	/// the next block, for a host that renders whole blocks itself (an offline render: its samples
+	/// as the component gives them, nothing flushed): its index since the start, and its events
+	/// (frames -31 .. 31: before 0 a late one). Not with play(): a block is either's.
+	pub fn next_block(&mut self) -> (u64, &[NscEvent]) {
+		let (block, n) = self.take_block();
+		(block, &self.block_ev[..n])
+	}
+	/// the next block's index and its events, into block_ev (how many)
+	fn take_block(&mut self) -> (u64, usize) {
+		let n = self.take_block_events();
+		self.blocks += 1;
+		(self.blocks - 1, n)
 	}
 	/// the queued events before the next block's end, into block_ev: how many
 	fn take_block_events(&mut self) -> usize {
@@ -200,6 +212,22 @@ mod tests {
 		let (mut l, mut r) = ([0.0; 96], [0.0; 96]);
 		b.play(&mut l, &mut r, |_, _, ev, _| seen.push(ev.len()));
 		assert_eq!(seen, [256, 256, 88]);
+	}
+
+	#[test]
+	fn next_block_is_plays_block_grid() {
+		let mut b = Blocks::new(1024);
+		for f in [0, 31, 32, 70] {
+			b.push(f, [0x2090_4000, 0, 0, 0], -1).expect("room");
+		}
+		let seen: Vec<(u64, Vec<i32>)> = (0..3)
+			.map(|_| {
+				let (block, ev) = b.next_block();
+				(block, ev.iter().map(|e| e.frame).collect())
+			})
+			.collect();
+		assert_eq!(seen, [(0, vec![0, 31]), (1, vec![0]), (2, vec![6])]);
+		assert_eq!(b.frame(), 96);
 	}
 
 	#[test]

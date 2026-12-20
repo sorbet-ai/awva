@@ -1,15 +1,14 @@
 # SPDX-FileCopyrightText: 2026 Sorbet AI
 # SPDX-License-Identifier: Apache-2.0
 #
-# awva_conformance on its own, for a host's CI (docs/conformance.md):
+# awva_conformance on its own, for a host's CI (docs/conformance.md): cargo builds awva's programs
+# (rust/awva-sdk) for this machine, and with -DAWVA_CONFORMANCE_LIBRARIES=<library>;... each
+# library's checks are ctests (one a check):
 #   cmake -S component/conformance -B build/conformance -G Ninja && cmake --build build/conformance
-#   build/conformance/awva_conformance <component library> [--known=TAG,...]
-# With -DAWVA_CONFORMANCE_LIBRARIES=<library>;...: one ctest per check of each (ctest --test-dir
-# build/conformance).
+#   ctest --test-dir build/conformance
+# The program itself is then build/conformance/cargo/release/awva_conformance.
 cmake_minimum_required(VERSION 3.25)
-project(awva_conformance LANGUAGES CXX)
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
+project(awva_conformance LANGUAGES NONE)
 enable_testing()
 include("${CMAKE_CURRENT_SOURCE_DIR}/conformance.cmake")
 set(AWVA_CONFORMANCE_LIBRARIES "" CACHE STRING "component libraries to check (ctest)")

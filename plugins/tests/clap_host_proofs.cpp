@@ -4,50 +4,60 @@
 // clap_host_test's bit-for-bit proofs (clap_host.h): perf and midifile against awva_render, ump against
 // the component library, expressive against awva_render --ump.
 #include "clap_host.h"
+#include "test_midi.h"
 
 namespace host_test {
 
-// --- perf: the default scripted performance against awva_render ---------------------------------------
-struct PerfSource {
-	std::unique_ptr<awva::sdk::Player> player;
-	std::vector<awva::NoteControls> vc;
-	awva::InstrumentControls g = awva::instrument_at_rest;
-	// as awva_render: the player's controls, then the engine
+// --- perf: a scripted performance's controls file against awva_render --ctl ------------------------------
+// The controls file (tools/harness/performances.cmake; read as awva_render reads it, rust/awva-sdk
+// input.rs Controls): float32 per block, 10 voices x (pitch, pressure, pressure_rate, timbre), then
+// the instrument's sustain, accel_g, spin x 3. A voice's gate is pressure > 0, a released voice's
+// pressure_rate never positive; voices past the file's 10 stay at rest.
+struct ControlsFile {
+	static constexpr size_t kVoices = 10, kWidth = kVoices * 4 + 5;
+	std::vector<float> f; // whole blocks
+	std::vector<nsc_voice> vc;
+	nsc_globals g = {0, 1, {0, 0, 0}}; // (at rest)
+	[[nodiscard]] size_t blocks() const { return f.size() / kWidth; }
+	// as the engine gets it in awva_render: block b's controls (past the end they hold)
 	static void block(void* ctx, uint64_t b, nsc_voice* out, int32_t nv, nsc_globals* g) {
-		auto& s = *static_cast<PerfSource*>(ctx);
-		s.player->block(static_cast<int>(b), s.vc.data(), s.g);
-		std::memcpy(out, s.vc.data(), sizeof(nsc_voice) * static_cast<size_t>(std::min<int32_t>(nv, static_cast<int32_t>(s.vc.size()))));
-		std::memcpy(g, &s.g, sizeof *g);
+		auto& s = *static_cast<ControlsFile*>(ctx);
+		if (b < s.blocks()) {
+			const float* c = &s.f[b * kWidth];
+			for (size_t v = 0; v < std::min(kVoices, s.vc.size()); v++, c += 4) {
+				nsc_voice& x = s.vc[v];
+				x.pitch = c[0];
+				x.pressure = c[1];
+				x.pressure_rate = c[1] > 0 || c[2] < 0 ? c[2] : 0.0f;
+				x.timbre = c[3];
+				x.gate = c[1] > 0;
+			}
+			const float* gg = &s.f[b * kWidth + 4 * kVoices];
+			s.g = {gg[0], gg[1], {gg[2], gg[3], gg[4]}};
+		}
+		std::memcpy(out, s.vc.data(), sizeof(nsc_voice) * std::min(static_cast<size_t>(nv), s.vc.size()));
+		*g = s.g;
 	}
 };
-static_assert(sizeof(nsc_voice) == sizeof(awva::NoteControls) && sizeof(nsc_globals) == sizeof(awva::InstrumentControls));
 
-int perf_test(const char* ref_path) {
-	std::vector<float> ref;
-	if (FILE* rf = std::fopen(ref_path, "rb")) {
-		float buf[4096];
-		size_t got;
-		while ((got = std::fread(buf, 4, 4096, rf)) > 0) ref.insert(ref.end(), buf, buf + got);
-		std::fclose(rf);
+int perf_test(const char* ctl_path, const char* ref_path) {
+	using expressive::read_f32;
+	const std::vector<float> ctl = read_f32(ctl_path), ref = read_f32(ref_path); // (little-endian, as every target)
+	if (ctl.empty() || ctl.size() % ControlsFile::kWidth != 0) {
+		std::fprintf(stderr, "clap_host_test: %s is not a controls file (whole blocks of %zu floats)\n", ctl_path, ControlsFile::kWidth);
+		return 2;
 	}
 	const int nv = static_cast<int>(plugin_voices());
 	for (int block : {256, 1, 33, 0}) {
-		PerfSource s;
-		std::string err;
-		s.player = awva::sdk::scripted_player("default", nv, 48000, &err);
-		if (!s.player) {
-			std::fprintf(stderr, "%s\n", err.c_str());
-			return 2;
-		}
-		s.vc.assign(static_cast<size_t>(nv), awva::note_at_rest);
-		const awva_voice_source src = {&s, PerfSource::block};
+		ControlsFile s = {ctl, std::vector<nsc_voice>(static_cast<size_t>(nv), nsc_voice{69, 0, 0, 0, 0, 0, 0})};
+		const awva_voice_source src = {&s, ControlsFile::block};
 		const std::vector<float> out = play({}, ref.size(), block, 48000, false, &src);
 		size_t first = 0;
 		double peak = 0;
 		const size_t bad = differ(out, ref, 48000, &first, &peak);
 		char what[320];
-		std::snprintf(what, sizeof what, "default performance, %d voices, host blocks %s: %zu frames (peak %.3f) bit for bit awva_render --ftz's",
-		    nv, blocks_name(block).c_str(), ref.size(), peak);
+		std::snprintf(what, sizeof what, "%s (%zu blocks), %d voices, host blocks %s: %zu frames (peak %.3f) bit for bit awva_render --ftz --ctl's",
+		    std::filesystem::path(ctl_path).filename().string().c_str(), s.blocks(), nv, blocks_name(block).c_str(), ref.size(), peak);
 		check(!ref.empty() && bad == 0 && peak > 0.001, what);
 		if (bad) std::printf("     %zu frames differ, the first at %zu\n", bad, first);
 	}
@@ -56,24 +66,25 @@ int perf_test(const char* ref_path) {
 
 // --- midifile: a MIDI file against awva_render --midi -------------------------------------------------
 int midifile_test(const char* mid, const char* ref_path, int rate) {
-	const awva::sdk::MidiFile m = awva::sdk::read_midi_file(mid);
-	if (!m.error.empty()) {
-		std::fprintf(stderr, "%s\n", m.error.c_str());
+	// (the file awva_render read must be the performance played here: tests/test_midi.h)
+	const std::vector<test_midi::Message> msgs = test_midi::performance();
+	std::vector<uint8_t> bytes;
+	if (FILE* f = std::fopen(mid, "rb")) {
+		uint8_t buf[4096];
+		size_t got;
+		while ((got = std::fread(buf, 1, sizeof buf, f)) > 0) bytes.insert(bytes.end(), buf, buf + got);
+		std::fclose(f);
+	}
+	if (bytes != test_midi::file(msgs)) {
+		std::fprintf(stderr, "clap_host_test: %s is not the MIDI-file proof's performance (make_test_midi)\n", mid);
 		return 2;
 	}
-	std::vector<float> ref;
-	if (FILE* rf = std::fopen(ref_path, "rb")) {
-		float buf[4096];
-		size_t got;
-		while ((got = std::fread(buf, 4, 4096, rf)) > 0) ref.insert(ref.end(), buf, buf + got);
-		std::fclose(rf);
-	}
+	const std::vector<float> ref = expressive::read_f32(ref_path);
 	std::vector<Timed> events;
-	for (const awva::sdk::MidiEvent& e : m.events) {
-		const uint64_t frame = e.t <= 0 ? 0u : static_cast<uint64_t>(std::llround(e.t * rate)); // (awva_render's frame_of)
+	for (const test_midi::Message& m : msgs) {
 		clap_event_midi x = {{sizeof x, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, 0}, 0,
-		    {e.bytes[0], e.len > 1 ? e.bytes[1] : uint8_t{0}, e.len > 2 ? e.bytes[2] : uint8_t{0}}};
-		push(events, frame, x);
+		    {m.bytes[0], m.len > 1 ? m.bytes[1] : uint8_t{0}, m.len > 2 ? m.bytes[2] : uint8_t{0}}};
+		push(events, test_midi::frame(m.tick, rate), x);
 	}
 	for (const int block : {256, 1, 33, 0}) {
 		const std::vector<float> out = play(events, ref.size(), block, rate);
@@ -81,8 +92,8 @@ int midifile_test(const char* mid, const char* ref_path, int rate) {
 		double peak = 0;
 		const size_t bad = differ(out, ref, rate, &first, &peak);
 		char what[320];
-		std::snprintf(what, sizeof what, "MIDI file (%zu events), %d Hz, host blocks %s: %zu frames (peak %.3f) bit for bit awva_render --ftz --midi's",
-		    m.events.size(), rate, blocks_name(block).c_str(), ref.size(), peak);
+		std::snprintf(what, sizeof what, "MIDI file (%zu messages), %d Hz, host blocks %s: %zu frames (peak %.3f) bit for bit awva_render --ftz --midi's",
+		    msgs.size(), rate, blocks_name(block).c_str(), ref.size(), peak);
 		check(!ref.empty() && bad == 0 && peak > 0.001, what);
 		if (bad) std::printf("     %zu frames differ, the first at %zu\n", bad, first);
 	}

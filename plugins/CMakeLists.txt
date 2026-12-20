@@ -16,7 +16,8 @@
 #   awva_<engine>_auv2     awva_<engine>.component (macOS)
 #   clap_host_test         the CLI CLAP host the proofs run (tests/clap_host_test.cpp)
 #   vst3_host_test         the CLI VST3 host (tests/vst3_host_test.cpp); au_host_test the AU's (macOS)
-#   ctest -L plugin        per engine: info, the default performance bit for bit against awva_render,
+#   ctest -L plugin        per engine: info, the default scripted performance (its controls file)
+#                          bit for bit against awva_render --ctl,
 #                          UMP and MIDI 1.0 bit for bit against the engine's component library, CLAP notes,
 #                          20 overlapping CLAP notes (one NOTE_END each, per-note brightness), a MIDI
 #                          file bit for bit against awva_render --midi, the expressive performances
@@ -62,12 +63,16 @@ foreach(_d CLAP_SDK_ROOT VST3_SDK_ROOT)
   endif()
 endforeach()
 
-# --- awva: the engines, the SDK (the reference renderer and the component libraries) ------------------
+# --- awva: the engines and their component libraries, awva's programs, the scripted performances ------
 add_subdirectory("${AWVA_DIR}/dsp" awva/dsp)
 add_library(awva_host_options INTERFACE)
 target_compile_options(awva_host_options INTERFACE -Wall -Wextra)
 enable_testing()
 add_subdirectory("${AWVA_DIR}/sdk" awva/sdk EXCLUDE_FROM_ALL) # (only what the plugins and proofs use is built)
+# the reference renderer (AWVA_RENDER) and the scripted performances' controls files (AWVA_PERFORMANCE_DIR)
+include("${AWVA_DIR}/tools/harness/performances.cmake")
+awva_programs()
+awva_performance_files()
 
 # --- clap-wrapper (the submodule): its functions only -------------------------------------------------
 set(CLAP_WRAPPER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/clap-wrapper")
@@ -240,18 +245,25 @@ endforeach()
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/au_codes.txt" "${_au}")
 
 # --- the proofs ------------------------------------------------------------------------------------------
+# a proof's performance is computed on both of its sides (tests/test_midi.h: make_test_midi and
+# clap_host_test; tests/expressive.h: make_expressive and every host test): no FMA contraction, the
+# same numbers in each
+add_library(awva_plugin_test_options INTERFACE)
+target_compile_options(awva_plugin_test_options INTERFACE -ffp-contract=off)
 add_executable(make_test_midi tests/make_test_midi.cpp)
-target_link_libraries(make_test_midi PRIVATE awva_sdk)
+target_link_libraries(make_test_midi PRIVATE awva_plugin_test_options awva_host_options)
+target_compile_definitions(make_test_midi PRIVATE $<$<PLATFORM_ID:Windows>:_CRT_SECURE_NO_WARNINGS>)
 add_executable(make_expressive tests/make_expressive.cpp)
 target_include_directories(make_expressive PRIVATE "${AWVA_DIR}/component/include") # (expressive.h: awva_fx.h)
-target_link_libraries(make_expressive PRIVATE awva_rs)
+target_link_libraries(make_expressive PRIVATE awva_plugin_test_options awva_rs)
 target_compile_definitions(make_expressive PRIVATE $<$<PLATFORM_ID:Windows>:_CRT_SECURE_NO_WARNINGS>)
 add_executable(clap_host_test tests/clap_host_test.cpp tests/clap_host_proofs.cpp tests/clap_host_notes.cpp tests/clap_host_bench.cpp
   tests/clap_host_info.cpp tests/clap_host_stress.cpp) # (the shared host: tests/clap_host.h)
 target_include_directories(clap_host_test PRIVATE "${CLAP_SDK_ROOT}/include" "${AWVA_DIR}/component/include" include)
-target_link_libraries(clap_host_test PRIVATE awva_sdk awva_performances ${CMAKE_DL_LIBS})
+# (awva_rs: the master effects, tests/expressive.h through_fx)
+target_link_libraries(clap_host_test PRIVATE awva_plugin_test_options awva_host_options awva_rs ${CMAKE_DL_LIBS})
 target_compile_definitions(clap_host_test PRIVATE $<$<PLATFORM_ID:Windows>:_CRT_SECURE_NO_WARNINGS>)
-add_dependencies(clap_host_test awva_render nsc_components make_test_midi make_expressive)
+add_dependencies(clap_host_test awva_programs awva_performance_files nsc_components make_test_midi make_expressive)
 
 # the component ABI's conformance (awva's awva_conformance, docs/conformance.md) on each engine's
 # component as the plugins build it: the same awva_add_component, here as a loadable library. A
@@ -259,7 +271,7 @@ add_dependencies(clap_host_test awva_render nsc_components make_test_midi make_e
 # awva's own (sdk/tests/known_failures.cmake), reported as warnings as they are there.
 include("${AWVA_DIR}/sdk/tests/known_failures.cmake")
 add_custom_target(awva_plugin_conformance ALL)
-add_dependencies(awva_plugin_conformance awva_conformance)
+add_dependencies(awva_plugin_conformance awva_programs)
 # editor_shot: the editor rendered offscreen, every view in both themes (the screenshots; ctest
 # plugin.editor_shot.<engine>: awva-plugin's example, cargo builds it)
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/editor_shots")
@@ -304,7 +316,7 @@ add_executable(vst3_host_test tests/vst3_host_test.cpp "${_vh}/module.cpp" "${_v
   "${VST3_SDK_ROOT}/pluginterfaces/base/coreiids.cpp"
   $<$<PLATFORM_ID:Darwin>:${_vh}/module_mac.mm> $<$<PLATFORM_ID:Windows>:${_vh}/module_win32.cpp> $<$<PLATFORM_ID:Linux>:${_vh}/module_linux.cpp>)
 target_include_directories(vst3_host_test PRIVATE "${VST3_SDK_ROOT}" "${AWVA_DIR}/component/include")
-target_link_libraries(vst3_host_test PRIVATE awva_rs) # (the master effects: tests/expressive.h through_fx)
+target_link_libraries(vst3_host_test PRIVATE awva_plugin_test_options awva_rs) # (awva_rs: the master effects, tests/expressive.h through_fx)
 set_target_properties(vst3_host_test PROPERTIES CXX_STANDARD 17)
 if(APPLE)
   target_link_libraries(vst3_host_test PRIVATE "-framework CoreFoundation" "-framework Foundation")
@@ -316,11 +328,11 @@ endif()
 if(APPLE)
   add_executable(au_host_test tests/au_host_test.cpp)
   target_include_directories(au_host_test PRIVATE "${AWVA_DIR}/component/include")
-  target_link_libraries(au_host_test PRIVATE awva_rs)
+  target_link_libraries(au_host_test PRIVATE awva_plugin_test_options awva_rs)
   target_link_libraries(au_host_test PRIVATE "-framework AudioToolbox" "-framework CoreAudio" "-framework CoreMIDI"
     "-framework CoreFoundation")
 endif()
-set(_xp -DOUT=${CMAKE_CURRENT_BINARY_DIR}/proof "-DRENDER=$<TARGET_FILE:awva_render>" "-DMAKE=$<TARGET_FILE:make_expressive>"
+set(_xp -DOUT=${CMAKE_CURRENT_BINARY_DIR}/proof "-DRENDER=${AWVA_RENDER}" "-DMAKE=$<TARGET_FILE:make_expressive>"
   "-DCLAP_HOST=$<TARGET_FILE:clap_host_test>")
 set(_bench_cmds "")
 foreach(v IN LISTS AWVA_ENGINES)
@@ -337,10 +349,10 @@ foreach(v IN LISTS AWVA_ENGINES)
   set(_lib "$<TARGET_FILE:nsc_${v}>")
   add_test(NAME plugin.${v}.info COMMAND clap_host_test info "${_clap}" "${_lib}" "${AWVA_DIR}/presets/${v}")
   add_test(NAME plugin.${v}.perf COMMAND "${CMAKE_COMMAND}" "-DENGINE=${v}" "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/proof"
-    "-DRENDER=$<TARGET_FILE:awva_render>" "-DHOST=$<TARGET_FILE:clap_host_test>" "-DCLAP=${_clap}"
+    "-DRENDER=${AWVA_RENDER}" "-DHOST=$<TARGET_FILE:clap_host_test>" "-DCLAP=${_clap}" "-DCTL=${AWVA_PERFORMANCE_DIR}/default.ctl"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/perf_proof.cmake")
   add_test(NAME plugin.${v}.midi COMMAND "${CMAKE_COMMAND}" "-DENGINE=${v}" "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/proof"
-    "-DRENDER=$<TARGET_FILE:awva_render>" "-DHOST=$<TARGET_FILE:clap_host_test>" "-DCLAP=${_clap}"
+    "-DRENDER=${AWVA_RENDER}" "-DHOST=$<TARGET_FILE:clap_host_test>" "-DCLAP=${_clap}"
     "-DMAKE_MIDI=$<TARGET_FILE:make_test_midi>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/midi_proof.cmake")
   add_test(NAME plugin.${v}.ump COMMAND clap_host_test ump "${_clap}" "${_lib}")
   add_test(NAME plugin.${v}.notes COMMAND clap_host_test notes "${_clap}")
@@ -350,7 +362,7 @@ foreach(v IN LISTS AWVA_ENGINES)
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/conformance")
   add_dependencies(awva_plugin_conformance awva_${v}_conformance_lib)
   # (one ctest per check: plugin.<engine>.conformance.<check>)
-  awva_conformance_tests("plugin.${v}.conformance." "$<TARGET_FILE:awva_${v}_conformance_lib>" KNOWN ${AWVA_KNOWN_${v}} ${AWVA_KNOWN_COMPONENT}
+  awva_conformance_tests("plugin.${v}.conformance." "$<TARGET_FILE:awva_${v}_conformance_lib>" KNOWN ${AWVA_KNOWN_${v}}
     LABELS "plugin;conformance")
   add_test(NAME plugin.${v}.vst3_presets COMMAND vst3_host_test programs "${CMAKE_BINARY_DIR}/awva_${v}.vst3" "${_lib}")
   add_test(NAME plugin.${v}.vst3_rates COMMAND vst3_host_test rates "${CMAKE_BINARY_DIR}/awva_${v}.vst3")

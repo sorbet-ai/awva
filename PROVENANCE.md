@@ -8,15 +8,15 @@ This records where each file of this repository comes from. The repository was s
 
 | files | what |
 |---|---|
-| `dsp/include/awva/engine.h`, `adapter.h`, `engine_set.h`, `params.h` | the engine contract and its helpers |
+| `dsp/include/awva/engine.h`, `adapter.h`, `params.h` | the engine contract and its helpers |
 | `dsp/include/awva/ump.h`, `voice_allocator.h`, `mono.h` | the UMP decoder (MIDI 2.0, MIDI 1.0 and MPE), the voice allocator, mono (one voice played by every held key) |
 | `rust/` | the engines (`rust/engines/<name>`: sine, reed, modal, va, clarinet, brass, ep, accordion, wind, bowed) and their component, ported from this repository's C++ engines (`dsp/include/awva/voice_<name>.h`, until 2026-12-19) and its component code (`voice_sine.h`, `voice_reed.h`, `voice_modal.h`, `voice_va.h`, `voice_clarinet.h`, `note_glide.h`, `voice_brass.h`, `growl_voice.h`, `svf.h`, `nsc/shim.h`, `ump.h`, `voice_allocator.h`, `mono.h`, `step_pow.h`, `preset.h`, `awva_sdk/note_mapper.h`, `timed_midi.h`, `voice_ep.h`, `voice_accordion.h`, `voice_wind.h`, `voice_wind_tune.h`, `voice_bowed.h`) with the same arithmetic; `rust/awva-dsp/src/math.rs` has `fastpow2` and `tan0` (the third-party section below) |
 | `dsp/include/awva/preset.h`, `presets/<engine>/*.preset.json`, `rust/engines/<engine>/src/presets.rs` (generated from them), `tools/presets_inc.cmake` | the preset format and the factory presets as files. JSON has no comments, so the preset files carry no SPDX line: they are Apache-2.0, copyright Sorbet AI, like the rest. |
 | `rust/awva-fx`, `component/include/awva_fx.h` | the master effects (drive, phaser, chorus, tremolo, delay, Dattorro plate, limiter) and their C ABI, ported on 2026-12-20 from this repository's C++ `dsp/include/awva/fx.h` with the same arithmetic. |
 | `sdk/`, `tools/harness/` (performances, `harness_util.h`), `tools/goldens/` | the SDK, its tests, the renderer, the scripted performances, the golden renders' MIDI phrases |
 | `sdk/tests/performances/` | the musical test performances: MIDI 2.0 phrases made from the note annotations of ChoraleBricks (CC BY 4.0; `sdk/tests/performances/LICENSES.md`); no audio |
-| `docs/`, `sdk/tools/awva_docs.cpp` | the documentation: reference tables generated from the engines' EngineInfo, the engines' accounts written from their headers' own comments |
-| `examples/` | programs that use an engine: from plain C through the component ABI (`c_host`), and a MIDI file through the SDK's MIDI in (`mpe_file`) |
+| `docs/`, `rust/awva-sdk/src/bin/awva_docs.rs` | the documentation: reference tables generated from the engines' components, the engines' accounts written from their sources' own comments |
+| `examples/` | programs that use an engine: from plain C through the component ABI (`c_host`), and from Rust through awva-host, a MIDI file in an audio loop (`mpe_file`) |
 | `rust/engines/clarinet` | the physical clarinets; the presets fitted to the University of Iowa Musical Instrument Samples (Lawrence Fritts; "freely available ... used for any projects, without restrictions"), the B-flat and bass clarinet pp/mf/ff scales; the recordings are not in this repository |
 | `plugins/`, `app/`, `ci/` | the CLAP, VST3 and AU plugins, the standalone app (its C++ core and its UI in Rust on GPUI) and the CI jobs. The plugins and the app were written in their own repository (sorbet-ai/awva-plugins, from 2026-10-25) and brought in on 2026-12-18 with their history. Their third-party parts are submodules and fetched SDKs, listed in `plugins/NOTICE`, and the app's Rust crates (GPUI, Apache-2.0, pinned by commit, and what it depends on: `app/Cargo.lock`); the app's font is DM Sans (OFL, `app/assets/fonts/DMSans-OFL.txt`). |
 

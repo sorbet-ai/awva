@@ -1573,11 +1573,6 @@ mod tests {
 		}
 	}
 
-	#[test]
-	fn init_writes_memory() {
-		awva_component::check::init_writes_memory(&awva_bowed_embedded);
-	}
-
 	/// the shake follows in the same time at every rate (the per-block steps given at 48 kHz:
 	/// step48)
 	#[test]
@@ -1635,20 +1630,5 @@ mod tests {
 				assert!(first.is_none(), "preset {preset}: pitch {out} differs from {end} at sample {first:?}");
 			}
 		}
-	}
-
-	#[test]
-	fn presets_and_reset() {
-		awva_component::check::presets_and_reset::<super::Bowed>();
-	}
-
-	#[test]
-	fn low_rates_hold() {
-		awva_component::check::low_rates_hold(&super::awva_bowed_embedded);
-	}
-
-	#[test]
-	fn low_notes_hold_their_pitch() {
-		awva_component::check::low_notes_hold_their_pitch(&super::awva_bowed_embedded);
 	}
 }

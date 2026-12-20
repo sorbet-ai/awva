@@ -96,10 +96,8 @@ fn load_plugin(path: &str) -> Option<Plugin> {
 		}
 	}
 	// SAFETY: the plugin's library: loading runs its initialisers, as any CLAP host's
-	let lib = unsafe { libloading::Library::new(&p) }.ok()?;
-	// SAFETY: clap_entry, the plugin's exported entry structure
-	let entry: *const clap_plugin_entry = *unsafe { lib.get::<*const clap_plugin_entry>(b"clap_entry\0") }.ok()?;
-	std::mem::forget(lib); // (loaded for the process)
+	let lib = unsafe { awva_host::Library::open(&p) }?;
+	let entry = lib.symbol("clap_entry")? as *const clap_plugin_entry; // (the plugin's exported entry structure)
 	let cpath = CString::new(path).ok()?;
 	// SAFETY: the entry as CLAP defines it
 	unsafe {

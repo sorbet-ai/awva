@@ -1490,11 +1490,6 @@ mod tests {
 		}
 	}
 
-	#[test]
-	fn init_writes_memory() {
-		awva_component::check::init_writes_memory(&awva_clarinet_embedded);
-	}
-
 	/// a live edit glides in the same time at every rate (the per-block steps given at 48 kHz: step48)
 	#[test]
 	fn a_live_edit_glides_in_the_same_time_at_every_rate() {
@@ -1520,20 +1515,5 @@ mod tests {
 			let t = tau(rate);
 			assert!((t / t48 - 1.0).abs() < 0.02, "{rate} Hz: {t} s against {t48} s");
 		}
-	}
-
-	#[test]
-	fn presets_and_reset() {
-		awva_component::check::presets_and_reset::<super::Clarinet>();
-	}
-
-	#[test]
-	fn low_rates_hold() {
-		awva_component::check::low_rates_hold(&super::awva_clarinet_embedded);
-	}
-
-	#[test]
-	fn low_notes_hold_their_pitch() {
-		awva_component::check::low_notes_hold_their_pitch(&super::awva_clarinet_embedded);
 	}
 }

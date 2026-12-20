@@ -12,11 +12,12 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use awva_component::abi::{NSC_ABI, NscComponent};
+use awva_component::abi::NSC_ABI;
 use awva_package::{Package, Target};
 
 use crate::component::Component;
 use crate::files;
+use crate::library::Library;
 
 /// the awva commit awva-host is built from, all 40 digits ("unknown" without git): a package's
 /// images must be built on it
@@ -72,27 +73,7 @@ impl std::error::Error for LoadError {}
 /// a component library opened and checked (nsc_load); it stays loaded for the process
 pub fn library(path: &Path) -> Result<Component, LoadError> {
 	// SAFETY: an engine library: loading runs its initialisers, as any host's nsc_load does
-	let lib = unsafe { open(path) }.map_err(|_| LoadError::NoLibrary)?;
-	type Entry = unsafe extern "C" fn() -> *const NscComponent;
-	// SAFETY: nsc_entry as nsc.h declares it
-	let entry: Entry = *unsafe { lib.get::<Entry>(b"nsc_entry\0") }.map_err(|_| LoadError::NoEntry)?;
-	// SAFETY: nsc_entry returns its component table, static data of the library (or NULL)
-	let c = unsafe { entry().as_ref() }.ok_or(LoadError::WrongAbi).and_then(Component::new)?;
-	std::mem::forget(lib); // (loaded for the process: the component is 'static)
-	Ok(c)
-}
-
-#[cfg(unix)]
-unsafe fn open(path: &Path) -> Result<libloading::Library, libloading::Error> {
-	use libloading::os::unix::{Library, RTLD_LOCAL, RTLD_NOW};
-	// SAFETY: as library()'s
-	unsafe { Library::open(Some(path), RTLD_NOW | RTLD_LOCAL) }.map(Into::into)
-}
-
-#[cfg(windows)]
-unsafe fn open(path: &Path) -> Result<libloading::Library, libloading::Error> {
-	// SAFETY: as library()'s
-	unsafe { libloading::Library::new(path) }
+	unsafe { Library::open(path) }.ok_or(LoadError::NoLibrary)?.component()
 }
 
 /// the image tag of this computer in a package ("x86_64-windows", "arm64-macos", ...): its
@@ -133,4 +114,15 @@ pub fn package(pkg: &Package, images: &Path) -> Result<Option<(Component, PathBu
 		return Err(LoadError::Id { image: c.id().into(), manifest: m.id.clone() });
 	}
 	Ok(Some((c, copy)))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn a_missing_library_and_one_without_the_entry_are_refused() {
+		assert_eq!(library(Path::new("no such library")).err(), Some(LoadError::NoLibrary));
+		assert_eq!(library(Path::new(crate::library::tests::LIBC)).err(), Some(LoadError::NoEntry));
+	}
 }

@@ -142,13 +142,30 @@ pub struct Instance {
 /// the most a preset file of an instance may be
 const MAX_PRESET: usize = 1 << 20;
 
+/// What loading a preset file did (nsc_preset_report), its values set
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PresetLoad {
+	/// its schema hash the engine's, every value as it has it, nothing skipped or missing
+	pub exact: bool,
+	/// values out of their range, clamped (steps rounded)
+	pub clamped: i32,
+	/// parameters the engine doesn't have, ignored
+	pub skipped: i32,
+	/// parameters the file doesn't name: their values after init()
+	pub missing: i32,
+}
+
 impl Instance {
 	/// an instance initialized at a rate with that many voices, MIDI taken every block
 	pub fn new(c: Component, rate: i32, voices: i32) -> Result<Instance, InitError> {
+		Instance::new_at(c, rate, voices, 0)
+	}
+	/// an instance initialized with MIDI taken at a control rate, Hz (init_at)
+	pub fn new_at(c: Component, rate: i32, voices: i32, control_hz: i32) -> Result<Instance, InitError> {
 		let d = c.desc();
 		let r = Regions { c, state: Region::new(d.hot_bytes), stream: Region::new(d.stream_bytes), bulk: Region::new(d.bulk_bytes) };
 		let mut inst = Instance { r: Arc::new(r), mono: false };
-		inst.init(rate, voices)?;
+		inst.init_at(rate, voices, control_hz)?;
 		Ok(inst)
 	}
 	pub fn c(&self) -> Component {
@@ -165,6 +182,11 @@ impl Instance {
 	/// init() again, at a rate with that many voices: the instance as new (polyphonic). Refused:
 	/// nothing changed
 	pub fn init(&mut self, rate: i32, voices: i32) -> Result<(), InitError> {
+		self.init_at(rate, voices, 0)
+	}
+	/// init() with MIDI taken at a control rate, Hz (nsc_config control_hz: an embedded host's scan,
+	/// e.g. 500; 0 every block)
+	pub fn init_at(&mut self, rate: i32, voices: i32, control_hz: i32) -> Result<(), InitError> {
 		let d = self.c().desc();
 		if rate < d.min_rate || rate > d.max_rate {
 			return Err(InitError::Rate { rate, min: d.min_rate, max: d.max_rate });
@@ -172,7 +194,7 @@ impl Instance {
 		if voices < 1 || voices > d.max_voices {
 			return Err(InitError::Voices { voices, max: d.max_voices });
 		}
-		let cfg = NscConfig { sample_rate: rate, control_hz: 0, voices };
+		let cfg = NscConfig { sample_rate: rate, control_hz, voices };
 		let (stream, bulk) = (self.r.stream.get(), self.r.bulk.get());
 		// SAFETY: the instance's regions, sized by the descriptor
 		if unsafe { (self.c().table().init)(self.s(), stream, bulk, &cfg) } != 0 {
@@ -246,16 +268,27 @@ impl Instance {
 		// SAFETY: an initialized instance
 		unsafe { (self.c().table().set_preset)(self.s(), i) }
 	}
-	pub fn set_param(&mut self, i: usize, v: f32) {
+	/// false: not taken (NaN, or an index out of range)
+	pub fn set_param(&mut self, i: usize, v: f32) -> bool {
 		// SAFETY: an initialized instance (an index out of range is refused by the component)
-		unsafe { (self.c().table().set_param)(self.s(), i as i32, v) };
+		unsafe { (self.c().table().set_param)(self.s(), i as i32, v) == 1 }
 	}
-	/// a preset file (awva-preset/1) into the instance; Err: why the component refused it
-	pub fn load_preset(&mut self, json: &[u8]) -> Result<(), PresetError> {
+	/// a preset file (awva-preset/1) into the instance, by its parameters' names: what didn't apply
+	/// as written; Err: why the component refused it (nothing changed)
+	pub fn load_preset(&mut self, json: &[u8]) -> Result<PresetLoad, PresetError> {
 		let mut rep = NscPresetReport { loaded: 0, exact: 0, clamped: 0, skipped: 0, missing: 0, error: std::ptr::null() };
 		// SAFETY: an initialized instance; json.len() bytes; the report filled by the component
 		let r = unsafe { (self.c().table().load_preset)(self.s(), json.as_ptr().cast(), json.len() as u32, &mut rep) };
-		if r == 1 { Ok(()) } else { Err(PresetError::of(text(rep.error))) }
+		if r != 1 {
+			return Err(PresetError::of(text(rep.error)));
+		}
+		Ok(PresetLoad { exact: rep.exact == 1, clamped: rep.clamped, skipped: rep.skipped, missing: rep.missing })
+	}
+	/// every engine parameter's value at once (output not among them), as a preset file's resolved
+	/// values (nsc.h load_values: a host that reads preset files itself); false: a wrong count
+	pub fn load_values(&mut self, values: &[f32]) -> bool {
+		// SAFETY: an initialized instance; values.len() values
+		unsafe { (self.c().table().load_values)(self.s(), values.as_ptr(), values.len() as i32) == 1 }
 	}
 
 	// the reads (a View's, made here too)
@@ -264,6 +297,10 @@ impl Instance {
 	}
 	pub fn active_voices(&self) -> i32 {
 		self.read().active_voices()
+	}
+	/// the voices init() set
+	pub fn voices(&self) -> i32 {
+		self.read().voices()
 	}
 	pub fn preset(&self) -> i32 {
 		self.read().preset()
@@ -299,6 +336,10 @@ impl View {
 	pub fn active_voices(&self) -> i32 {
 		self.read().active_voices()
 	}
+	/// the voices init() set
+	pub fn voices(&self) -> i32 {
+		self.read().voices()
+	}
 	pub fn preset(&self) -> i32 {
 		self.read().preset()
 	}
@@ -325,6 +366,10 @@ impl Read<'_> {
 	fn active_voices(&self) -> i32 {
 		// SAFETY: an any-thread read of an initialized instance
 		unsafe { (self.0.c.table().active_voices)(self.s()) }
+	}
+	fn voices(&self) -> i32 {
+		// SAFETY: an any-thread read of an initialized instance
+		unsafe { (self.0.c.table().voices)(self.s()) }
 	}
 	fn preset(&self) -> i32 {
 		// SAFETY: an any-thread read of an initialized instance
@@ -367,7 +412,7 @@ mod tests {
 		a.set_preset(c.presets().len() as i32 - 1);
 		let file = a.save_preset("the last");
 		assert!(file.starts_with(b"{") && file.ends_with(b"}\n") || file.ends_with(b"}"));
-		assert_eq!(b.load_preset(&file), Ok(()));
+		assert_eq!(b.load_preset(&file), Ok(PresetLoad { exact: true, clamped: 0, skipped: 0, missing: 0 }));
 		assert_eq!(a.values(), b.values());
 		let other = b.load_preset(b"{\"format\": \"awva-preset/1\", \"engine\": {\"id\": \"another\"}, \"params\": {}}");
 		assert_eq!(other, Err(PresetError::AnotherEngine));

@@ -25,4 +25,4 @@ no-param-text = ["awva-component/no-param-text"]
 awva-component = { path = "../../awva-component" }
 
 [dev-dependencies]
-awva-component = { path = "../../awva-component", features = ["pc", "check"] }
+awva-component = { path = "../../awva-component", features = ["pc"] }

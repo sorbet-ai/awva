@@ -147,7 +147,7 @@ mod tests {
 				w.value(i, (k % 2) as f32 + i as f32);
 			}
 			w.preset((k % 2) as i32);
-			w.heroes(if k % 2 == 0 { None } else { Some(&[1, 2, 3]) });
+			w.heroes(if k.is_multiple_of(2) { None } else { Some(&[1, 2, 3]) });
 		};
 		sound(0);
 		let stop = AtomicBool::new(false);

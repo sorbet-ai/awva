@@ -3,7 +3,8 @@
 #
 # Using an engine in your own program (README.md, "Use an engine in your own program"):
 #   c_host     plain C: an engine's component library loaded at run time, a MIDI 2.0 phrase, a WAV
-#   mpe_file   C++ on the SDK: a standard (MPE) MIDI file through an engine, a WAV
+#   mpe_file   Rust, a crate of its own on awva-host and awva-sdk: a standard (MPE) MIDI file
+#              through an engine in an audio loop, a WAV
 # Built with the SDK (sdk/CMakeLists.txt adds this directory). Tests: example.* run each, twice
 # (non-silent, the same hash both times and the pinned one, on every OS; c_host hears every note
 # end), and the MPE render against awva_render's.
@@ -20,13 +21,12 @@ if(UNIX)
 endif()
 add_dependencies(c_host nsc_components)
 
-add_executable(mpe_file mpe_file/mpe_file.cpp)
-target_link_libraries(mpe_file PRIVATE awva_sdk awva_engines)
+_awva_rust_programs(mpe_file mpe_file "the example mpe_file" mpe_file MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/mpe_file/Cargo.toml")
 
 set(_run "${CMAKE_CURRENT_SOURCE_DIR}/run_example.cmake")
 set(_out "${CMAKE_CURRENT_BINARY_DIR}/out")
 add_test(NAME example.c_host COMMAND "${CMAKE_COMMAND}" -DMODE=twice -DHASH=a41a4e1ae0bb32de "-DOUT=${_out}" "-DEXPECT=note 1 ended.*note 2 ended.*note 3 ended"
   "-DCMD=$<TARGET_FILE:c_host>;${AWVA_COMPONENT_DIR};va;${_out}/c_host_va.wav" -P "${_run}")
-add_test(NAME example.mpe_file COMMAND "${CMAKE_COMMAND}" -DMODE=renderer -DHASH=c484d22840faae8e "-DOUT=${_out}"
-  "-DMPE=$<TARGET_FILE:mpe_file>" "-DRENDER=$<TARGET_FILE:awva_render>" -P "${_run}")
+add_test(NAME example.mpe_file COMMAND "${CMAKE_COMMAND}" -DMODE=renderer -DHASH=a8835246c0ed2029 "-DOUT=${_out}"
+  "-DMPE=${AWVA_mpe_file_DIR}/mpe_file${AWVA_EXE_SUFFIX}" "-DRENDER=${AWVA_RENDER}" -P "${_run}")
 set_tests_properties(example.c_host example.mpe_file PROPERTIES LABELS "example;unit")

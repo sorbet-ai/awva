@@ -1,18 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
-// The small shared units of dsp/: dspmath.h, svf.h, params.h, engine_set.h.
-#include <algorithm>
+// The small shared units of dsp/: dspmath.h, svf.h, params.h.
 #include <cmath>
-#include <cstring>
 
 #include "doctest/doctest.h"
 #include "awva/dspmath.h"
-#include "awva/engine_set.h"
 #include "awva/params.h"
 #include "awva/svf.h"
-#include "test_engines.h"
-
-namespace dsp = awva;
 
 TEST_CASE("dspmath: fastpow2 (p >= 0, as the engines use it) and tan0 approximate exp2 and tan") {
 	for (int k = 0; k <= 87; k++) {
@@ -76,85 +70,4 @@ TEST_CASE("params: write_param clamps, rounds unless continuous, ignores NaN") {
 	CHECK(v == 3.0f);
 	CHECK(awva::write_param(&steps, &v, 100.0f));
 	CHECK(v == 8.0f);
-}
-
-TEST_CASE("engine_set: visit reaches each engine with its own type and memory") {
-	using Set = dsp::EngineSet<dsp::engines::test_plain, dsp::engines::test_wide>;
-	static_assert(Set::count == 2);
-	static Set::Hot s; // (the engine last initialised: test_wide)
-	static Set::Stream f;
-	static Set::Bulk l;
-	for (int k = 0; k < Set::count; k++)
-		Set::visit(k, s, f, l, [](auto& e, auto& fast, auto& large, auto) { e.init(fast, large, 48000, 6); });
-	CHECK(std::strcmp(Set::info(0)->name, "test_plain") == 0);
-	CHECK(std::strcmp(Set::info(1)->name, "test_wide") == 0);
-	CHECK(Set::info(2) == nullptr);
-	int seen = 0;
-	Set::visit(1, s, [&seen](auto& e, auto i) {
-		seen = static_cast<int>(decltype(i)::value) + 10 * e.voices();
-	});
-	CHECK(seen == 61);
-	seen = -1;
-	Set::visit(5, s, [&seen](auto&, auto) { seen = 0; });
-	CHECK(seen == -1);
-}
-
-namespace {
-// test_wide without its init_writes_memory: the arena's zeroing path (every engine with regions
-// says its init writes them, and the engine_set test proves it)
-struct wide_zeroed : dsp::engines::test_wide {
-	static constexpr bool init_writes_memory = false;
-};
-} // namespace
-
-TEST_CASE("engine_set: one arena per class (the objects, each region), the largest engine's, and start gives the new engine its power-on state") {
-	using B = wide_zeroed;
-	using T = dsp::engines::test_both;
-	using Set = dsp::EngineSet<B, T, dsp::engines::test_plain>;
-	static_assert(Set::Stream::size == std::max(sizeof(B::StreamMemory), sizeof(T::StreamMemory)));
-	static_assert(Set::Bulk::size == std::max(sizeof(B::BulkMemory), sizeof(T::BulkMemory)));
-	static_assert(Set::Stream::size < sizeof(B::StreamMemory) + sizeof(T::StreamMemory), "shared, not added up");
-	static_assert(Set::Hot::size == std::max({sizeof(B), sizeof(T), sizeof(dsp::engines::test_plain)}), "one engine object, the largest");
-	static_assert(!dsp::init_writes_memory<B> && dsp::init_writes_memory<T>);
-	// the fit check: an arena smaller than a region doesn't hold it
-	static_assert(!dsp::Arena<8, 4>::holds<B::BulkMemory>());
-	static_assert(dsp::Arena<sizeof(B::BulkMemory), alignof(B::BulkMemory)>::holds<B::BulkMemory>());
-
-	static Set::Hot s, s0;
-	static Set::Stream fast, fast0;
-	static Set::Bulk large, large0;
-	// what ran before left its data in the arenas
-	std::memset(s.bytes, 0x5a, sizeof s.bytes);
-	std::memset(fast.bytes, 0x5a, sizeof fast.bytes);
-	std::memset(large.bytes, 0x5a, sizeof large.bytes);
-	const auto zeroed = [](const void* p, size_t n) {
-		const auto* b = static_cast<const unsigned char*>(p);
-		for (size_t i = 0; i < n; i++)
-			if (b[i] != 0) return false;
-		return true;
-	};
-	for (int k : {1, 0}) { // test_both (init writes its regions), then test_wide over it (zeroed)
-		CAPTURE(k);
-		bool before_init = false, object_zeroed = false;
-		size_t fast_n = 0, large_n = 0;
-		Set::start(k, s, fast, large, [&](auto& e, auto& f, auto& l, auto) {
-			CHECK(static_cast<void*>(&e) == static_cast<void*>(s.bytes)); // the arenas' starts
-			CHECK(static_cast<void*>(&f) == static_cast<void*>(fast.bytes));
-			CHECK(static_cast<void*>(&l) == static_cast<void*>(large.bytes));
-			object_zeroed = zeroed(&e, sizeof e); // whatever engine used the object's arena before
-			before_init = zeroed(&f, sizeof f) && zeroed(&l, sizeof l);
-			fast_n = sizeof f;
-			large_n = sizeof l;
-			e.init(f, l, 48000, 10);
-		});
-		// the engine's object is zeroed before its init; without the trait its regions too
-		CHECK(object_zeroed);
-		if (k == 0) CHECK(before_init);
-		// either way, its regions are what init leaves over zeros (power on)
-		std::memset(&fast0, 0, sizeof fast0);
-		std::memset(&large0, 0, sizeof large0);
-		Set::start(k, s0, fast0, large0, [](auto& e, auto& f, auto& l, auto) { e.init(f, l, 48000, 10); });
-		CHECK(std::memcmp(fast.bytes, fast0.bytes, fast_n) == 0);
-		CHECK(std::memcmp(large.bytes, large0.bytes, large_n) == 0);
-	}
 }

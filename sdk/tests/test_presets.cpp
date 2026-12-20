@@ -1,10 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //
-// The preset format (awva/preset.h) on its own: floats written and read back bit for bit, what the
-// reader takes and refuses, and survival by name across an engine's versions (resolve: clamped,
-// skipped, missing, refused, exact), on the modal engine.
-#include <algorithm>
+// The preset format (awva/preset.h) on its own, as an embedded host has it (no SDK, no engine):
+// floats written and read back bit for bit, what the reader takes and refuses. Survival by name
+// across an engine's versions, on an engine's component: rust/awva-sdk presets.rs.
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -13,13 +12,22 @@
 #include <string>
 
 #include "doctest/doctest.h"
-#include "awva_sdk/engines.h"
-#include "awva_sdk/presets.h"
+#include "awva/preset.h"
 
 namespace {
 
-namespace sdk = awva::sdk;
 namespace preset = awva::preset;
+
+// preset.h's writer and reader on std::string
+std::string to_json(const preset::Preset& p) {
+	std::string out(32768, '\0');
+	out.resize(preset::write(p, out.data(), out.size()));
+	return out;
+}
+bool from_json(const std::string& json, preset::Preset& p, preset::Error* err) {
+	*err = preset::read(json.data(), json.size(), p);
+	return *err == preset::Error::none;
+}
 
 uint32_t bits(float f) {
 	uint32_t u;
@@ -37,10 +45,10 @@ float round_trip(float v) {
 	auto p = std::make_unique<preset::Preset>();
 	p->engine.set("x");
 	REQUIRE(p->add_param("v", v));
-	const std::string json = sdk::to_json(*p);
+	const std::string json = to_json(*p);
 	auto q = std::make_unique<preset::Preset>();
 	preset::Error err = preset::Error::none;
-	REQUIRE_MESSAGE(sdk::from_json(json, *q, &err), preset::error_name(err) << ": " << json);
+	REQUIRE_MESSAGE(from_json(json, *q, &err), preset::error_name(err) << ": " << json);
 	REQUIRE(q->num_params == 1);
 	return q->params[0].value;
 }
@@ -48,14 +56,14 @@ float round_trip(float v) {
 std::unique_ptr<preset::Preset> read_ok(const std::string& json) {
 	auto p = std::make_unique<preset::Preset>();
 	preset::Error err = preset::Error::none;
-	REQUIRE_MESSAGE(sdk::from_json(json, *p, &err), preset::error_name(err) << ": " << json);
+	REQUIRE_MESSAGE(from_json(json, *p, &err), preset::error_name(err) << ": " << json);
 	return p;
 }
 
 preset::Error read_err(const std::string& json) {
 	auto p = std::make_unique<preset::Preset>();
 	preset::Error err = preset::Error::none;
-	CHECK_FALSE(sdk::from_json(json, *p, &err));
+	CHECK_FALSE(from_json(json, *p, &err));
 	return err;
 }
 
@@ -88,7 +96,7 @@ TEST_CASE("preset floats: written with the fewest digits, read back bit for bit"
 	REQUIRE(p->add_param("b", 5.0f));
 	REQUIRE(p->add_param("c", -0.025f));
 	REQUIRE(p->add_param("d", 16000.0f));
-	const std::string json = sdk::to_json(*p);
+	const std::string json = to_json(*p);
 	CHECK(json.find("\"a\": 0.1") != std::string::npos);
 	CHECK(json.find("\"b\": 5") != std::string::npos);
 	CHECK(json.find("\"c\": -0.025") != std::string::npos);
@@ -117,10 +125,10 @@ TEST_CASE("preset reader: JSON's syntax, flat, and what it refuses") {
 	CHECK_FALSE(*p->mode("x"));
 
 	// written and read again: the same preset
-	const auto q = read_ok(sdk::to_json(*p));
+	const auto q = read_ok(to_json(*p));
 	CHECK(q->title == p->title.c_str());
 	CHECK(q->num_params == p->num_params);
-	CHECK(sdk::to_json(*q) == sdk::to_json(*p));
+	CHECK(to_json(*q) == to_json(*p));
 
 	CHECK(read_err(R"({"engine": {"id": "modal"}, "params": {}})") == preset::Error::no_format);
 	CHECK(read_err(R"({"format": "awva-preset/2", "engine": {"id": "modal"}})") == preset::Error::no_format);
@@ -153,69 +161,7 @@ TEST_CASE("preset reader: \\u0000 reads as '?', never a NUL inside a name or a t
 	CHECK(p->title == "a?b");
 	CHECK(p->param("level") == nullptr); // (was the parameter "level")
 	REQUIRE(p->param("level?x") != nullptr);
-	const auto q = read_ok(sdk::to_json(*p));
-	CHECK(sdk::to_json(*q) == sdk::to_json(*p));
+	const auto q = read_ok(to_json(*p));
+	CHECK(to_json(*q) == to_json(*p));
 	CHECK(q->title == "a?b");
-}
-
-TEST_CASE("presets survive an engine's versions by name: clamped, skipped, missing, refused, exact") {
-	const sdk::EngineEntry* entry = sdk::find_engine("modal");
-	REQUIRE(entry != nullptr);
-	sdk::Engine e(*entry);
-	e.init(48000, 4);
-	const std::vector<float> defaults = sdk::default_values(*entry);
-	auto index = [&](const char* name) {
-		for (int i = 0; i < e.num_params(); i++)
-			if (std::strcmp(e.param_desc(i)->name, name) == 0) return i;
-		FAIL("no parameter " << name);
-		return -1;
-	};
-	char hash[16];
-	std::snprintf(hash, sizeof hash, "%08x", sdk::params_hash(*entry));
-
-	// every parameter as it is: exact
-	std::string all = sdk::to_json(sdk::save_preset(e, "all"));
-	sdk::PresetReport r = sdk::load_preset_json(e, all);
-	CHECK(r.loaded);
-	CHECK(r.exact);
-
-	// an older or newer version: one value out of today's range, a step between steps, one
-	// parameter it had that this one doesn't, the rest not named
-	const std::string old = R"({"format": "awva-preset/1", "engine": {"id": "modal", "params_hash": "00000001"},
-	    "params": {"level": 99, "model": 2.6, "retired": 0.5, "decay": 2}})";
-	e.set_param(index("upper"), 0.25f); // (a missing parameter gets its default, not what was there)
-	r = sdk::load_preset_json(e, old);
-	REQUIRE(r.loaded);
-	CHECK_FALSE(r.exact);
-	CHECK(r.refused.empty());
-	CHECK(r.clamped == std::vector<std::string>{"level", "model"});
-	CHECK(r.skipped == std::vector<std::string>{"retired"});
-	CHECK(static_cast<int>(r.missing.size()) == std::min(e.num_params() - 3, preset::MAX_REPORTED)); // (names up to MAX_REPORTED)
-	CHECK(*e.param(index("level")) == e.param_desc(index("level"))->max);
-	CHECK(*e.param(index("model")) == 3.0f);
-	CHECK(*e.param(index("decay")) == 2.0f);
-	CHECK(*e.param(index("upper")) == defaults[static_cast<size_t>(index("upper"))]);
-	CHECK(e.preset() == -1);
-
-	// every value in range under another schema hash: loaded as written, but not exact
-	std::string other_hash = all;
-	const size_t at = other_hash.find(hash);
-	REQUIRE(at != std::string::npos);
-	other_hash.replace(at, 8, "00000002");
-	r = sdk::load_preset_json(e, other_hash);
-	CHECK(r.loaded);
-	CHECK_FALSE(r.exact);
-	CHECK(r.clamped.empty());
-	CHECK(r.skipped.empty());
-	CHECK(r.missing.empty());
-
-	// another engine's preset, and a text that isn't one: refused, nothing changed
-	const float level = *e.param(index("level"));
-	r = sdk::load_preset_json(e, R"({"format": "awva-preset/1", "engine": {"id": "va"}, "params": {"level": 0.5}})");
-	CHECK_FALSE(r.loaded);
-	CHECK(r.refused == "engine va");
-	r = sdk::load_preset_json(e, "not json");
-	CHECK_FALSE(r.loaded);
-	CHECK(r.refused == "syntax");
-	CHECK(*e.param(index("level")) == level);
 }

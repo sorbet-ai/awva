@@ -9,6 +9,11 @@
 #                        awva_<name>_embedded, the profiles of each engine's component (nsc.h).
 #   awva_package_tool()  the target awva_package_tool: the packager (rust/awva-package, the binary
 #                        awva-package, docs/packages.md) for this machine; AWVA_PACKAGER its path
+#   awva_programs()      the target awva_programs: awva's programs on the PC (rust/awva-sdk:
+#                        awva_render, awva_controls, awva_contract, awva_conformance, nsc_manifest,
+#                        awva_docs, awva_presets, awva_defaults) for this machine; AWVA_<PROGRAM>
+#                        their paths (AWVA_RENDER, ...; nsc_manifest's AWVA_MANIFEST)
+#   awva_contract_tests()  the contract suite on an engine, one ctest per check (below)
 # The libraries are built for the C++ build's target: this PC's, both of a macOS universal build
 # (lipo), with the components' version (AWVA_VERSION, as the C++ components' NSC_VERSION).
 #   AWVA_CARGO        cargo (default: found on the PATH, then ~/.cargo/bin)
@@ -65,44 +70,146 @@ macro(_awva_cargo)
   set(AWVA_CARGO_JOBS 4 CACHE STRING "cargo's parallel jobs")
 endmacro()
 
-function(awva_package_tool)
-  if(TARGET awva_package_tool)
-    return()
+# _awva_rust_programs(<target> <package> <comment> <program>... [MANIFEST <Cargo.toml>]): the
+# programs of a crate (of this workspace, or of the project MANIFEST names: an example's), built
+# for this machine at every build (cargo itself skips what is up to date), in <target>'s folder
+# (AWVA_<target>_DIR): this machine's programs; in a universal macOS build both slices, as every
+# program of the build (its tests may run under Rosetta). (Not the build's target: an embedded
+# host's build is a cross build, and the programs run on the machine that builds.)
+function(_awva_rust_programs target package comment)
+  cmake_parse_arguments(PARSE_ARGV 3 A "" "MANIFEST" "")
+  if(NOT A_MANIFEST)
+    set(A_MANIFEST "${AWVA_RUST_DIR}/Cargo.toml")
   endif()
   _awva_cargo()
   set(tdir "${CMAKE_BINARY_DIR}/cargo")
-  set(name awva-package)
+  set(exe_suffix "")
   if(CMAKE_HOST_WIN32)
-    set(name awva-package.exe)
+    set(exe_suffix .exe)
   endif()
   set(cargo "${CMAKE_COMMAND}" -E env ${AWVA_CARGO_ENV} "${AWVA_CARGO}" build --quiet --release --locked --offline
-    --manifest-path "${AWVA_RUST_DIR}/Cargo.toml" -p awva-package --target-dir "${tdir}" -j ${AWVA_CARGO_JOBS})
-  # this machine's program; in a universal macOS build both slices, as every program of the build
-  # (its tests may run under Rosetta). (Not the build's target: an embedded host's build is a cross
-  # build, and the packager runs on the machine that builds.)
+    --manifest-path "${A_MANIFEST}" -p ${package} --target-dir "${tdir}" -j ${AWVA_CARGO_JOBS})
   set(triples "")
   if(APPLE AND CMAKE_OSX_ARCHITECTURES MATCHES ";")
     awva_rust_triples(triples)
   endif()
+  set(exes "")
   if(triples)
-    set(cmds "")
-    set(exes "")
+    set(dir "${tdir}/universal")
+    set(cmds COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}")
     foreach(t IN LISTS triples)
       list(APPEND cmds COMMAND ${cargo} --target ${t})
-      list(APPEND exes "${tdir}/${t}/release/${name}")
     endforeach()
-    set(exe "${tdir}/universal/${name}")
-    # (joined beside it, then copied only when it changed: what uses it is made again only then)
-    list(APPEND cmds COMMAND "${CMAKE_COMMAND}" -E make_directory "${tdir}/universal" COMMAND lipo -create ${exes} -output "${exe}.new"
-      COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${exe}.new" "${exe}")
+    foreach(p IN LISTS A_UNPARSED_ARGUMENTS)
+      set(slices "")
+      foreach(t IN LISTS triples)
+        list(APPEND slices "${tdir}/${t}/release/${p}")
+      endforeach()
+      # (joined beside it, then copied only when it changed: what uses it is made again only then)
+      list(APPEND cmds COMMAND lipo -create ${slices} -output "${dir}/${p}.new" COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${dir}/${p}.new" "${dir}/${p}")
+      list(APPEND exes "${dir}/${p}")
+    endforeach()
   else()
-    set(exe "${tdir}/release/${name}")
+    set(dir "${tdir}/release")
     set(cmds COMMAND ${cargo})
+    foreach(p IN LISTS A_UNPARSED_ARGUMENTS)
+      list(APPEND exes "${dir}/${p}${exe_suffix}")
+    endforeach()
   endif()
-  # (every build: cargo knows what changed; the packages that use it are made again only when it did)
-  add_custom_target(awva_package_tool ${cmds} BYPRODUCTS "${exe}" WORKING_DIRECTORY "${AWVA_RUST_DIR}"
-    COMMENT "cargo: the packager (awva-package)" VERBATIM)
-  set(AWVA_PACKAGER "${exe}" CACHE INTERNAL "the packager (awva_package_tool)")
+  add_custom_target(${target} ALL ${cmds} BYPRODUCTS ${exes} WORKING_DIRECTORY "${AWVA_RUST_DIR}" COMMENT "cargo: ${comment}" VERBATIM)
+  set(AWVA_${target}_DIR "${dir}" CACHE INTERNAL "")
+  set(AWVA_EXE_SUFFIX "${exe_suffix}" CACHE INTERNAL "")
+endfunction()
+
+# the packager (rust/awva-package, the binary awva-package): the target awva_package_tool, AWVA_PACKAGER
+function(awva_package_tool)
+  if(TARGET awva_package_tool)
+    return()
+  endif()
+  _awva_rust_programs(awva_package_tool awva-package "the packager (awva-package)" awva-package)
+  set(AWVA_PACKAGER "${AWVA_awva_package_tool_DIR}/awva-package${AWVA_EXE_SUFFIX}" CACHE INTERNAL "the packager (awva_package_tool)")
+endfunction()
+
+# awva's programs on the PC (rust/awva-sdk: awva_render, awva_controls, awva_contract,
+# awva_conformance, nsc_manifest, awva_docs, awva_presets, awva_defaults): the target awva_programs;
+# AWVA_<PROGRAM> their paths (AWVA_RENDER, ...; nsc_manifest's AWVA_MANIFEST)
+function(awva_programs)
+  if(TARGET awva_programs)
+    return()
+  endif()
+  set(programs awva_render awva_controls awva_contract awva_conformance awva_docs awva_presets awva_defaults)
+  _awva_rust_programs(awva_programs awva-sdk "awva's programs (awva-sdk)" ${programs} nsc_manifest)
+  foreach(p IN LISTS programs)
+    string(TOUPPER "${p}" v)
+    set(${v} "${AWVA_awva_programs_DIR}/${p}${AWVA_EXE_SUFFIX}" CACHE INTERNAL "${p} (awva_programs)")
+  endforeach()
+  set(AWVA_MANIFEST "${AWVA_awva_programs_DIR}/nsc_manifest${AWVA_EXE_SUFFIX}" CACHE INTERNAL "nsc_manifest (awva_programs)")
+endfunction()
+
+# awva_contract_tests(<prefix> <engine> [VOICES <n>] [KNOWN <tag>...] [ARGS <arg>...] [LABELS <label>...]
+#                     [SOAK]): the contract suite (awva_contract, docs/conformance.md) on <engine>, one
+# ctest per check, named <prefix><check> (labels: LABELS, default contract); a check that doesn't
+# apply to the engine is reported skipped. <engine>: a linked engine's name, or a component
+# library's path (a generator expression such as $<TARGET_FILE:...> too). VOICES: the voices played
+# (default 10); KNOWN: the engine's known failures, reported, not failed; ARGS: more of
+# awva_contract's options (--presets, --profile). SOAK: <prefix>soak too, the long run, label soak.
+# The checks are listed when ctest runs (awva_contract --list), so the program and the library only
+# need to be built by then.
+function(awva_contract_tests prefix engine)
+  cmake_parse_arguments(_c "SOAK" "VOICES" "KNOWN;ARGS;LABELS" ${ARGN})
+  awva_programs()
+  set(args --engine "${engine}")
+  if(_c_VOICES)
+    list(APPEND args --voices ${_c_VOICES})
+  endif()
+  list(JOIN _c_KNOWN "," known)
+  if(known)
+    list(APPEND args --known "${known}")
+  endif()
+  list(APPEND args ${_c_ARGS})
+  set(quoted "")
+  foreach(a IN LISTS args)
+    string(APPEND quoted " [==[${a}]==]")
+  endforeach()
+  if(NOT _c_LABELS)
+    set(_c_LABELS contract)
+  endif()
+  string(SHA1 h "${CMAKE_CURRENT_BINARY_DIR};${prefix};${engine}")
+  string(SUBSTRING "${h}" 0 10 h)
+  set(base "${CMAKE_CURRENT_BINARY_DIR}/awva_contract_${h}")
+  get_property(multi GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+  set(cfg "")
+  if(multi)
+    set(cfg "-$<CONFIG>")
+  endif()
+  set(soak "")
+  if(_c_SOAK)
+    set(soak "  add_test([==[${prefix}soak]==] \"\${_exe}\"${quoted} --check soak)
+  set_tests_properties([==[${prefix}soak]==] PROPERTIES LABELS soak SKIP_RETURN_CODE 77)
+")
+  endif()
+  # run by ctest (its TEST_INCLUDE_FILES): the suite's checks as tests, once the program is built
+  file(GENERATE OUTPUT "${base}${cfg}.cmake" CONTENT "# generated by awva_contract_tests (rust/awva_rust.cmake)
+set(_exe [==[${AWVA_CONTRACT}]==])
+if(EXISTS \"\${_exe}\")
+  execute_process(COMMAND \"\${_exe}\" --list OUTPUT_VARIABLE _checks RESULT_VARIABLE _rc)
+  if(NOT _rc EQUAL 0)
+    message(FATAL_ERROR \"\${_exe} --list: \${_rc}\")
+  endif()
+  string(STRIP \"\${_checks}\" _checks)
+  string(REPLACE \"\\n\" \";\" _checks \"\${_checks}\")
+  foreach(_check IN LISTS _checks)
+    add_test(\"${prefix}\${_check}\" \"\${_exe}\"${quoted} --check \${_check})
+    set_tests_properties(\"${prefix}\${_check}\" PROPERTIES LABELS [==[${_c_LABELS}]==] SKIP_RETURN_CODE 77)
+  endforeach()
+${soak}else()
+  add_test([==[${prefix}NOT_BUILT]==] [==[${prefix}NOT_BUILT]==])
+endif()
+")
+  if(multi)
+    file(WRITE "${base}.cmake" "include(\"${base}-\${CTEST_CONFIGURATION_TYPE}.cmake\" OPTIONAL)\n")
+  endif()
+  set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${base}.cmake")
 endfunction()
 
 function(awva_rust_library)

@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # The MIDI-file proof against awva_render --midi: the engine's default preset and a Standard MIDI
-# File (make_test_midi: MPE notes with bends, pressure and CC74, a master-channel note, the pedal),
-# rendered by awva_render (as many voices as the plugin runs, 48 and 44.1 kHz) and played through the plugin
-# in the MIDI dialect (clap_host_test midifile). Both take the events by the same integer-frame
-# step rule (awva's timed_midi.h).
+# File (make_test_midi, tests/test_midi.h: MPE notes with bends, pressure and CC74, a master-channel
+# note, the pedal), rendered by awva_render (as many voices as the plugin runs, 48 and 44.1 kHz) and
+# its messages played through the plugin in the MIDI dialect, each at the frame awva_render's reader
+# gives it (clap_host_test midifile, which checks the file is the one it plays). The component
+# takes both by the same integer-frame step rule.
 # -DENGINE -DOUT=dir -DRENDER -DHOST -DCLAP -DMAKE_MIDI
 file(MAKE_DIRECTORY "${OUT}")
 function(run)

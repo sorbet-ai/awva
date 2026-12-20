@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
-//! MIDI in -> the engines' voice controls (awva_sdk/note_mapper.h): the decoder (ump.rs), the voices
+//! MIDI in -> the engines' voice controls: the decoder (ump.rs), the voices
 //! (allocator.rs, mono.rs). NoteMapper<NOTES, VOICES, STEP_QUEUE> holds NOTES notes at once on at
 //! most VOICES voices and takes STEP_QUEUE messages a control step.
 //!
@@ -240,15 +240,6 @@ impl<const NOTES: usize, const VOICES: usize, const STEP_QUEUE: usize> NoteMappe
 	pub fn num_voices(&self) -> i32 {
 		self.v.nv
 	}
-	/// another voice count: notes on a voice beyond it lose it
-	pub fn set_voices(&mut self, voices: i32) {
-		self.v.nv = voices.clamp(1, VOICES as i32);
-		let nv = self.v.nv;
-		self.v.alloc.set_voices(nv);
-		for v in nv as usize..VOICES {
-			self.v.vc[v] = NOTE_AT_REST;
-		}
-	}
 	/// mono: one voice, played by every held key; the held notes are forgotten on a switch, and
 	/// the voices beyond the first go quiet
 	pub fn set_mono(&mut self, on: bool) {
@@ -288,5 +279,204 @@ impl<const NOTES: usize, const VOICES: usize, const STEP_QUEUE: usize> NoteMappe
 	}
 	pub fn members(&self) -> i32 {
 		self.dec.members()
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	extern crate std;
+	use super::*;
+	use crate::midi::timed::{MIDI_NOTES, MIDI_VOICES, step_seconds};
+	use std::boxed::Box;
+
+	/// the mapper of a PC component's MIDI side (shim.rs FullMidi's)
+	type Mapper = NoteMapper<MIDI_NOTES, MIDI_VOICES, 512>;
+
+	fn mapper<const N: usize, const V: usize, const Q: usize>(voices: i32) -> Box<NoteMapper<N, V, Q>> {
+		// SAFETY: every field is valid as zeros; init() writes them
+		let mut m: Box<NoteMapper<N, V, Q>> = unsafe { Box::new_zeroed().assume_init() };
+		m.init(voices);
+		m
+	}
+	fn pc(voices: i32) -> Box<Mapper> {
+		mapper(voices)
+	}
+
+	/// messages, then one control step
+	fn send<const N: usize, const V: usize, const Q: usize>(m: &mut NoteMapper<N, V, Q>, msgs: &[&[u8]]) {
+		for x in msgs {
+			assert!(m.message(x));
+		}
+		m.step();
+	}
+
+	/// the voice playing a note (pressure > 0 at its pitch)
+	fn voice_of<const N: usize, const V: usize, const Q: usize>(m: &NoteMapper<N, V, Q>, note: f32) -> Option<usize> {
+		m.voices()[..m.num_voices() as usize].iter().position(|c| c.pressure > 0.0 && (c.pitch - note).abs() < 1e-3)
+	}
+
+	#[track_caller]
+	fn close(a: f32, b: f32) {
+		assert!((a - b).abs() <= 1e-6 * b.abs().max(1.0), "{a} is not {b}");
+	}
+
+	#[test]
+	fn a_note_on_and_off_as_the_decoder_maps_them() {
+		let mut m = pc(10);
+		assert_eq!(m.globals(), INSTRUMENT_AT_REST, "no pedal until one is sent");
+		send(&mut *m, &[&[0x90, 60, 100]]); // (the master channel: not an MPE member)
+		assert_eq!(voice_of(&*m, 60.0), Some(0));
+		let c = |m: &Mapper| m.voices()[0];
+		close(c(&m).pressure_rate, 100.0 / 127.0);
+		close(c(&m).pressure, 100.0 / 127.0); // (until pressure comes, the velocity)
+		send(&mut *m, &[]); // the strike fades
+		close(c(&m).pressure_rate, 0.6 * 100.0 / 127.0);
+		close(c(&m).pressure, 100.0 / 127.0);
+		send(&mut *m, &[&[0xd0, 0]]); // channel pressure 0: a held note stays above 0
+		close(c(&m).pressure, 1.0 / 127.0);
+		send(&mut *m, &[&[0xd0, 64]]);
+		close(c(&m).pressure, 64.0 / 127.0);
+		send(&mut *m, &[&[0x80, 60, 40]]);
+		assert_eq!(c(&m).pressure, 0.0);
+		close(c(&m).pressure_rate, -40.0 / 127.0);
+		assert_eq!(m.notes_held(), 0);
+	}
+
+	#[test]
+	fn mpe_members_bend_press_and_colour_their_own_notes() {
+		let mut m = pc(10);
+		send(&mut *m, &[&[0x91, 60, 90], &[0x92, 64, 90]]); // member channels 2 and 3
+		let (a, b) = (voice_of(&*m, 60.0), voice_of(&*m, 64.0));
+		assert_eq!((a, b), (Some(0), Some(1)));
+		send(&mut *m, &[&[0xe1, 0x00, 0x48]]); // channel 2's bend: (0x2400 - 0x2000) / 8192 x 48 = +6
+		close(m.voices()[0].pitch, 66.0);
+		close(m.voices()[1].pitch, 64.0);
+		send(&mut *m, &[&[0xb2, 74, 127]]); // channel 3's timbre
+		close(m.voices()[1].timbre, 63.0 / 64.0);
+		assert_eq!(m.voices()[0].timbre, 0.0);
+		send(&mut *m, &[&[0xd2, 32]]); // channel 3's pressure
+		close(m.voices()[1].pressure, 32.0 / 127.0);
+		close(m.voices()[0].pressure, 90.0 / 127.0);
+		// the bend range (RPN 0 on a member channel), then the master channel's bend: the instrument's
+		send(&mut *m, &[&[0xb1, 101, 0], &[0xb1, 100, 0], &[0xb1, 6, 24]]);
+		close(m.voices()[0].pitch, 66.0); // (a new range applies from the next bend)
+		send(&mut *m, &[&[0xe1, 0x00, 0x48]]); // the same bend: +3 at 24
+		close(m.voices()[0].pitch, 63.0);
+		send(&mut *m, &[&[0xe0, 0x00, 0x60]]); // master: (0x3000 - 0x2000) / 8192 x 2 = +1
+		close(m.voices()[1].pitch, 65.0);
+		close(m.voices()[0].pitch, 64.0);
+		// the MPE Configuration Message with no channels: no zone, every channel is as the master
+		send(&mut *m, &[&[0xb0, 101, 0], &[0xb0, 100, 6], &[0xb0, 6, 0]]);
+		assert_eq!(m.members(), 0);
+		send(&mut *m, &[&[0xb0, 64, 127]]); // sustain: the pedal
+		assert_eq!(m.globals().sustain, 1.0);
+	}
+
+	#[test]
+	fn more_notes_than_voices_take_a_released_voice_then_the_quietest_held_one() {
+		let mut m = pc(2);
+		send(&mut *m, &[&[0x90, 60, 100], &[0x90, 62, 30]]);
+		send(&mut *m, &[&[0x80, 60, 0]]);
+		send(&mut *m, &[&[0x90, 64, 80]]); // 60's released voice
+		assert_eq!((voice_of(&*m, 64.0), voice_of(&*m, 62.0)), (Some(0), Some(1)));
+		send(&mut *m, &[&[0x90, 65, 100]]); // both held: the quieter 62's
+		assert_eq!((voice_of(&*m, 65.0), voice_of(&*m, 62.0), voice_of(&*m, 64.0)), (Some(1), None, Some(0)));
+		send(&mut *m, &[&[0x90, 67, 10]]); // quieter than every held note: no voice
+		assert_eq!((voice_of(&*m, 67.0), voice_of(&*m, 65.0)), (None, Some(1)));
+	}
+
+	#[test]
+	fn fewer_voices_than_its_tables_give_notes_only_those_and_the_newest_sounds() {
+		// (an engine of 4 voices on the PC's tables of 16)
+		let mut m = pc(4);
+		for k in 0..6u8 {
+			send(&mut *m, &[&[0x90, 40 + k, 100]]);
+		}
+		send(&mut *m, &[]);
+		assert!(m.voices()[4..].iter().all(|c| *c == NOTE_AT_REST), "no note on a voice past the engine's");
+		assert!(voice_of(&*m, 45.0).is_some(), "the newest note has a voice");
+	}
+
+	#[test]
+	fn midi2_per_note_timbre_on_one_channel_which_cc74_then_leaves_alone() {
+		// Registered Per-Note Controller 74 (brightness), or a sensor's Assignable 2
+		let mut m = pc(4);
+		for (w0, w1) in [
+			(0x4090_3c00, 0xc000_0000), // note 60, channel 1
+			(0x4090_4000, 0xc000_0000), // note 64, channel 1
+			(0x4010_3c02, 0xc000_0000), // APNC 2 of note 60: +0.5
+			(0x4000_404a, 0x4000_0000), // RPNC 74 of note 64: -0.5
+		] {
+			assert!(m.ump(w0, w1));
+		}
+		m.step();
+		let timbre = |m: &Mapper, note: f32| voice_of(m, note).map(|v| m.voices()[v].timbre);
+		let (y60, y64) = (timbre(&m, 60.0).expect("60"), timbre(&m, 64.0).expect("64"));
+		close(y60, 0.5);
+		close(y64, -0.5);
+		assert!(m.ump(0x40b0_4a00, 0xffff_ffff)); // the channel's CC74: the notes keep their own
+		m.step();
+		assert_eq!((timbre(&m, 60.0), timbre(&m, 64.0)), (Some(y60), Some(y64)));
+	}
+
+	/// how many notes a mapper of N notes holds, pressed one after another on one channel
+	fn notes_held_after<const N: usize, const V: usize>(pressed: u8) -> i32 {
+		let mut m = mapper::<N, V, 128>(V as i32);
+		for k in 0..pressed {
+			assert!(m.message(&[0x90, 40 + k, 100]));
+		}
+		m.step();
+		m.notes_held()
+	}
+
+	#[test]
+	fn its_tables_are_the_hosts_size_and_a_note_past_them_takes_the_oldest() {
+		assert_eq!(notes_held_after::<4, 2>(4), 4);
+		assert_eq!(notes_held_after::<4, 2>(6), 4); // (the oldest two taken)
+		assert_eq!(notes_held_after::<64, 16>(40), 40);
+		assert_eq!(notes_held_after::<84, 10>(84), 84); // (an embedded host's keys and MIDI notes)
+		// with more notes than slots the oldest goes: its voice plays the newest note
+		let mut m = mapper::<2, 2, 4>(2);
+		for k in [60, 62, 64] {
+			send(&mut *m, &[&[0x90, k, 100]]);
+		}
+		assert_eq!((voice_of(&*m, 60.0), voice_of(&*m, 62.0).is_some(), voice_of(&*m, 64.0).is_some()), (None, true, true));
+	}
+
+	#[test]
+	fn at_a_2_ms_step_the_level_decay_and_the_strike_fade_are_the_2_ms_literals_bit_for_bit() {
+		// a crowded, struck performance (more notes than voices: the allocator's levels decide)
+		// through the mapper as initialized (the literals) and set to a 2 ms step
+		let (mut a, mut b) = (pc(10), pc(10));
+		b.set_step(step_seconds(48000, 500));
+		let mut rng = 99u32;
+		for k in 0..4000u32 {
+			rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+			if k.is_multiple_of(7) {
+				let m =
+					[if (rng >> 8).is_multiple_of(3) { 0x80 } else { 0x90 }, 40 + ((rng >> 24) % 40) as u8, 1 + ((rng >> 16) % 127) as u8];
+				assert!(a.message(&m) && b.message(&m));
+			}
+			a.step();
+			b.step();
+			let bits =
+				|c: &NoteControls| ([c.pitch, c.pressure, c.pressure_rate, c.timbre, c.velocity, c.release].map(f32::to_bits), c.gate);
+			assert!(a.voices().iter().zip(b.voices()).all(|(x, y)| bits(x) == bits(y)), "step {k}");
+		}
+	}
+
+	#[test]
+	fn the_strike_fades_by_its_time_constant_at_any_step() {
+		// at every block of 48 kHz (32 frames: a third of 2 ms), three steps fade it as one 2 ms
+		// step: x0.6
+		let mut m = pc(10);
+		m.set_step(step_seconds(48000, 0));
+		send(&mut *m, &[&[0x90, 60, 100]]);
+		let v = voice_of(&*m, 60.0).expect("a voice");
+		let strike = m.voices()[v].pressure_rate;
+		for _ in 0..3 {
+			m.step();
+		}
+		close(m.voices()[v].pressure_rate, 0.6 * strike);
 	}
 }

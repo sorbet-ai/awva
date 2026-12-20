@@ -1316,19 +1316,4 @@ mod tests {
 			assert!((t / t48 - 1.0).abs() < 0.02, "{rate} Hz: {t} s against {t48} s");
 		}
 	}
-
-	#[test]
-	fn presets_and_reset() {
-		awva_component::check::presets_and_reset::<super::Ep>();
-	}
-
-	#[test]
-	fn low_rates_hold() {
-		awva_component::check::low_rates_hold(&super::awva_ep_embedded);
-	}
-
-	#[test]
-	fn low_notes_hold_their_pitch() {
-		awva_component::check::low_notes_hold_their_pitch(&super::awva_ep_embedded);
-	}
 }

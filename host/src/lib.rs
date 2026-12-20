@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //! An awva component (nsc.h, the C ABI) as its hosts have it, from loading it to playing it, with
-//! no device: the plugins (plugins/awva-plugin) and the app (app/core, which adds the audio and
-//! MIDI devices) are built on this one crate, so what they play and show is the same.
+//! no device: the plugins (plugins/awva-plugin), the app (app/core, which adds the audio and MIDI
+//! devices) and awva's programs (rust/awva-sdk: the renderer, the suites) are built on this one
+//! crate, so what they play and show is the same.
 //!   component.rs   the component: its descriptor read as Rust, its heroes
+//!   library.rs     a shared library opened for the process
 //!   load.rs        a component from its shared library, or from a package (.awvapkg) whose image
 //!                  for this computer is copied out and loaded
 //!   catalog.rs     the engines of a folder of libraries and a folder of packages, their presets
@@ -29,6 +31,7 @@ pub mod design;
 pub mod files;
 pub mod fx;
 pub mod instance;
+pub mod library;
 pub mod load;
 pub mod offline;
 pub mod param;
@@ -46,7 +49,8 @@ pub use awva_package::Package;
 pub use blocks::Blocks;
 pub use catalog::{Catalog, Entry, Folders, Preset, Refused};
 pub use component::{Component, cstr, text};
-pub use instance::{InitError, Instance, PresetError, View};
+pub use instance::{InitError, Instance, PresetError, PresetLoad, View};
+pub use library::Library;
 pub use load::LoadError;
 pub use offline::{Render, RenderError, Tap, TimedUmp, render_offline};
 pub use player::{Engine, Player};

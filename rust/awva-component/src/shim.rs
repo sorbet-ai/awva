@@ -3,8 +3,8 @@
 //! Any Engine as an nsc_component (component/include/nsc/shim.h, the same rules). The state (the
 //! hot region) holds the engine, the component's MIDI side (none in the embedded profile), the
 //! block being played out and the output level. process_voices() is the engine's own process()
-//! on the host's controls; process() runs the MIDI side on the integer-frame step grid of
-//! awva_sdk/timed_midi.h. The tables (descriptor, parameters, presets, the component) are made at
+//! on the host's controls; process() runs the MIDI side on its integer-frame step grid
+//! (midi/timed.rs). The tables (descriptor, parameters, presets, the component) are made at
 //! compile time by `nsc_tables!` and `nsc_component!`: constant data, nothing runs at startup.
 use crate::abi::*;
 use crate::engine::Engine;
@@ -121,8 +121,8 @@ mod pc_midi {
 	}
 }
 
-/// a PC component's MIDI tables, the build's defaults (timed_midi.h: AWVA_MIDI_QUEUE 1024,
-/// AWVA_NOTE_IDS 64, note_mapper.h AWVA_MIDI_STEP_QUEUE 512)
+/// a PC component's MIDI tables, the defaults: 1024 events queued, 64 note ids, 512 messages a step
+/// (AWVA_MIDI_QUEUE, AWVA_NOTE_IDS, AWVA_MIDI_STEP_QUEUE when awva_add_component picks a profile)
 #[cfg(feature = "pc")]
 pub type FullMidi = crate::midi::timed::TimedMidi<1024, 64, { 2 * 1024 + 64 }, 512>;
 /// a package's (component/CMakeLists.txt AWVA_PACKAGE_MIDI: 256, 16, 256): the tables an embedded
@@ -550,7 +550,7 @@ unsafe extern "C" fn process<E: Engine, M: Midi, const N: usize>(
 	let mut i = 0usize;
 	while i < frames {
 		if s.pos == BLOCK as i32 {
-			s.midi.advance(s.frame); // (timed_midi.h: the steps due by this block's start)
+			s.midi.advance(s.frame); // (the steps due by this block's start)
 			s.g = s.midi.globals();
 			let Own { midi, buf, engine, g, .. } = &mut *s;
 			render(engine, midi.voices(), g, buf);

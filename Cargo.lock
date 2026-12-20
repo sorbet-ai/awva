@@ -606,7 +606,6 @@ dependencies = [
  "awva-va",
  "clap-sys",
  "ioquay-sys",
- "libloading",
  "serde",
  "serde_json",
 ]
@@ -646,7 +645,6 @@ dependencies = [
  "awva-fx",
  "awva-package",
  "awva-va",
- "libloading",
  "serde_json",
 ]
 

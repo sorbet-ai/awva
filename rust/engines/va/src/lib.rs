@@ -1134,19 +1134,4 @@ mod tests {
 		let after = (last - held) as f32 / bps;
 		assert!(after <= Va::INFO.tail_seconds, "silent {after} s after the release, the tail is {} s", Va::INFO.tail_seconds);
 	}
-
-	#[test]
-	fn presets_and_reset() {
-		awva_component::check::presets_and_reset::<super::Va>();
-	}
-
-	#[test]
-	fn low_rates_hold() {
-		awva_component::check::low_rates_hold(&super::awva_va_embedded);
-	}
-
-	#[test]
-	fn low_notes_hold_their_pitch() {
-		awva_component::check::low_notes_hold_their_pitch(&super::awva_va_embedded);
-	}
 }

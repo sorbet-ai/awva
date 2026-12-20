@@ -323,7 +323,9 @@ impl Shared {
 			c => {
 				let Some(i) = p.engine_mut().map(Engine::instance_mut) else { return };
 				match c {
-					Cmd::SetParam(k, v) => i.set_param(k, v),
+					Cmd::SetParam(k, v) => {
+						i.set_param(k, v);
+					}
 					Cmd::SetPreset(k) => {
 						i.set_preset(k);
 						self.generation.fetch_add(1, Ordering::SeqCst);

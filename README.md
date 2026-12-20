@@ -12,22 +12,22 @@ Ways to host and play them:
 - **The component** (`component/`): a C ABI that loads each engine from its own library.
 - **In a DAW, the plugins** (`plugins/`): every engine as a CLAP, a VST3 and an Audio Unit, built on the component ([plugins/README.md](plugins/README.md)).
 - **On its own, the app** (`app/`): the engines as an instrument for Windows, macOS and Linux, a UI in Rust on GPUI over its core in Rust ([app/README.md](app/README.md)).
-- **Your own firmware:** take this repository as a git submodule, pinned by commit, and build each engine's crate as a board module (`cargo rustc --target thumbv7em-none-eabi --features module --crate-type staticlib`, packed by the packager `awva-package`: [docs/rust.md](docs/rust.md)); your firmware plays it through the same C ABI. Each engine declares its three memory regions by how they are used (hot, stream, bulk), so you place them in your RAMs, and its cost in instructions a voice and frame on a reference core; you check it against your own limits with a host profile (`awva_sdk/host_profile.h`). An engine of your own in C++ is written to `dsp/include/awva/engine.h` and made a component by `nsc/shim.h`.
+- **Your own firmware:** take this repository as a git submodule, pinned by commit, and build each engine's crate as a board module (`cargo rustc --target thumbv7em-none-eabi --features module --crate-type staticlib`, packed by the packager `awva-package`: [docs/rust.md](docs/rust.md)); your firmware plays it through the same C ABI. Each engine declares its three memory regions by how they are used (hot, stream, bulk), so you place them in your RAMs, and its cost in instructions a voice and frame on a reference core; you check it against your own limits with a host profile (`awva_contract --profile`, [docs/conformance.md](docs/conformance.md)). An engine of your own in C++ is written to `dsp/include/awva/engine.h` and made a component by `nsc/shim.h`.
 
 | | |
 |---|---|
 | `dsp/` | the C++ kit for an embedded host's own engine (the firmware's strisy), header only: the contract (`engine.h`), the shared helpers, the UMP decoder, the voice allocator, mono (the player), the preset format (`preset.h`); awva's engines are Rust (`rust/`) |
-| `rust/` | the engines in Rust (`sine`, `reed`, `modal`, `va`, `clarinet`, `brass`, `ep`, `accordion`, `wind` and `bowed`), each one `no_std` crate built as a board module and as the PC's component; the master effects after an engine (`awva-fx`: drive, phaser, chorus, tremolo, delay, plate reverb, limiter), the same on a board and in every host, with a C ABI (`component/include/awva_fx.h`): [docs/rust.md](docs/rust.md); and the engine package (`awva-package`: its reader, checks and writer, the packager): [docs/packages.md](docs/packages.md) |
-| `sdk/` | one library per engine, the contract suite, the renderer (`awva_render`), the docs generator (`awva_docs`), the shell, MIDI files |
+| `rust/` | the engines in Rust (`sine`, `reed`, `modal`, `va`, `clarinet`, `brass`, `ep`, `accordion`, `wind` and `bowed`), each one `no_std` crate built as a board module and as the PC's component; the master effects after an engine (`awva-fx`: drive, phaser, chorus, tremolo, delay, plate reverb, limiter), the same on a board and in every host, with a C ABI (`component/include/awva_fx.h`): [docs/rust.md](docs/rust.md); the engine package (`awva-package`: its reader, checks and writer, the packager): [docs/packages.md](docs/packages.md); and awva's programs on the PC (`awva-sdk`: the renderer `awva_render`, `awva_controls`, the docs generator `awva_docs`, `awva_presets`, `awva_defaults`) |
+| `sdk/` | the build of awva's C++ and of every check: the goldens, the contract suite (`awva_contract`) and the conformance (`awva_conformance`) on every engine, the C++ host kit's and the shim's tests (`dsp/`, `component/`) |
 | `presets/` | the factory presets, one file each: `<engine>/NN-<name>.preset.json` (below) |
 | `docs/` | the engines' reference pages and how they work, and playing them with MIDI 2.0 and MPE: [docs/README.md](docs/README.md) |
-| `examples/` | using an engine in your own program: from plain C (`c_host`), and a MIDI file through the SDK (`mpe_file`) |
+| `examples/` | using an engine in your own program: from plain C (`c_host`), and from Rust, a MIDI file through an engine in an audio loop (`mpe_file`) |
 | `tools/harness/` | the scripted performances, `harness_util.h` |
 | `tools/goldens/` | the golden renders' MIDI phrases (`make_phrases.py`) and their update (`update.sh`) |
 | `third_party/doctest` | the test framework |
 | `plugins/` | the CLAP, VST3 and AU plugins: their source, proofs, validators and dependency scripts ([plugins/README.md](plugins/README.md)) |
 | `app/` | the standalone app, in Rust: its core (`app/core/`) and its UI (`app/awva-app/`) ([app/README.md](app/README.md), [app/DESIGN.md](app/DESIGN.md)) |
-| `host/` | awva-host: a component as its hosts have it, with no device (loaded from its library or a package, the catalog of engines, an instance played in 32-frame blocks, the master effects and the safety chain, offline renders, the parameters as people see them, the look), which the plugins and the app are both built on; the app's core adds only the audio and MIDI devices |
+| `host/` | awva-host: a component as its hosts have it, with no device (loaded from its library or a package, the catalog of engines, an instance played in 32-frame blocks: the one block driver, the master effects and the safety chain, offline renders, the parameters as people see them, the look), which the plugins, the app and awva's programs (`rust/awva-sdk`) are all built on; the app's core adds only the audio and MIDI devices |
 | `Cargo.toml` | the hosts' Rust workspace (`host/`, the plugins, the app): awva's one version (the release tag's), one lock, one toolchain (`rust-toolchain.toml`) |
 | `ci/` | the CI jobs, one script each, as GitHub runs them and as `ci/local.sh` runs them on a PC (below) |
 
@@ -61,10 +61,11 @@ Two ways in, each with a small example in `examples/` that the tests build and r
   build/sdk/examples/c_host build/sdk/components va va.wav
   ```
 
-- **From C++, through the SDK.** Link `awva_sdk` and `awva_engines` and use the engines directly, with the SDK's MIDI in (`sdk::TimedMidi` over `sdk::NoteMapper`: MIDI 2.0, MIDI 1.0 and MPE decoded and given voices, in steps of the host's control rate). [`examples/mpe_file/mpe_file.cpp`](examples/mpe_file/mpe_file.cpp) renders a standard MIDI file, MPE or plain, sample for sample as `awva_render --midi` does; `--demo` writes an MPE file to try.
+- **From Rust, through awva-host.** A crate of your own depends, by path to an awva checkout, on `awva-host` (an engine's component as every awva host has it: an instance, and its block driver, which plays 32-frame blocks at any buffer size) and `awva-sdk` (awva's engines linked in, by name, or any component library by its path; MIDI files; WAV). The component takes MIDI 2.0, MIDI 1.0 and MPE itself. [`examples/mpe_file`](examples/mpe_file/src/main.rs), a crate of its own, plays a standard MIDI file, MPE or plain, through an engine in an audio loop of 512-frame buffers, as a sound card's callback would, sample for sample as `awva_render --midi IN.mid --ftz` renders it; `--demo` writes an MPE file to try.
 
   ```
-  build/sdk/examples/mpe_file --demo demo.mid && build/sdk/examples/mpe_file demo.mid demo.wav va
+  cargo run --release --manifest-path examples/mpe_file/Cargo.toml -- --demo demo.mid
+  cargo run --release --manifest-path examples/mpe_file/Cargo.toml -- demo.mid demo.wav va
   ```
 
 How the MIDI messages map to the engines' controls: [docs/midi.md](docs/midi.md).
@@ -75,7 +76,7 @@ A preset is one JSON file, `awva-preset/1` (`dsp/include/awva/preset.h`): the en
 
 A preset survives an engine's versions by name, with no migration code. A value out of range is clamped, a name the engine no longer has is skipped, and a parameter the preset doesn't name gets its default; each is reported. Another engine's preset is refused.
 
-The factory presets are the files in `presets/`, and nothing else: each engine reads its files at compile time (`rust/engines/<engine>/src/presets.rs` lists them, `include_str!`). A file that lacks a parameter or has one out of range doesn't compile. To change one, edit the file; to add, remove or retitle one, run `cmake -P tools/presets_inc.cmake` too (the test `presets_inc` fails if that was forgotten). The contract proves that each file, loaded by name, plays bit for bit as the engine's preset.
+The factory presets are the files in `presets/`, and nothing else: each engine reads its files at compile time (`rust/engines/<engine>/src/presets.rs` lists them, `include_str!`). A file that lacks a parameter or has one out of range doesn't compile. To change one, edit the file; to add, remove or retitle one, run `cmake -P tools/presets_inc.cmake` too (the test `presets_inc` fails if that was forgotten). The contract proves that each file, loaded by name, plays bit for bit as the engine's preset, and each file is the bytes its engine saves (`save_preset`, without a version: `awva_presets export presets` writes them so).
 
 The golden renders (`sdk/tests/goldens/renders.txt`, the tests `golden.*`) hash every engine and preset on the scripted performances and on the MIDI phrases (`sdk/tests/goldens/*.ump`: MPE, MIDI 2.0 and a controller's own sensors), and every engine on the phrases in mono and at a control rate of 500 Hz too: a change of any engine's output, or of the MIDI mapping, fails them. After an intended change, `tools/goldens/update.sh <build dir>` rewrites the file, and `awva_render --compare <old.f32>` says by how much the sound moved.
 

@@ -1,15 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 // Engines of the tests' own, in the voice_<name>.h shape with their traits: the C++ engine framework
-// (adapter.h, engine_set.h, params.h's text, the shim an embedded host builds its engine with)
-// checked without a real engine, which are Rust now (rust/engines). They make a little sound, and
-// their regions are what the framework's checks need:
+// (adapter.h, params.h's text, the shim an embedded host builds its engine with)
+// checked without a real engine, which are Rust now (rust/engines). They make a little sound (a
+// voice's tone in tune: the contract suite plays them, sdk/CMakeLists.txt), and their regions are
+// what the framework's checks need:
 //   test_both   a stream and a bulk region, init writes every byte of both (init_writes_memory)
 //   test_wide   the same, a smaller stream region and a larger bulk one
-//   test_plain  no region; its parameters' text through AWVA_TEXT
+//   test_plain  no region; its parameters' text through AWVA_TEXT, both its heroes
 #ifndef AWVA_SDK_TESTS_TEST_ENGINES_H_
 #define AWVA_SDK_TESTS_TEST_ENGINES_H_
 
+#include <cmath>
 #include <cstdint>
 
 #include "awva/adapter.h"
@@ -62,11 +64,11 @@ template <int STREAM, int BULK> struct Engine {
 		for (int n = 0; n < awva::BLOCK; n++) out[n] = 0.0f;
 		for (int v = 0; v < e.nvoices; v++) {
 			const float target = e.vc[v].pressure > 0.0f ? e.vc[v].pressure : 0.0f;
-			const float inc = 440.0f * (1.0f + 0.01f * (e.vc[v].pitch - 69.0f)) / e.sr;
+			const float inc = 440.0f * std::exp2((e.vc[v].pitch - 69.0f) / 12.0f) / e.sr; // (12-TET, A4 = 440 Hz)
 			for (int n = 0; n < awva::BLOCK; n++) {
 				e.level[v] += 0.01f * (target - e.level[v]);
 				e.phase[v] += inc;
-				if (e.phase[v] >= 1.0f) e.phase[v] -= 1.0f;
+				e.phase[v] -= std::floor(e.phase[v]); // (any increment: a note far above the rate's too)
 				float x = e.phase[v] - 0.5f;
 				if constexpr (STREAM > 0) x += e.stream->s[n % STREAM];
 				if constexpr (BULK > 0) x += e.bulk->b[n % BULK];
@@ -118,6 +120,7 @@ struct test_wide : Traits<Wide, Wide::StreamMemory, Wide::BulkMemory, true> {
 struct test_plain : Traits<Plain, awva::NoMemory, awva::NoMemory, false> {
 	static constexpr const char* name = "test_plain";
 	static constexpr const char* short_name = "plain";
+	static constexpr awva::Heroes heroes = {{"gain", "tone"}};
 };
 
 } // namespace awva_test_engines

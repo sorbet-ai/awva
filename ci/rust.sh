@@ -24,6 +24,9 @@ if cargo run -q -p awva-package --example inspect --locked --offline -j "$jobs" 
   echo "ci/rust.sh: the inspect example took a package with a bad section table" >&2
   exit 1
 fi
+# the example in Rust, a crate of its own (examples/mpe_file: ci test builds and runs it)
+cargo fmt --check --manifest-path ../examples/mpe_file/Cargo.toml
+cargo clippy --manifest-path ../examples/mpe_file/Cargo.toml --locked --offline -j "$jobs" -- -D warnings
 for d in engines/*/; do
   e="awva-$(basename "$d")"
   cargo clippy -p "$e" --features module --target thumbv7em-none-eabi --locked --offline -j "$jobs" -- -D warnings

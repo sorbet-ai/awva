@@ -9,15 +9,16 @@
 //     the presets (preset-discovery, preset-load), the voices; the ports; a state round trip.
 //   clap_host_test voices PLUGIN.clap
 //     Prints the plugin's voice count (for the reference render's --nv).
-//   clap_host_test perf PLUGIN.clap REF.f32
-//     The SDK's default scripted performance through the plugin (its voice-controls test
-//     extension: the controls of every block, as awva_render gives them to the engine), in host
-//     blocks of 256, 1, 33 and random sizes: the output must be awva_render's REF (mono, unscaled)
-//    , subnormals flushed, bit for bit, on both channels.
+//   clap_host_test perf PLUGIN.clap CONTROLS.ctl REF.f32
+//     A controls file (a scripted performance's) through the plugin (its voice-controls test
+//     extension: the controls of every block, as awva_render --ctl gives them to the engine), in
+//     host blocks of 256, 1, 33 and random sizes: the output must be awva_render --ctl's REF (mono,
+//     unscaled), subnormals flushed, bit for bit, on both channels.
 //   clap_host_test midifile PLUGIN.clap FILE.mid REF.f32 [RATE]
-//     A Standard MIDI File in the MIDI dialect, each event at its frame (its time rounded to the
-//     nearest frame, as awva_render places it), in host blocks of 256, 1, 33 and random sizes:
-//     the output must be awva_render --midi's REF (mono, unscaled), bit for bit.
+//     The MIDI-file proof's performance (tests/test_midi.h; FILE.mid must be make_test_midi's file
+//     of it) in the MIDI dialect, each message at the frame awva_render's reader gives it, in host
+//     blocks of 256, 1, 33 and random sizes: the output must be awva_render --midi's REF (mono,
+//     unscaled), bit for bit.
 //   clap_host_test ump PLUGIN.clap COMPONENT_LIB
 //     A MIDI 2.0 performance (MIDI2 dialect) and a MIDI 1.0 one (MIDI dialect), polyphonic and
 //     mono, in host blocks of 256, 1, 33 and random sizes at 48 and 44.1 kHz, against the engine's
@@ -70,7 +71,7 @@ int main(int argc, char** argv) {
 		return 0;
 	}
 	if (mode == "info" && argc >= 4) rc = info_test(argv[3], argc >= 5 ? argv[4] : nullptr);
-	else if (mode == "perf" && argc >= 4) rc = perf_test(argv[3]);
+	else if (mode == "perf" && argc >= 5) rc = perf_test(argv[3], argv[4]);
 	else if (mode == "ump" && argc >= 4) rc = ump_test(argv[3]);
 	else if (mode == "midifile" && argc >= 5) rc = midifile_test(argv[3], argv[4], argc >= 6 ? std::atoi(argv[5]) : 48000);
 	else if (mode == "notes") rc = notes_test();

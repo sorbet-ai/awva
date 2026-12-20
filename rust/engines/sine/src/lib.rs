@@ -332,21 +332,3 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 	#[cfg(not(target_arch = "arm"))]
 	loop {}
 }
-
-#[cfg(test)]
-mod tests {
-	#[test]
-	fn presets_and_reset() {
-		awva_component::check::presets_and_reset::<super::Sine>();
-	}
-
-	#[test]
-	fn low_rates_hold() {
-		awva_component::check::low_rates_hold(&super::awva_sine_embedded);
-	}
-
-	#[test]
-	fn low_notes_hold_their_pitch() {
-		awva_component::check::low_notes_hold_their_pitch(&super::awva_sine_embedded);
-	}
-}
