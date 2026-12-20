@@ -199,7 +199,25 @@ struct AudioSide {
 	batch: Box<[Batched; BATCH]>,
 	/// the frames MIDI is placed at, on the engine's steps
 	spread: StepSpread,
-	last_host_ns: u64,
+	/// the stream's clock as the xruns are counted on it (a new one for each stream)
+	clock: XrunClock,
+}
+
+/// The callbacks' times on one stream: a callback later than 2.5 periods after the one before is an
+/// xrun. A stream's first callback has nothing before it, so a restart (the gap while no stream
+/// runs) is never one.
+#[derive(Default)]
+struct XrunClock {
+	last_ns: Option<u64>,
+}
+
+impl XrunClock {
+	/// a callback of n frames at the host's time host_ns: late?
+	fn late(&mut self, host_ns: u64, n: usize, rate: i32) -> bool {
+		let late = self.last_ns.is_some_and(|t| host_ns.wrapping_sub(t) > (2.5e9 * n as f64 / rate as f64) as u64);
+		self.last_ns = Some(host_ns);
+		late
+	}
 }
 
 /// between the threads
@@ -329,10 +347,9 @@ impl Shared {
 		let load = ((now_ns() - t0) as f64 * rate as f64 / (1e9 * n as f64)) as f32;
 		let cpu = self.cpu.load() * 0.995;
 		self.cpu.store(if load < cpu { cpu } else { load });
-		if a.last_host_ns != 0 && host_ns.wrapping_sub(a.last_host_ns) > (2.5e9 * n as f64 / rate as f64) as u64 {
+		if a.clock.late(host_ns, n, rate) {
 			self.xruns.fetch_add(1, Ordering::SeqCst);
 		}
-		a.last_host_ns = host_ns;
 	}
 
 	/// the UI thread, with the audio thread stopped: the commands it hadn't taken
@@ -477,7 +494,7 @@ impl Core {
 				rate: 48000,
 				batch: Box::new([Batched::default(); BATCH]),
 				spread: StepSpread::default(),
-				last_host_ns: 0,
+				clock: XrunClock::default(),
 			}),
 		});
 		let mut c = Core {
@@ -1261,7 +1278,7 @@ impl Core {
 				a.player.safety.set_target_db(START_MAX_DB);
 			}
 			a.player.safety.fade_in(0.300);
-			a.last_host_ns = 0;
+			a.clock = XrunClock::default();
 		}
 		let sh = &self.shared;
 		sh.lat_n.store(0, Ordering::SeqCst);
@@ -1334,5 +1351,23 @@ fn hold_folder(d: &Path) -> Result<std::fs::File, String> {
 impl Drop for Core {
 	fn drop(&mut self) {
 		self.stop();
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::XrunClock;
+
+	#[test]
+	fn a_callback_late_on_its_stream_is_an_xrun_and_a_new_streams_first_never() {
+		let (n, rate) = (1024, 48000); // (a period of 21.3 ms: late past 53.3 ms)
+		let mut c = XrunClock::default();
+		assert!(!c.late(1_000_000_000, n, rate), "the first callback");
+		assert!(!c.late(1_021_000_000, n, rate), "on time");
+		assert!(!c.late(1_074_000_000, n, rate), "2.49 periods");
+		assert!(c.late(1_128_000_000, n, rate), "2.53 periods: an xrun");
+		// a restart: the stream closed for half a second, a new one's clock
+		let mut c = XrunClock::default();
+		assert!(!c.late(1_628_000_000, n, rate), "a new stream's first callback, however long the gap");
 	}
 }

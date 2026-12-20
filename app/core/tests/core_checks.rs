@@ -716,8 +716,9 @@ fn sounds_at_once(core: &mut Core) -> bool {
 /// output at its rate): a held A4 measures 440 Hz at the stream's rate; another output at another
 /// rate chosen while it plays: the engine set to it, a note sounding at once; one at a rate the
 /// engine doesn't take: refused, the output's state says why, the sound playing on without a
-/// device; the restarts (each output taking 100 ms to open) counted as no xrun (periods of 1024
-/// frames: over twice a timer's granularity)
+/// device (each output taking 100 ms to open; periods of 1024 frames: over twice a timer's
+/// granularity). That a restart counts no xrun is core.rs's XrunClock's test: a count over a run of
+/// real time also takes in the late callbacks of a loaded machine.
 fn rate_checks(builtin: &Path, scratch: &Path) {
 	let list = serde_json::json!([
 		{"id": "spk", "name": "Speakers", "bus": "other", "rate": 44100},
@@ -774,9 +775,6 @@ fn rate_checks(builtin: &Path, scratch: &Path) {
 	let spk = core.set_audio_device("spk");
 	let a = core.audio();
 	assert!(spk.is_ok() && a.state == awva_core::StreamState::Null && a.rate == 44100, "back on an output it takes: {spk:?} {a:?}");
-	std::thread::sleep(Duration::from_millis(300));
-	let xruns = core.status().xruns;
-	assert_eq!(xruns, 0, "a restart isn't an xrun");
 	core.stop();
 }
 
