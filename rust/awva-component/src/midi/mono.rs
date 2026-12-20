@@ -79,6 +79,28 @@ const KEY_ZERO: Key = Key {
 	art: false,
 };
 
+/// the held keys added up (Mono::sum_keys)
+struct Sums {
+	/// the pressures' sum and the strongest
+	big_p: f32,
+	pmax: f32,
+	/// timbre weighted by pressure
+	y: f32,
+	/// pressure squared, and pitch weighted by it
+	w: f32,
+	wn: f32,
+	/// the strike: the pressure rates, a slurred key's press left out
+	rate: f32,
+	/// the re-articulated key (-1: none)
+	art: i32,
+}
+
+/// where the pitch goes this step: to target over seconds, or (seconds < 0) following it
+struct Move {
+	target: f32,
+	seconds: f32,
+}
+
 pub struct Mono<const MAX: usize> {
 	st: MonoStyle,
 	k: [Key; MAX],
@@ -193,138 +215,14 @@ impl<const MAX: usize> Mono<MAX> {
 			self.target = newest.c.pitch;
 			self.mv_len = 0.0;
 		}
-		let (mut big_p, mut pmax, mut y, mut rate, mut w, mut wn) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
-		let mut art: i32 = -1;
-		for i in 0..self.n {
-			let decide_s = self.st.decide_s;
-			let k = &mut self.k[i];
-			let p = if k.c.pressure > 0.0 { k.c.pressure } else { 0.0 };
-			big_p += p;
-			pmax = if p > pmax { p } else { pmax };
-			y += p * k.c.timbre;
-			w += p * p;
-			wn += p * p * k.c.pitch;
-			// a slurred key's own press is no strike; its press is over when its rate is back at 0
-			if k.slurred && !k.art && k.age > decide_s && k.c.pressure_rate <= 0.0 {
-				k.slurred = false;
-			}
-			rate += if k.slurred && !k.art && k.c.pressure_rate > 0.0 { 0.0 } else { k.c.pressure_rate };
-			if k.art && i == 0 {
-				k.art = false; // (the oldest held: nothing left to articulate over)
-			}
-			if k.art {
-				art = k.id;
-			}
-		}
-		let target;
-		let mut mv = -1.0f32; // (mv >= 0: the pitch moves to target over mv s)
-		if self.st.family == MonoFamily::Glide && art < 0 {
-			target = if w > 0.0 { wn / w } else { newest.c.pitch };
-			if target - self.target > 0.5 || self.target - target > 0.5 {
-				mv = self.st.fastest_s; // (a snap: no step)
-			}
+		let m = self.sum_keys();
+		let mv = if self.st.family == MonoFamily::Glide && m.art < 0 {
+			self.glide_move(&m, &newest)
 		} else {
-			let f = self.find(self.finger);
-			if f < 0 {
-				// the fingering's key let go first: the strongest held takes it
-				let mut best = self.n - 1;
-				for i in 0..self.n {
-					if self.k[i].c.pressure > self.k[best].c.pressure {
-						best = i;
-					}
-				}
-				self.finger = self.k[best].id;
-				mv = if self.st.family == MonoFamily::Struck { 0.0 } else { self.st.fastest_s };
-			} else {
-				// another key takes the fingering over past threshold + hysteresis
-				let f = f as usize;
-				let pf = if self.k[f].c.pressure > 0.0 { self.k[f].c.pressure } else { 0.0 };
-				let pf0 = self.k[f].pprev;
-				let mut best: i32 = -1;
-				let mut bshare = 0.0f32;
-				let mut bspeed = 0.0f32;
-				for i in 0..self.n {
-					if i == f || (self.k[f].art && i < f) {
-						continue; // (a re-articulated note keeps it from the older keys)
-					}
-					let pj = if self.k[i].c.pressure > 0.0 { self.k[i].c.pressure } else { 0.0 };
-					let share = if pj + pf > 0.0 { pj / (pj + pf) } else { 0.0 };
-					if share > self.st.threshold + self.st.hysteresis && share > bshare {
-						let pj0 = self.k[i].pprev;
-						let share0 = if pj0 + pf0 > 0.0 { pj0 / (pj0 + pf0) } else { 0.0 };
-						best = i as i32;
-						bshare = share;
-						bspeed = if seconds > 0.0 { (share - share0) / seconds } else { 0.0 };
-					}
-				}
-				if best >= 0 {
-					let b = best as usize;
-					self.finger = self.k[b].id;
-					if self.st.family == MonoFamily::Struck {
-						mv = 0.0;
-						self.strike_out = if self.k[b].strike > 0.2 { self.k[b].strike } else { 0.2 };
-					} else {
-						// `roll` of the time the whole roll takes at this speed
-						let t = if bspeed > 0.0 { self.st.roll / bspeed } else { self.st.slowest_s };
-						mv = if t < self.st.fastest_s {
-							self.st.fastest_s
-						} else if t > self.st.slowest_s {
-							self.st.slowest_s
-						} else {
-							t
-						};
-					}
-				}
-			}
-			let g = self.find(self.finger);
-			target = if g >= 0 { self.k[g as usize].c.pitch } else { newest.c.pitch };
-		}
-		if mv >= 0.0 {
-			self.move_to(target, mv);
-		} else {
-			self.target = target; // (a bend: followed)
-		}
-		if self.mv_len > 0.0 && self.mv_t < self.mv_len {
-			self.mv_t += seconds;
-		}
-		if self.mv_len > 0.0 && self.mv_t < self.mv_len {
-			let u = self.mv_t / self.mv_len;
-			self.pitch = self.target + self.off * (1.0 - u * u * (3.0 - 2.0 * u)); // (eased in and out)
-		} else {
-			self.mv_len = 0.0;
-			self.pitch = self.target;
-		}
-		if self.strike_out > 0.0 {
-			rate = if rate > self.strike_out { rate } else { self.strike_out };
-			self.strike_out = 0.0;
-		}
-		let g = self.find(self.finger);
-		let who = if g >= 0 { self.k[g as usize].c } else { newest.c };
-		self.v.pitch = self.pitch;
-		if self.n == 1 {
-			self.ref_ = pmax; // (one key: the voice's level is its own)
-		}
-		let cap = if pmax > self.ref_ { pmax } else { self.ref_ };
-		self.v.pressure = if big_p < cap { big_p } else { cap };
-		self.ref_ = if self.v.pressure < self.ref_ { self.v.pressure } else { self.ref_ }; // (lifting lowers the cap with it)
-		self.v.pressure_rate = if rate < -1.0 {
-			-1.0
-		} else if rate > 1.0 {
-			1.0
-		} else {
-			rate
+			self.finger_move(&newest, seconds)
 		};
-		let ty = if big_p > 0.0 { y / big_p } else { newest.c.timbre };
-		self.v.timbre = if ty < -1.0 {
-			-1.0
-		} else if ty > 1.0 {
-			1.0
-		} else {
-			ty
-		};
-		self.v.velocity = who.velocity;
-		self.v.release = who.release;
-		self.v.gate = 1;
+		self.move_pitch(mv, seconds);
+		self.play(&m, &newest);
 		for i in 0..self.n {
 			self.k[i].age += seconds;
 			self.k[i].pprev = if self.k[i].c.pressure > 0.0 { self.k[i].c.pressure } else { 0.0 };
@@ -357,6 +255,148 @@ impl<const MAX: usize> Mono<MAX> {
 		&self.v
 	}
 
+	/// the held keys added up: loudness, timbre, the pitch's weights, the strike
+	fn sum_keys(&mut self) -> Sums {
+		let mut m = Sums { big_p: 0.0, pmax: 0.0, y: 0.0, w: 0.0, wn: 0.0, rate: 0.0, art: -1 };
+		let decide_s = self.st.decide_s;
+		for i in 0..self.n {
+			let k = &mut self.k[i];
+			let p = if k.c.pressure > 0.0 { k.c.pressure } else { 0.0 };
+			m.big_p += p;
+			m.pmax = if p > m.pmax { p } else { m.pmax };
+			m.y += p * k.c.timbre;
+			m.w += p * p;
+			m.wn += p * p * k.c.pitch;
+			// a slurred key's own press is no strike; its press is over when its rate is back at 0
+			if k.slurred && !k.art && k.age > decide_s && k.c.pressure_rate <= 0.0 {
+				k.slurred = false;
+			}
+			m.rate += if k.slurred && !k.art && k.c.pressure_rate > 0.0 { 0.0 } else { k.c.pressure_rate };
+			if k.art && i == 0 {
+				k.art = false; // (the oldest held: nothing left to articulate over)
+			}
+			if k.art {
+				m.art = k.id;
+			}
+		}
+		m
+	}
+	/// glide: the held pitches weighted by pressure squared (a jump past half a semitone: a snap)
+	fn glide_move(&self, m: &Sums, newest: &Key) -> Move {
+		let target = if m.w > 0.0 { m.wn / m.w } else { newest.c.pitch };
+		let snap = target - self.target > 0.5 || self.target - target > 0.5;
+		Move { target, seconds: if snap { self.st.fastest_s } else { -1.0 } }
+	}
+	/// finger and struck (and a re-articulated glide): the fingering's key's pitch
+	fn finger_move(&mut self, newest: &Key, seconds: f32) -> Move {
+		let f = self.find(self.finger);
+		let seconds = if f < 0 { self.finger_lost() } else { self.finger_taken(f as usize, seconds) };
+		let g = self.find(self.finger);
+		Move { target: if g >= 0 { self.k[g as usize].c.pitch } else { newest.c.pitch }, seconds }
+	}
+	/// the fingering's key let go first: the strongest held takes it
+	fn finger_lost(&mut self) -> f32 {
+		let mut best = self.n - 1;
+		for i in 0..self.n {
+			if self.k[i].c.pressure > self.k[best].c.pressure {
+				best = i;
+			}
+		}
+		self.finger = self.k[best].id;
+		if self.st.family == MonoFamily::Struck { 0.0 } else { self.st.fastest_s }
+	}
+	/// another key takes the fingering (held by key f) over past threshold + hysteresis: the move's
+	/// time (-1: none takes it)
+	fn finger_taken(&mut self, f: usize, seconds: f32) -> f32 {
+		let pf = if self.k[f].c.pressure > 0.0 { self.k[f].c.pressure } else { 0.0 };
+		let pf0 = self.k[f].pprev;
+		let mut best: Option<usize> = None;
+		let mut bshare = 0.0f32;
+		let mut bspeed = 0.0f32;
+		for i in 0..self.n {
+			if i == f || (self.k[f].art && i < f) {
+				continue; // (a re-articulated note keeps it from the older keys)
+			}
+			let pj = if self.k[i].c.pressure > 0.0 { self.k[i].c.pressure } else { 0.0 };
+			let share = if pj + pf > 0.0 { pj / (pj + pf) } else { 0.0 };
+			if share > self.st.threshold + self.st.hysteresis && share > bshare {
+				let pj0 = self.k[i].pprev;
+				let share0 = if pj0 + pf0 > 0.0 { pj0 / (pj0 + pf0) } else { 0.0 };
+				best = Some(i);
+				bshare = share;
+				bspeed = if seconds > 0.0 { (share - share0) / seconds } else { 0.0 };
+			}
+		}
+		let Some(b) = best else { return -1.0 };
+		self.finger = self.k[b].id;
+		if self.st.family == MonoFamily::Struck {
+			self.strike_out = if self.k[b].strike > 0.2 { self.k[b].strike } else { 0.2 };
+			return 0.0;
+		}
+		// `roll` of the time the whole roll takes at this speed
+		let t = if bspeed > 0.0 { self.st.roll / bspeed } else { self.st.slowest_s };
+		if t < self.st.fastest_s {
+			self.st.fastest_s
+		} else if t > self.st.slowest_s {
+			self.st.slowest_s
+		} else {
+			t
+		}
+	}
+	/// the pitch this step: a move begun (or a bend followed), then eased in and out along it
+	fn move_pitch(&mut self, m: Move, seconds: f32) {
+		if m.seconds >= 0.0 {
+			self.move_to(m.target, m.seconds);
+		} else {
+			self.target = m.target; // (a bend: followed)
+		}
+		if self.mv_len > 0.0 && self.mv_t < self.mv_len {
+			self.mv_t += seconds;
+		}
+		if self.mv_len > 0.0 && self.mv_t < self.mv_len {
+			let u = self.mv_t / self.mv_len;
+			self.pitch = self.target + self.off * (1.0 - u * u * (3.0 - 2.0 * u)); // (eased in and out)
+		} else {
+			self.mv_len = 0.0;
+			self.pitch = self.target;
+		}
+	}
+	/// the voice: the pitch, the loudness capped while keys overlap, the strike, the timbre, the
+	/// fingering key's velocities
+	fn play(&mut self, m: &Sums, newest: &Key) {
+		let mut rate = m.rate;
+		if self.strike_out > 0.0 {
+			rate = if rate > self.strike_out { rate } else { self.strike_out };
+			self.strike_out = 0.0;
+		}
+		let g = self.find(self.finger);
+		let who = if g >= 0 { self.k[g as usize].c } else { newest.c };
+		self.v.pitch = self.pitch;
+		if self.n == 1 {
+			self.ref_ = m.pmax; // (one key: the voice's level is its own)
+		}
+		let cap = if m.pmax > self.ref_ { m.pmax } else { self.ref_ };
+		self.v.pressure = if m.big_p < cap { m.big_p } else { cap };
+		self.ref_ = if self.v.pressure < self.ref_ { self.v.pressure } else { self.ref_ }; // (lifting lowers the cap with it)
+		self.v.pressure_rate = if rate < -1.0 {
+			-1.0
+		} else if rate > 1.0 {
+			1.0
+		} else {
+			rate
+		};
+		let ty = if m.big_p > 0.0 { m.y / m.big_p } else { newest.c.timbre };
+		self.v.timbre = if ty < -1.0 {
+			-1.0
+		} else if ty > 1.0 {
+			1.0
+		} else {
+			ty
+		};
+		self.v.velocity = who.velocity;
+		self.v.release = who.release;
+		self.v.gate = 1;
+	}
 	/// the pitch moves from where it is to target over seconds (0: at once), following target's bends
 	fn move_to(&mut self, target: f32, mut seconds: f32) {
 		if seconds > 0.0 {
