@@ -374,22 +374,8 @@ impl AudioCallback for Shared {
 /// a scan of the packages folder on its own thread: the catalog it makes, and the folder's signature
 /// it started from
 struct Scan {
-	th: JoinHandle<Scanned>,
+	th: JoinHandle<Catalog>,
 	folder: String,
-}
-
-/// a catalog scanned on another thread
-struct Scanned(Catalog);
-
-// SAFETY: a catalog's components are the descriptors of loaded libraries (static, never written;
-// their libraries stay loaded for the process); nothing else in it is tied to a thread
-unsafe impl Send for Scanned {}
-
-impl Scanned {
-	fn scan(mut self, builtin_dir: &Path, user_dir: &Path) -> Self {
-		self.0.scan(builtin_dir, user_dir);
-		self
-	}
 }
 
 /// one core a process
@@ -692,8 +678,12 @@ impl Core {
 		}
 		let (b, u) = (self.builtin_dir.clone(), self.user_dir.clone());
 		let folder = Catalog::signature(&u);
-		let cat = Scanned(self.catalog.clone()); // (with the libraries it loaded: a rescan reuses them)
-		self.scan = Some(Scan { th: std::thread::spawn(move || cat.scan(&b, &u)), folder });
+		let mut cat = self.catalog.clone(); // (with the libraries it loaded: a rescan reuses them)
+		let th = std::thread::spawn(move || {
+			cat.scan(&b, &u);
+			cat
+		});
+		self.scan = Some(Scan { th, folder });
 	}
 	/// a scan that has finished: its catalog in. (The sound is the engine as it was chosen, its entry
 	/// with its presets and component, whatever the folder holds now: its package changed, half
@@ -703,7 +693,7 @@ impl Core {
 			return;
 		}
 		let s = self.scan.take().expect("a scan");
-		if let Ok(Scanned(cat)) = s.th.join() {
+		if let Ok(cat) = s.th.join() {
 			self.catalog = cat;
 			self.folder = s.folder;
 			self.catalog_gen += 1;

@@ -30,6 +30,13 @@ impl PartialEq for Component {
 }
 impl Eq for Component {}
 
+// SAFETY: a component is the static descriptor and function table of a module linked in, or of a
+// library loaded for the process and never unloaded: constant data, read from any thread (its
+// calls on an instance's state follow nsc.h's threading, which Instance and View hold)
+unsafe impl Send for Component {}
+// SAFETY: as Send
+unsafe impl Sync for Component {}
+
 impl Component {
 	/// a component whose descriptor is one these hosts read (nsc.h's magic and ABI); None else
 	pub fn new(c: &'static NscComponent) -> Option<Component> {
