@@ -8,16 +8,14 @@
 //! compile time by `nsc_tables!` and `nsc_component!`: constant data, nothing runs at startup.
 use crate::abi::*;
 use crate::engine::Engine;
+use crate::published::Published;
 use awva_dsp::{BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NoteControls, OUTPUT_SCALE, ParamDesc, write_param};
 use core::ffi::{CStr, c_char, c_void};
 
 /// the sample rates a component takes: from its engine's min_rate to MAX_RATE (shim.h)
 pub const MIN_RATE: i32 = 11025;
 pub const MAX_RATE: i32 = 192_000;
-/// the most parameters an engine has (awva/preset.h MAX_PARAMS)
-pub const MAX_PARAMS: usize = 96;
-/// a hero's name, as a preset file holds it (awva/preset.h NAME)
-pub const HERO_NAME: usize = 24;
+pub use crate::published::MAX_PARAMS;
 
 /// the version the components report (nsc_desc.version): AWVA_VERSION when the build gives it
 /// (git describe of awva, as the C++ components' NSC_VERSION), else "unknown"
@@ -134,9 +132,18 @@ pub type FullMidi = crate::midi::timed::TimedMidi<1024, 64, { 2 * 1024 + 64 }, 5
 #[cfg(feature = "pc")]
 pub type PackageMidi = crate::midi::timed::TimedMidi<256, 16, { 2 * 256 + 16 }, 256>;
 
-/// The hot region: the component's state (shim.h State)
+/// The hot region: the component's state (shim.h State). Two parts, never one reference over
+/// both: what the audio thread's calls own (`*mut` state), and what any thread reads (`const`
+/// state: published.rs), which those calls publish after each change.
 #[repr(C)]
 pub struct State<E, M> {
+	published: Published,
+	own: Own<E, M>,
+}
+
+/// The audio thread's part of the state
+#[repr(C)]
+struct Own<E, M> {
 	/// the control steps in integer frames, the notes and their host ids (none: embedded)
 	midi: M,
 	/// the engine block being played out (the engines are mono: nsc_desc.channels 1)
@@ -146,18 +153,11 @@ pub struct State<E, M> {
 	/// frames process() has given out
 	played: u64,
 	g: InstrumentControls,
-	/// the output level (the component's own parameter, after the engine's)
-	output: f32,
 	/// frames rendered by process()
 	frame: u64,
 	sample_rate: i32,
-	voices: i32,
 	/// the parameters after init(): what a preset that lacks one gives it
 	defaults: [f32; MAX_PARAMS],
-	/// the heroes of the preset file load_preset() read last (save_preset writes them back)
-	heroes: [[u8; HERO_NAME]; NSC_MAX_HEROES],
-	/// -1: none from a file
-	num_heroes: i32,
 	keep_denormals: i32,
 	engine: E,
 }
@@ -175,15 +175,34 @@ impl<E: Engine, M: Midi> State<E, M> {
 	};
 }
 
+/// The audio thread's call: its part to change, and the published part to publish to (two
+/// disjoint fields: a reader's `&Published` never overlaps the `&mut`)
+///
 /// # Safety
-/// p is the hot region init() set up (or zero-filled memory, before init()).
+/// p is the hot region init() set up (or zero-filled memory, before init()); the audio thread's.
 #[inline(always)]
-unsafe fn st<'a, E, M>(p: *mut c_void) -> &'a mut State<E, M> {
-	unsafe { &mut *(p as *mut State<E, M>) }
+unsafe fn parts<'a, E, M>(p: *mut c_void) -> (&'a mut Own<E, M>, &'a Published) {
+	let p = p as *mut State<E, M>;
+	unsafe { (&mut (*p).own, &(*p).published) } // (places through the pointer: no reference to the whole)
 }
+/// A read, from any thread: the published part only
+///
+/// # Safety
+/// p is an instance's hot region (init() done).
 #[inline(always)]
-unsafe fn st_ref<'a, E, M>(p: *const c_void) -> &'a State<E, M> {
-	unsafe { &*(p as *const State<E, M>) }
+unsafe fn published<'a, E, M>(p: *const c_void) -> &'a Published {
+	unsafe { &(*(p as *const State<E, M>)).published }
+}
+
+/// every value and the preset as the engine has them now, and the heroes (None: none
+/// from a file), as one change
+fn publish_sound<E: Engine, M>(s: &Own<E, M>, p: &Published, heroes: Option<&[u8]>) {
+	let w = p.write();
+	for i in 0..E::PARAMS.len() {
+		w.value(i, s.engine.param(i));
+	}
+	w.preset(s.engine.preset());
+	w.heroes(heroes);
 }
 
 // --- the tables ----------------------------------------------------------------------------
@@ -398,19 +417,15 @@ unsafe extern "C" fn init<E: Engine, M: Midi>(state: *mut c_void, stream: *mut c
 		return -1;
 	}
 	// in place: the region is zero-filled (or this component's state); every field written
-	let s = unsafe { st::<E, M>(state) };
+	let (s, p) = unsafe { parts::<E, M>(state) };
 	s.midi.init(sr, hz, nv, E::INFO.mono);
 	s.buf = [0.0; BLOCK];
 	s.pos = BLOCK as i32;
 	s.played = 0;
 	s.g = INSTRUMENT_AT_REST;
-	s.output = 1.0;
 	s.frame = 0;
 	s.sample_rate = sr;
-	s.voices = nv;
 	s.defaults = [0.0; MAX_PARAMS];
-	s.heroes = [[0; HERO_NAME]; NSC_MAX_HEROES];
-	s.num_heroes = -1;
 	s.keep_denormals = 0;
 	// the engine from zeros, as the C++ shim value-initializes it
 	unsafe { core::ptr::write_bytes(&mut s.engine as *mut E, 0, 1) };
@@ -418,22 +433,29 @@ unsafe extern "C" fn init<E: Engine, M: Midi>(state: *mut c_void, stream: *mut c
 	for i in 0..State::<E, M>::NP {
 		s.defaults[i] = s.engine.param(i);
 	}
+	publish_sound(s, p, None);
+	let w = p.write();
+	w.value(State::<E, M>::NP, 1.0); // (output)
+	w.voices(nv);
+	drop(w);
+	p.set_active(s.engine.active_voices());
 	0
 }
 
 /// silence, the parameters and the preset kept; the notes' ids end
 unsafe extern "C" fn reset<E: Engine, M: Midi>(state: *mut c_void) {
-	let s = unsafe { st::<E, M>(state) };
+	let (s, p) = unsafe { parts::<E, M>(state) };
 	s.midi.reset(); // (afresh, mono kept; the notes' ids end: ended() hands them out)
 	s.g = INSTRUMENT_AT_REST;
 	s.frame = 0;
 	s.pos = BLOCK as i32;
 	s.played = 0;
 	s.engine.reset();
+	p.set_active(s.engine.active_voices());
 }
 
 unsafe extern "C" fn mode<E: Engine, M: Midi>(state: *mut c_void, which: i32, value: i32) -> i32 {
-	let s = unsafe { st::<E, M>(state) };
+	let (s, _) = unsafe { parts::<E, M>(state) };
 	if which == NSC_MODE_MONO {
 		if M::EMBEDDED {
 			return 0;
@@ -492,8 +514,9 @@ unsafe extern "C" fn process<E: Engine, M: Midi>(state: *mut c_void, frames: i32
 		out0.fill(0.0);
 		return;
 	}
-	let s = unsafe { st::<E, M>(state) };
+	let (s, p) = unsafe { parts::<E, M>(state) };
 	let _fp = fp_mode(s.keep_denormals);
+	let output = p.value(State::<E, M>::NP);
 	let events: &[NscEvent] = if n > 0 && !ev.is_null() { unsafe { core::slice::from_raw_parts(ev, n as usize) } } else { &[] };
 	for e in events {
 		// (a late event, before this call: at its own frame, whose step hasn't run yet)
@@ -507,9 +530,10 @@ unsafe extern "C" fn process<E: Engine, M: Midi>(state: *mut c_void, frames: i32
 		if s.pos == BLOCK as i32 {
 			s.midi.advance(s.frame); // (timed_midi.h: the steps due by this block's start)
 			s.g = s.midi.globals();
-			let State { midi, buf, engine, g, output, .. } = &mut *s;
+			let Own { midi, buf, engine, g, .. } = &mut *s;
 			render(engine, midi.voices(), g, buf);
-			level(*output, buf);
+			level(output, buf);
+			p.set_active(engine.active_voices());
 			s.frame += BLOCK as u64;
 			s.pos = 0;
 		}
@@ -529,16 +553,19 @@ unsafe extern "C" fn process_voices<E: Engine, M: Midi>(
 	g: *const NscGlobals,
 	out: *const *mut f32,
 ) {
-	let s = unsafe { st::<E, M>(state) };
+	let (s, p) = unsafe { parts::<E, M>(state) };
 	let _fp = fp_mode(s.keep_denormals);
 	let vc = unsafe { core::slice::from_raw_parts(vc, s.engine.voices()) };
 	let out0 = unsafe { &mut *(*out as *mut [f32; BLOCK]) };
 	render(&mut s.engine, vc, unsafe { &*g }, out0);
-	level(s.output, out0);
+	level(p.value(State::<E, M>::NP), out0);
+	p.set_active(s.engine.active_voices());
 }
 
+// The reads (const state, any thread): the published part (published.rs)
+
 unsafe extern "C" fn active_voices<E: Engine, M: Midi>(state: *const c_void) -> i32 {
-	unsafe { st_ref::<E, M>(state) }.engine.active_voices()
+	unsafe { published::<E, M>(state) }.active()
 }
 
 /// the host's note ids of the notes that ended
@@ -546,7 +573,7 @@ unsafe extern "C" fn ended<E: Engine, M: Midi>(state: *mut c_void, ids: *mut i32
 	if M::EMBEDDED || max <= 0 || ids.is_null() {
 		return 0;
 	}
-	let s = unsafe { st::<E, M>(state) };
+	let (s, _) = unsafe { parts::<E, M>(state) };
 	let tail = (E::INFO.tail_seconds as f64 * s.sample_rate as f64) as u64;
 	let idle = s.engine.active_voices() == 0;
 	let ids = unsafe { core::slice::from_raw_parts_mut(ids, max as usize) };
@@ -554,43 +581,44 @@ unsafe extern "C" fn ended<E: Engine, M: Midi>(state: *mut c_void, ids: *mut i32
 }
 
 unsafe extern "C" fn voices<E: Engine, M: Midi>(state: *const c_void) -> i32 {
-	unsafe { st_ref::<E, M>(state) }.engine.voices() as i32
+	unsafe { published::<E, M>(state) }.voices()
 }
 
 unsafe extern "C" fn preset<E: Engine, M: Midi>(state: *const c_void) -> i32 {
-	unsafe { st_ref::<E, M>(state) }.engine.preset()
+	unsafe { published::<E, M>(state) }.preset()
 }
 
 unsafe extern "C" fn set_preset<E: Engine, M: Midi>(state: *mut c_void, i: i32) {
-	let s = unsafe { st::<E, M>(state) };
-	s.num_heroes = -1; // (a factory preset's heroes are its own)
+	let (s, p) = unsafe { parts::<E, M>(state) };
 	s.engine.set_preset(i);
+	publish_sound(s, p, None); // (a factory preset's heroes are its own)
 }
 
+/// parameter i's value (the engine's, then output; 0 for no such index)
 unsafe extern "C" fn param_value<E: Engine, M: Midi>(state: *const c_void, i: i32) -> f32 {
-	let s = unsafe { st_ref::<E, M>(state) };
-	let np = State::<E, M>::NP as i32;
-	if i == np {
-		return s.output;
+	match usize::try_from(i) {
+		Ok(i) if i <= State::<E, M>::NP => unsafe { published::<E, M>(state) }.value(i),
+		_ => 0.0,
 	}
-	if i < 0 || i >= np {
-		return 0.0;
-	}
-	s.engine.param(i as usize)
 }
 
 /// the write rule (params.h write_param): NaN ignored, clamped, steps rounded
 unsafe extern "C" fn set_param<E: Engine, M: Midi>(state: *mut c_void, i: i32, v: f32) -> i32 {
-	let s = unsafe { st::<E, M>(state) };
-	let np = State::<E, M>::NP as i32;
-	if i == np && !v.is_nan() {
-		s.output = v.clamp(0.0, 2.0);
-		return 1;
-	}
-	if i < 0 || i >= np || v.is_nan() {
+	let (s, p) = unsafe { parts::<E, M>(state) };
+	let np = State::<E, M>::NP;
+	let Ok(i) = usize::try_from(i) else { return 0 };
+	if i > np || v.is_nan() {
 		return 0;
 	}
-	s.engine.set_param(i as usize, v) as i32
+	if i == np {
+		p.write().value(np, v.clamp(0.0, 2.0)); // (output)
+		return 1;
+	}
+	if !s.engine.set_param(i, v) {
+		return 0;
+	}
+	p.write().value(i, s.engine.param(i)); // (set_param writes parameter i alone: engine.rs)
+	1
 }
 
 unsafe extern "C" fn param_index<E: Engine>(id: u32) -> i32 {
@@ -604,7 +632,7 @@ unsafe extern "C" fn param_index<E: Engine>(id: u32) -> i32 {
 
 /// every engine parameter's value at once, as a preset gives them (preset.h resolve's rule)
 unsafe extern "C" fn load_values<E: Engine, M: Midi>(state: *mut c_void, values: *const f32, count: i32) -> i32 {
-	let s = unsafe { st::<E, M>(state) };
+	let (s, p) = unsafe { parts::<E, M>(state) };
 	let np = State::<E, M>::NP;
 	if values.is_null() || count != np as i32 {
 		return 0;
@@ -618,7 +646,7 @@ unsafe extern "C" fn load_values<E: Engine, M: Midi>(state: *mut c_void, values:
 		}
 	}
 	s.engine.load_params(&v[..np], -1);
-	s.num_heroes = -1; // (the host keeps a preset's heroes)
+	publish_sound(s, p, None); // (the host keeps a preset's heroes)
 	1
 }
 
@@ -638,10 +666,10 @@ unsafe extern "C" fn load_preset<E: Engine, M: Midi>(
 	} else {
 		#[cfg(feature = "pc")]
 		{
-			let s = unsafe { st::<E, M>(state) };
+			let (s, p) = unsafe { parts::<E, M>(state) };
 			let text: Option<&[u8]> =
 				if json.is_null() { None } else { Some(unsafe { core::slice::from_raw_parts(json as *const u8, length as usize) }) };
-			pc_presets::load::<E, M>(s, text, &mut r);
+			pc_presets::load::<E, M>(s, p, text, &mut r);
 		}
 	}
 	#[cfg(not(feature = "pc"))]
@@ -660,10 +688,10 @@ unsafe extern "C" fn save_preset<E: Engine, M: Midi>(state: *const c_void, title
 	}
 	#[cfg(feature = "pc")]
 	{
-		let s = unsafe { st_ref::<E, M>(state) };
+		let p = unsafe { published::<E, M>(state) };
 		let title = if title.is_null() { c"" } else { unsafe { CStr::from_ptr(title) } };
 		let out = unsafe { core::slice::from_raw_parts_mut(out as *mut u8, capacity as usize) };
-		pc_presets::save::<E, M>(s, title, out)
+		pc_presets::save::<E>(p, title, out)
 	}
 	#[cfg(not(feature = "pc"))]
 	{
@@ -678,7 +706,7 @@ mod pc_presets {
 	use crate::engine::heroes_of;
 	use crate::preset::{self, Error, Preset, Resolved};
 
-	pub(super) fn load<E: Engine, M: Midi>(s: &mut State<E, M>, json: Option<&[u8]>, r: &mut NscPresetReport) {
+	pub(super) fn load<E: Engine, M: Midi>(s: &mut Own<E, M>, pb: &Published, json: Option<&[u8]>, r: &mut NscPresetReport) {
 		let np = State::<E, M>::NP;
 		let mut p = Preset::new();
 		let err = match json {
@@ -698,21 +726,17 @@ mod pc_presets {
 		}
 		s.engine.load_params(&values[..np], -1);
 		// its heroes, the ones that are this engine's parameters (none written: the engine's)
-		s.num_heroes = if p.num_heroes > 0 { 0 } else { -1 };
+		let mut heroes = [0u8; NSC_MAX_HEROES];
+		let mut n = 0;
 		for hero in &p.heroes[..p.num_heroes] {
-			if s.num_heroes as usize >= NSC_MAX_HEROES {
-				break;
+			if let Some(i) = E::PARAMS.iter().position(|d| d.name.to_bytes() == hero.as_bytes())
+				&& n < NSC_MAX_HEROES
+			{
+				heroes[n] = i as u8;
+				n += 1;
 			}
-			let name = hero.as_bytes();
-			if !E::PARAMS.iter().any(|d| d.name.to_bytes() == name) {
-				continue;
-			}
-			let dst = &mut s.heroes[s.num_heroes as usize];
-			*dst = [0; HERO_NAME];
-			let n = name.len().min(HERO_NAME - 1);
-			dst[..n].copy_from_slice(&name[..n]);
-			s.num_heroes += 1;
 		}
+		publish_sound(s, pb, (p.num_heroes > 0).then_some(&heroes[..n]));
 		r.loaded = 1;
 		r.exact = res.exact as i32;
 		r.clamped = res.num_clamped as i32;
@@ -727,27 +751,30 @@ mod pc_presets {
 		}
 	}
 
-	pub(super) fn save<E: Engine, M: Midi>(s: &State<E, M>, title: &CStr, out: &mut [u8]) -> u32 {
+	/// the published sound (one moment of it) as a preset file
+	pub(super) fn save<E: Engine>(pb: &Published, title: &CStr, out: &mut [u8]) -> u32 {
+		let now = pb.snapshot(E::PARAMS.len());
 		let mut p = Preset::new();
 		p.engine.set(E::INFO.name.to_bytes());
 		p.version.set(VERSION.to_bytes());
 		p.params_hash = preset_hash::<E>();
 		p.has_hash = true;
 		p.title.set(title.to_bytes());
-		let pr = s.engine.preset();
-		if pr < 0 && s.num_heroes >= 0 {
-			for h in &s.heroes[..s.num_heroes as usize] {
-				let n = h.iter().position(|&c| c == 0).unwrap_or(HERO_NAME);
-				add_hero(&mut p, &h[..n]);
+		match now.heroes {
+			Some((h, n)) if now.preset < 0 => {
+				for &i in &h[..n] {
+					add_hero(&mut p, E::PARAMS[i as usize].name.to_bytes());
+				}
 			}
-		} else {
-			let named = if pr >= 0 { E::PRESETS.get(pr as usize).map(|x| x.name) } else { None };
-			for n in heroes_of::<E>(named).iter().flatten() {
-				add_hero(&mut p, n.to_bytes());
+			_ => {
+				let named = usize::try_from(now.preset).ok().and_then(|i| E::PRESETS.get(i)).map(|x| x.name);
+				for n in heroes_of::<E>(named).iter().flatten() {
+					add_hero(&mut p, n.to_bytes());
+				}
 			}
 		}
-		for (i, d) in E::PARAMS.iter().enumerate() {
-			p.add_param(d.name.to_bytes(), s.engine.param(i));
+		for (d, &v) in E::PARAMS.iter().zip(&now.values) {
+			p.add_param(d.name.to_bytes(), v);
 		}
 		preset::write(&p, out) as u32
 	}

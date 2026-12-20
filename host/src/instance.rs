@@ -3,9 +3,11 @@
 //! An instance of a component: its three regions (nsc.h: hot, stream, bulk; 64-byte aligned,
 //! zeroed), and the component's calls on them.
 //!
-//! Threads, as nsc.h allows: the audio thread renders and applies values; another thread reads
-//! values (param(), preset(), active_voices(), save_preset()) at any time, and applies them while no
-//! audio thread plays the instance. The calls take `&self`: the host keeps to those rules.
+//! Threads, as nsc.h has them: the audio thread renders and applies values (the component's calls
+//! on a `void*` state); any thread reads them at any time (its calls on a `const void*` state:
+//! param(), preset(), active_voices(), save_preset(), which the component makes safe), and applies
+//! them while no audio thread plays the instance. The calls take `&self`: the host keeps to those
+//! rules.
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::ffi::{CString, c_void};
 

@@ -40,7 +40,7 @@ They share everything below except the way in: a plugin uses `process()` and an 
 
 **The floating-point mode.** On a PC, `process()` and `process_voices()` flush subnormals to zero (`no_denormals.h`), so a decaying tail costs nothing. A host whose samples must be bit for bit an embedded host's (a virtual device of an instrument; 32-bit Arm keeps its mode) sets `mode(state, NSC_MODE_KEEP_DENORMALS, 1)` after `init()`: the component then runs in the host's mode as it is.
 
-**The audio thread** runs `process()`, `process_voices()` and every call that changes the engine (`init`, `reset`, `mode`, `set_preset`, `set_param`, `load_preset`); `save_preset` runs on any thread. An embedded host gives that thread the module header's `stack_bytes`: the deepest of those calls, `load_preset`'s 5 KB included.
+**Threads, by the state's `const`.** A call that takes `void* state` is the audio thread's (`init`, `reset`, `mode`, `process`, `process_voices`, `ended`, `set_preset`, `set_param`, `load_preset`, `load_values`), one at a time (while none plays, another thread may make them, `init` first). A call that takes `const void* state` is a read, safe from any thread at any time, also while the audio thread plays (`active_voices`, `voices`, `preset`, `param`, `save_preset`): the component publishes its values after each change, and `save_preset` writes one moment's sound, never half of a preset change. An embedded host gives the audio thread the module header's `stack_bytes`: the deepest of its calls, `load_preset`'s 5 KB included.
 
 ## 4. Parameters and presets
 
@@ -52,9 +52,8 @@ They share everything below except the way in: a plugin uses `process()` and an 
 
 ## 5. Threads, level, denormals
 
-- The audio thread only, never concurrently: `process`, `process_voices`, `set_param`, `set_preset`, `mode`, `reset`.
-- Any thread: the descriptor, `param_index`, `param`.
-- The main thread: `init`, before any audio-thread call.
+- One thread at a time, the audio thread while it plays: the calls that take `void* state` (`init` first).
+- Any thread, at any time: the descriptor, `param_index`, and the calls that take `const void* state` (`param`, `preset`, `voices`, `active_voices`, `save_preset`).
 - Output is mono, nominal ±1 at full scale 1 (`OUTPUT_SCALE`, engine.h): play it at unity.
 - Denormals: the component flushes them itself during `process()` and `process_voices()`, and restores your FPU mode on return. Nothing to set. The SDK's own renders run without the guard; the two differ only in tails far below hearing, and not at all in 24-bit PCM.
 

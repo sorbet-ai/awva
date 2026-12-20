@@ -48,10 +48,14 @@
  * gives each its controls (an instrument with its own sensors), one block of NSC_BLOCK frames a
  * call, and the component only renders. A host uses one way or the other.
  *
- * The audio thread: process(), process_voices() and everything that changes the engine (init,
- * reset, mode, set_preset, set_param, load_preset). An embedded host gives that thread the
- * module's stack_bytes (the package's module header: the deepest of those, load_preset's about
- * 5 KB included); save_preset runs on any thread.
+ * Threads, by the state's const: a call that takes `void* state` is the audio thread's (init, reset,
+ * mode, process, process_voices, ended, set_preset, set_param, load_preset, load_values), one at a
+ * time (while none plays, another thread may make them, init first); a call that takes `const void* state` is a read, safe from any thread at any time, also
+ * while the audio thread plays (active_voices, voices, preset, param, save_preset). The reads see
+ * what the audio thread's calls last published: a value set is read back once set_param() has
+ * returned, and save_preset() writes one moment's sound (never half of a preset change). An
+ * embedded host gives the audio thread the module's stack_bytes (the package's module header: the
+ * deepest of its calls, load_preset's about 5 KB included).
  *
  * Map to CLAP: desc->uid is the plugin id (com.sorbet-ai.awva.<id>), name (a title) / summary /
  * version its descriptor; process() is clap_plugin.process with its note and MIDI 2.0 events
@@ -263,7 +267,7 @@ typedef struct nsc_component {
 	 * values; report may be NULL). Audio thread, as set_preset; about 5 KB of stack. 1 loaded. */
 	int32_t (*load_preset)(void* state, const char* json, uint32_t length, nsc_preset_report* report);
 	/* the current values as a preset titled title, into out (NUL-terminated); its length, 0 if it
-	 * didn't fit (8 KB always does). Any thread, as param(); about 5 KB of stack. */
+	 * didn't fit (8 KB always does). A read (any thread); about 5 KB of stack. */
 	uint32_t (*save_preset)(const void* state, const char* title, char* out, uint32_t capacity);
 	/* every engine parameter's value at once (values[count], count: num_params - 1, without
 	 * "output"), as a preset gives them: what load_preset() does with a file's values once it has

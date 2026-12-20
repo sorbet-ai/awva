@@ -88,7 +88,8 @@ pub unsafe trait Engine: Sized {
 	fn param(&self, i: usize) -> f32;
 	/// parameter i's live value, to write
 	fn param_mut(&mut self, i: usize) -> &mut f32;
-	/// parameter i was written: derived values follow
+	/// parameter i was written: derived values follow (never another parameter: the component
+	/// publishes parameter i alone to the hosts' reads, published.rs)
 	fn changed(&mut self, _i: usize) {}
 	/// every parameter's value at once, as a preset gives them (adapter.h load_params): index the
 	/// factory preset, -1 a preset by name. The values are in range (the caller clamps them).
