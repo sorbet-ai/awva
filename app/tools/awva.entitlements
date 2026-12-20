@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- SPDX-FileCopyrightText: 2026 Sorbet AI
+     SPDX-License-Identifier: Apache-2.0
+     The app's entitlements under the hardened runtime (app/tools/sign.sh). Not sandboxed. -->
+<plist version="1.0">
+<dict>
+	<!-- the core loads engines from packages people install (.awvapkg), signed by their own
+	     makers or not at all: library validation would refuse every one of them -->
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+</dict>
+</plist>

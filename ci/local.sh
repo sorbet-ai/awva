@@ -10,7 +10,7 @@
 #   Windows jobs   on this machine, when it is Windows (Git Bash, as on the runner)
 #   macOS jobs     on this machine when it is a Mac, else on the Mac named by `git config ci.mac`
 #                  (an ssh host): the commit goes there with git push (to a bare repository in
-#                  ~/ci-work), never as a copy of files
+#                  ~/ci-work there, or `git config ci.mac-work`), never as a copy of files
 # The plugins jobs (plugins-*: ci/plugins.sh) and the app's (app-*: ci/app.sh) run as on GitHub:
 # when the commit changes what they are built from since origin/main (ci/changes.sh), or when named.
 # Every job builds and tests with JOBS=4; all of them run at once. The clones are in
@@ -18,6 +18,9 @@
 # and the plugins' dependencies (later builds are incremental; --fresh removes them). Logs:
 # <ci.work>/logs/<repo>-<commit>/. Uncommitted changes are not in the run (it says so).
 #
+# SIGNING=true signs the app's jobs' builds (app-windows, app-macos: app/tools/sign.sh) with the
+# credentials from fnox (the profile `git config ci.fnox-profile`, default "signing"; the Mac's job
+# gets them on ssh's stdin, never on a command line or in a file); the other jobs run unsigned.
 # Usage: ci/local.sh [--fresh] [<job>...]
 #   jobs: format test-ubuntu sanitizers rust test-windows test-macos plugins-linux plugins-windows
 #         plugins-macos app-linux app-windows app-macos (default: all of them; the plugins and app
@@ -44,7 +47,39 @@ for j in "${want[@]}"; do
 done
 wants() { case " ${want[*]} " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 
+signing="${SIGNING:-false}"
+unset SIGNING
+fnox_profile="$(git config --get ci.fnox-profile || echo signing)"
+# the Mac's credentials (app/tools/sign.sh; Windows' come through fnox exec as they are)
+sign_vars_macos=(MACOS_CERTIFICATE_P12_BASE64 MACOS_CERTIFICATE_PASSWORD MACOS_SIGNING_IDENTITY MACOS_NOTARY_APPLE_ID MACOS_NOTARY_TEAM_ID MACOS_NOTARY_PASSWORD)
+if [ "$signing" = true ]; then
+  # shellcheck source=/dev/null # (this PC's fnox: the age key unlocked for each call)
+  . "$HOME/.config/fnox/fnox.bash"
+fi
+# shellcheck disable=SC2329 # run by the jobs
+signed() { # <job> <command...>: the app's jobs with SIGNING and the credentials from fnox, when asked
+  local j="$1"
+  shift
+  case "$signing:$j" in
+  true:app-*) fnox -P "$fnox_profile" --no-defaults exec -- env SIGNING=true "$@" ;;
+  *) "$@" ;;
+  esac
+}
+# shellcheck disable=SC2329 # run by mac_job
+sign_lines() { # <job>: the Mac's credentials as NAME=value lines then __end__, for ssh's stdin
+  case "$signing:$1" in
+  true:app-*)
+    fnox -P "$fnox_profile" --no-defaults exec -- bash -c 'for v in "$@"; do printf "%s=%s\n" "$v" "${!v:-}"; done' _ "${sign_vars_macos[@]}"
+    echo SIGNING=true
+    ;;
+  esac
+  echo __end__
+}
+
 work="$(git config --get ci.work || echo "$HOME/.cache/ci-work")"
+# (two runs at once, e.g. two branches' agents, each with its own ci.work and ci.mac-work: one run's
+# checkout and clean in a clone would pull the files from under the other's build)
+mac_work="$(git config --get ci.mac-work || echo ci-work)"
 clones="$work/$name"
 logs="$work/logs/$name-${commit:0:12}"
 mkdir -p "$logs" "$clones"
@@ -90,7 +125,7 @@ job() {
 # shellcheck disable=SC2329 # run by job
 native_job() { # <job> <script>: the script in the job's clone, here
   sync_clone "$clones/$1"
-  (cd "$clones/$1" && JOBS=4 "$2")
+  (cd "$clones/$1" && JOBS=4 signed "$1" bash "$2")
 }
 
 # shellcheck disable=SC2329 # run by job
@@ -116,14 +151,18 @@ mac_job() { # <job> <script>: here on a Mac, else on ci.mac over ssh
   mac="$(git -C "$root" config --get ci.mac)" ||
     { echo "no Mac: set one with git config ci.mac <ssh host>" >&2; return 2; }
   if [ "$fresh" = 0 ]; then for p in "${keep_paths[@]}"; do excl="$excl -e $p"; done; fi
-  "$ssh_cmd" -o BatchMode=yes "$mac" "mkdir -p ci-work/$name && { [ -d ci-work/$name.git ] || git init --quiet --bare ci-work/$name.git; }"
-  GIT_SSH_COMMAND="$ssh_cmd" git -C "$root" push --quiet --force "$mac:ci-work/$name.git" "$commit:refs/heads/ci-$j"
+  "$ssh_cmd" -o BatchMode=yes "$mac" "mkdir -p $mac_work/$name && { [ -d $mac_work/$name.git ] || git init --quiet --bare $mac_work/$name.git; }"
+  GIT_SSH_COMMAND="$ssh_cmd" git -C "$root" push --quiet --force "$mac:$mac_work/$name.git" "$commit:refs/heads/ci-$j"
   # shellcheck disable=SC2087 # expanded here on purpose (the names), the rest quoted for the Mac
-  "$ssh_cmd" -o BatchMode=yes "$mac" bash -s << END
+  { cat << 'END'
+while IFS= read -r l && [ "$l" != __end__ ]; do export "${l?}"; done
+END
+    sign_lines "$j"
+    cat << END
 set -euo pipefail
 # Homebrew's tools, Rust (rustup)
 export PATH="\$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:\$PATH" JOBS=4
-cd ci-work/$name
+cd $mac_work/$name
 [ -d "$j/.git" ] || git clone --quiet --no-checkout ../$name.git "$j"
 cd "$j"
 git fetch --quiet --force origin ci-$j
@@ -131,6 +170,7 @@ git checkout --quiet --force --detach "$commit"
 git clean -ffdxq$excl
 $script
 END
+  } | "$ssh_cmd" -o BatchMode=yes "$mac" bash -s
 }
 
 echo "ci/local.sh: ${commit:0:12} in $clones (jobs: ${want[*]})"

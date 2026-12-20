@@ -14,8 +14,9 @@
 # its core and its UI on GPUI) checked, its tests and screenshots, its bundle, a smoke run of it, its
 # archive. A tag v<version> (the
 # version must be plugins/CMakeLists.txt's) publishes the plugins' archives as a GitHub release.
-# Plugin signing and notarization are written in but off: SIGNING below, 'true' once the secrets exist
-# (plugins/README.md, "Signing"; plugins/tools/sign.sh and notarize.sh name them).
+# Plugin and app signing and notarization are written in but off: SIGNING below, 'true' once the
+# secrets exist (plugins/README.md and app/README.md, "Signing"; plugins/tools/sign.sh, notarize.sh
+# and app/tools/sign.sh name them). The app's job also makes its installers (.msi, .dmg).
 name: ci
 # Runs on a push to main, a tag v*, and a pull request (its branch's pushes run as the pull request:
 # a branch without one runs nothing, so no work in progress mails a failed or cancelled run).
@@ -170,9 +171,26 @@ jobs:
               libasound2-dev liblzma-dev libxi-dev libfontconfig-dev libwayland-dev libxkbcommon-dev \
               libxkbcommon-x11-dev libxcb1-dev libvulkan1 mesa-vulkan-drivers
           fi
+      - name: .NET 10 (Artifact Signing's client, when signing)
+        if: runner.os == 'Windows' && env.SIGNING == 'true'
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
       - name: app
         env:
           JOBS: 4
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          WINDOWS_SIGNING_ENDPOINT: ${{ secrets.WINDOWS_SIGNING_ENDPOINT }}
+          WINDOWS_SIGNING_ACCOUNT: ${{ secrets.WINDOWS_SIGNING_ACCOUNT }}
+          WINDOWS_SIGNING_PROFILE: ${{ secrets.WINDOWS_SIGNING_PROFILE }}
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
+          MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
+          MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
         run: ci/app.sh
       - uses: actions/upload-artifact@v6
         if: always()

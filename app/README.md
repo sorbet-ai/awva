@@ -184,9 +184,11 @@ built-in engines from `plugins/build/app/engines` (`AWVA_BUILTIN` another folder
 cd app
 cargo test --workspace --release       # the core's checks, the generated files, the screen
 cargo build --release                  # target/release/awva and awva_app_cli (put engines/ beside them)
-tools/package.sh windows-x64           # app/build/awva/ and dist/awva-app-<version>-windows-x64.zip
-tools/package.sh macos-universal       # app/build/awva.app (from target/universal/awva: ci/app.sh
-                                       # builds both architectures and joins them)
+tools/notices.sh                       # target/THIRD-PARTY-NOTICES.txt (the bundle's; below)
+tools/package.sh windows-x64           # app/build/awva/, dist/awva-app-<version>-windows-x64.zip and .msi
+tools/package.sh macos-universal       # app/build/awva.app, dist/...-macos-universal.zip and .dmg (from
+                                       # target/universal/awva: ci/app.sh builds both architectures
+                                       # and joins them)
 ```
 
 `cargo test -p awva-app --test core -- --ignored write_fixtures` writes the screenshots' data
@@ -194,9 +196,54 @@ tools/package.sh macos-universal       # app/build/awva.app (from target/univers
 checks and tests, the bundle, a smoke run of it.
 
 The bundle: Windows and Linux one folder (the app, `awva_app_cli`, `engines/`; Windows also the
-Windows MIDI Services SDK's DLL and .pri); macOS `awva.app` (`Contents/MacOS/awva` and
-`awva_app_cli`, `Contents/Resources/engines/`), universal, ad-hoc signed. The core is inside the
-app and the CLI.
+Windows MIDI Services SDK's DLL and .pri and the Microsoft C++ runtime); macOS `awva.app`
+(`Contents/MacOS/awva` and `awva_app_cli`, `Contents/Resources/engines/`), universal, signed with the
+hardened runtime (`tools/awva.entitlements`: no library validation, since packages' engines are
+anyone's), ad hoc until the certificates exist. The core is inside the app and the CLI. Each bundle
+has `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES.txt`.
+
+### Installers
+
+- **Windows: an `.msi`** (WiX 5, `tools/installer/awva.wxs`): per user, no administrator rights
+  (`%LOCALAPPDATA%\Programs\awva`, a Start menu entry, an entry in Settings > Apps); a newer version
+  replaces the older one. `msiexec /i awva-app-<v>-windows-x64.msi ALLUSERS=1` installs it for every
+  user in Program Files instead. Why an MSI rather than MSIX: an MSIX installs only when signed by a
+  certificate the PC trusts, so no installer could ship before the certificate exists, while an MSI
+  installs unsigned (SmartScreen warns) and is signed by the same Authenticode step later; and an
+  MSIX app runs in a container that redirects its writes under `%LOCALAPPDATA%` (the settings, the
+  engine packages a person drops in a folder) and that the core's DLL loading from those folders
+  would have to be fitted to. WiX stays at 5.0.2: from 6 on its binaries come under the Open Source
+  Maintenance Fee's terms (a fee for revenue-making users).
+- **macOS: a `.dmg`** with the universal `awva.app` and a link to Applications; the `.zip` beside it
+  has the same app.
+
+### Third-party licences
+
+`tools/notices.sh` writes `target/THIRD-PARTY-NOTICES.txt` from `Cargo.lock` with cargo-about (its
+release binary, pinned): every crate the app links on any platform it ships for, its licence and the
+licence's text, and the parts that are not Rust (`tools/licences/notices.hbs`). A crate whose
+licence cannot be read, or is not one `tools/licences/about.toml` accepts, fails it, and with it the
+job "app": a new licence goes into `about.toml` only once it is known to be fine to ship.
+
+### Signing
+
+`tools/sign.sh`, run by `tools/package.sh`, is written in and off: `SIGNING=true` turns it on, and
+then every credential below must be in the environment (it stops and names the missing ones).
+`ci/local.sh` takes them from fnox (`SIGNING=true ci/local.sh`; the profile `git config
+ci.fnox-profile`, default `signing`; the Mac's job gets them over ssh's stdin); GitHub's workflow
+from the repository's secrets of the same names (and `SIGNING: "true"` in `ci.yml`).
+
+- **Windows** (Authenticode, through Azure Artifact Signing: a certificate's key must live in an HSM
+  now, so no `.pfx` can be had): `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` (an app
+  registration with the "Artifact Signing Certificate Profile Signer" role on the profile),
+  `WINDOWS_SIGNING_ENDPOINT` (the account's region, e.g. `https://eus.codesigning.azure.net`),
+  `WINDOWS_SIGNING_ACCOUNT`, `WINDOWS_SIGNING_PROFILE`. The binaries are signed, then the `.msi`.
+- **macOS** (Developer ID, the hardened runtime, notarized, stapled): `MACOS_CERTIFICATE_P12_BASE64`,
+  `MACOS_CERTIFICATE_PASSWORD` (the "Developer ID Application" certificate with its key, as .p12),
+  `MACOS_SIGNING_IDENTITY` (`Developer ID Application: <name> (<team id>)`),
+  `MACOS_NOTARY_APPLE_ID`, `MACOS_NOTARY_TEAM_ID`, `MACOS_NOTARY_PASSWORD` (an app-specific
+  password). The bundle is signed, then the `.dmg`, which is notarized; the `.dmg` and the app are
+  stapled, and the `.zip` is made from the stapled app.
 
 ## Tests
 

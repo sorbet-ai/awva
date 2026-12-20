@@ -1,0 +1,38 @@
+<!--
+  SPDX-FileCopyrightText: 2026 Sorbet AI
+  SPDX-License-Identifier: Apache-2.0
+
+  The awva app's Windows installer (WiX 5: app/tools/package.sh builds it from the bundle,
+  app/build/awva). Per user, no administrator rights: %LOCALAPPDATA%\Programs\awva and a Start menu
+  shortcut; a newer version replaces an older one (the UpgradeCode stays the same for ever).
+  Defines: Version (app/Cargo.toml's), Bundle (the bundle's folder), Icon (the app's .ico).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="awva" Manufacturer="Sorbet AI" Version="$(Version)" Language="1033"
+           UpgradeCode="9E1FF5A2-76CA-4B55-9508-2075BD239257" Scope="perUserOrMachine" Compressed="yes">
+    <!-- (perUserOrMachine: per user, MSIINSTALLPERUSER=1, unless ALLUSERS=1 is given; per user,
+         Program Files is %LOCALAPPDATA%\Programs) -->
+    <SummaryInformation Description="awva $(Version)" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer awva is installed already." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="awva.ico" SourceFile="$(Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="awva.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/sorbet-ai/awva" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="awva" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <Feature Id="App" Title="awva">
+      <!-- the whole bundle, as tools/package.sh made it -->
+      <Files Directory="INSTALLFOLDER" Include="$(Bundle)\**" />
+      <Component Directory="ProgramMenuFolder" Id="StartMenuShortcut">
+        <Shortcut Id="AwvaShortcut" Name="awva" Description="awva" Target="[INSTALLFOLDER]awva.exe"
+                  WorkingDirectory="INSTALLFOLDER" Icon="awva.ico" />
+        <RegistryValue Root="HKMU" Key="Software\Sorbet AI\awva" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </Feature>
+  </Package>
+</Wix>

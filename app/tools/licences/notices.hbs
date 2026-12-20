@@ -1,0 +1,40 @@
+Third-party software in the awva app
+====================================
+
+The awva app is Copyright 2026 Sorbet AI, under the Apache License 2.0 (LICENSE, NOTICE). It
+includes the software below, each part under its own licence. The source of every Rust crate is
+on crates.io (or at the repository named), at the version given; that includes the crates under
+MPL-2.0, whose source files stay under it.
+
+Besides the Rust crates (generated from app/Cargo.lock by cargo-about):
+- DM Sans (the typeface, compiled into the app), SIL Open Font License 1.1: its notice and
+  licence are at the end.
+- ioquay (the core's audio and MIDI), Copyright 2026 Sorbet AI, Apache-2.0.
+- miniaudio 0.11.25 (Sorbet AI's fork, github.com/sorbet-ai/miniaudio), Copyright 2025 David
+  Reid, public domain or MIT No Attribution (MIT-0), at your choice.
+- Windows: the Windows MIDI Services SDK (Windows.Devices.Midi2.dll), Copyright (c) Microsoft
+  Corporation, MIT (its text below, as the crates' MIT).
+- Windows: the Microsoft Visual C++ runtime (msvcp140.dll, vcruntime140.dll, vcruntime140_1.dll),
+  Copyright (c) Microsoft Corporation, redistributed under the Visual Studio licence's terms for
+  distributable code.
+- Linux: portions of this software are copyright (c) The FreeType Project (www.freetype.org).
+  All rights reserved.
+
+Licences used
+-------------
+{{#each overview}}
+- {{{name}}} ({{id}}): {{count}} crate(s)
+{{/each}}
+
+{{#each licenses}}
+--------------------------------------------------------------------------------
+{{{name}}} ({{id}})
+
+Used by:
+{{#each used_by}}
+- {{crate.name}} {{crate.version}}{{#if crate.repository}} ({{crate.repository}}){{/if}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

@@ -14,10 +14,15 @@
 #      against a fixed core (tests/screens.rs): the screenshots against their goldens
 #      (app/awva-app/tests/goldens/<os>/; all of them into app/target/screens/<os>/), every window size
 #      and state, the keys, the pointer.
-#   3. The app and its CLI built (macOS: arm64 and x86_64, joined), bundled and archived (app/tools/package.sh:
-#      dist/awva-app-<version>-<platform>.*), then a smoke run of the bundle: no audio device, no MIDI,
-#      no window (an engine fault or an early exit fails it); the CLI in the bundle lists the
-#      built-in engines.
+#   3. The third-party licences (app/tools/notices.sh: cargo-about over app/Cargo.lock): every
+#      crate's licence known and accepted (app/tools/licences/about.toml), the notices for the bundle.
+#   4. The app and its CLI built (macOS: arm64 and x86_64, joined), bundled, archived and its
+#      installer made (app/tools/package.sh: dist/awva-app-<version>-<platform>.*: Windows .zip and
+#      .msi, macOS .zip and .dmg, Linux .tar.gz; signed with SIGNING=true: app/tools/sign.sh); the
+#      installer opened as the OS would (Windows: the .msi's administrative install; macOS: the .dmg
+#      attached, the app's signature checked) and its files against the bundle's; then a smoke run
+#      of the bundle: no audio device, no MIDI, no window (an engine fault or an early exit fails
+#      it); the CLI in the bundle lists the built-in engines.
 # Outputs: app/target/screens/, dist/.
 # Usage: ci/app.sh        JOBS: the build's parallel jobs (default: the CPU count)
 # shellcheck source=ci/lib.sh
@@ -25,18 +30,18 @@
 root="$PWD"
 case "$(uname -s)" in
 MINGW* | MSYS* | CYGWIN*)
-  need cmake ctest ninja clang git python cargo rustup
+  need cmake ctest ninja clang git python cargo rustup curl unzip msiexec cygpath
   platform=windows-x64 exe=app/build/awva/awva.exe cli=app/build/awva/awva_app_cli.exe
   ;;
 Darwin)
   export PATH="/opt/homebrew/bin:$PATH"
-  need cmake ctest ninja git python3 cargo rustup lipo ditto codesign sips iconutil
+  need cmake ctest ninja git python3 cargo rustup lipo ditto codesign sips iconutil hdiutil curl file
   platform=macos-universal exe=app/build/awva.app/Contents/MacOS/awva
   cli=app/build/awva.app/Contents/MacOS/awva_app_cli
   export MACOSX_DEPLOYMENT_TARGET=11.0 # (as the engines': plugins/CMakeLists.txt)
   ;;
 *)
-  need cmake ctest ninja clang clang++ git python3 cargo rustup pkg-config
+  need cmake ctest ninja clang clang++ git python3 cargo rustup pkg-config curl
   platform=linux-x64 exe=app/build/awva/awva cli=app/build/awva/awva_app_cli
   export CC=clang CXX=clang++
   ;;
@@ -62,6 +67,10 @@ echo "::group::tests (the core's checks, the generated files, the UI's side of t
 cargo test --workspace --release --locked -j "$jobs"
 echo "::endgroup::"
 
+echo "::group::the third-party licences (cargo about: every crate's licence known and accepted)"
+"$root/app/tools/notices.sh"
+echo "::endgroup::"
+
 echo "::group::the app"
 case "$platform" in
 macos-universal)
@@ -73,9 +82,38 @@ macos-universal)
 *) cargo build --release --locked -j "$jobs" -p awva-app -p awva-core --bin awva --bin awva_app_cli ;;
 esac
 cd "$root"
-z="$(app/tools/package.sh "$platform")"
-ls -l "$z"
+made_out="$(app/tools/package.sh "$platform")" # (its archives, a line each; macOS' bash 3.2 has no mapfile)
+made=()
+while IFS= read -r l; do made+=("$l"); done <<< "$made_out"
+ls -l "${made[@]}"
 echo "::endgroup::"
+
+# the files a bundle has, one relative path a line, sorted
+files_of() { (cd "$1" && find . -type f | sort); }
+case "$platform" in
+windows-x64)
+  echo "::group::the installer: the .msi's administrative install has the bundle's files"
+  msi="$(printf '%s\n' "${made[@]}" | grep '\.msi$')"
+  rm -rf "$tmp/msi"
+  mkdir -p "$tmp/msi"
+  MSYS_NO_PATHCONV=1 msiexec /a "$(cygpath -w "$root/$msi")" /qn TARGETDIR="$(cygpath -w "$tmp/msi")" /l*v "$(cygpath -w "$tmp/msi.log")" ||
+    { tail -40 "$tmp/msi.log" >&2; exit 1; }
+  diff <(files_of app/build/awva) <(files_of "$tmp/msi/PFiles64/awva")
+  echo "::endgroup::"
+  ;;
+macos-universal)
+  echo "::group::the installer: the .dmg attached has the signed bundle"
+  dmg="$(printf '%s\n' "${made[@]}" | grep '\.dmg$')"
+  mnt="$(mktemp -d)"
+  hdiutil attach -quiet -readonly -nobrowse -mountpoint "$mnt" "$dmg"
+  ok=0
+  codesign --verify --strict --deep "$mnt/awva.app" && diff <(files_of app/build/awva.app) <(files_of "$mnt/awva.app") &&
+    [ "$(readlink "$mnt/Applications")" = /Applications ] && ok=1
+  hdiutil detach -quiet "$mnt"
+  [ "$ok" = 1 ] || { echo "the .dmg's app is not the bundle, or not signed" >&2; exit 1; }
+  echo "::endgroup::"
+  ;;
+esac
 
 echo "::group::smoke run of the bundle (no audio device, no MIDI, no window)"
 rm -rf "$tmp"
@@ -88,4 +126,4 @@ grep -q ', 0 faults,' "$tmp/smoke.txt" || { echo "no '0 faults' status line: it 
 "$cli" list --engines "$tmp/none" | tee "$tmp/cli_list.txt"
 grep -q '"key":"builtin:va"' "$tmp/cli_list.txt" || { echo "awva_app_cli in the bundle lists no built-in engines" >&2; exit 1; }
 echo "::endgroup::"
-echo "app archive: $z"
+echo "app archives: ${made[*]}"
