@@ -71,15 +71,37 @@ function(awva_package_tool)
   endif()
   _awva_cargo()
   set(tdir "${CMAKE_BINARY_DIR}/cargo")
+  set(name awva-package)
   if(CMAKE_HOST_WIN32)
-    set(exe "${tdir}/release/awva-package.exe")
+    set(name awva-package.exe)
+  endif()
+  set(cargo "${CMAKE_COMMAND}" -E env ${AWVA_CARGO_ENV} "${AWVA_CARGO}" build --quiet --release --locked --offline
+    --manifest-path "${AWVA_RUST_DIR}/Cargo.toml" -p awva-package --target-dir "${tdir}" -j ${AWVA_CARGO_JOBS})
+  # this machine's program; in a universal macOS build both slices, as every program of the build
+  # (its tests may run under Rosetta). (Not the build's target: an embedded host's build is a cross
+  # build, and the packager runs on the machine that builds.)
+  set(triples "")
+  if(APPLE AND CMAKE_OSX_ARCHITECTURES MATCHES ";")
+    awva_rust_triples(triples)
+  endif()
+  if(triples)
+    set(cmds "")
+    set(exes "")
+    foreach(t IN LISTS triples)
+      list(APPEND cmds COMMAND ${cargo} --target ${t})
+      list(APPEND exes "${tdir}/${t}/release/${name}")
+    endforeach()
+    set(exe "${tdir}/universal/${name}")
+    # (joined beside it, then copied only when it changed: what uses it is made again only then)
+    list(APPEND cmds COMMAND "${CMAKE_COMMAND}" -E make_directory "${tdir}/universal" COMMAND lipo -create ${exes} -output "${exe}.new"
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${exe}.new" "${exe}")
   else()
-    set(exe "${tdir}/release/awva-package")
+    set(exe "${tdir}/release/${name}")
+    set(cmds COMMAND ${cargo})
   endif()
   # (every build: cargo knows what changed; the packages that use it are made again only when it did)
-  add_custom_target(awva_package_tool COMMAND "${CMAKE_COMMAND}" -E env ${AWVA_CARGO_ENV} "${AWVA_CARGO}" build --quiet --release
-    --locked --offline --manifest-path "${AWVA_RUST_DIR}/Cargo.toml" -p awva-package --target-dir "${tdir}" -j ${AWVA_CARGO_JOBS}
-    BYPRODUCTS "${exe}" WORKING_DIRECTORY "${AWVA_RUST_DIR}" COMMENT "cargo: the packager (awva-package)" VERBATIM)
+  add_custom_target(awva_package_tool ${cmds} BYPRODUCTS "${exe}" WORKING_DIRECTORY "${AWVA_RUST_DIR}"
+    COMMENT "cargo: the packager (awva-package)" VERBATIM)
   set(AWVA_PACKAGER "${exe}" CACHE INTERNAL "the packager (awva_package_tool)")
 endfunction()
 
