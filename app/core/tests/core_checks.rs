@@ -21,7 +21,6 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use awva_core::awva_host::abi::NSC_ABI;
 use awva_core::awva_host::paths::cache_dir;
 use awva_core::awva_host::{Component, fx, text};
 use awva_core::catalog::{AWVA_COMMIT, Catalog, host_tag};
@@ -34,7 +33,7 @@ use awva_core::safety::{CEILING, DELAY, START_MAX_DB, Safety, db_to_gain};
 use awva_core::settings::Settings;
 use awva_core::spread::{PER_STEP, StepSpread};
 use awva_core::{AudioMode, Bus, Core, Learned, Options};
-use awva_package::{BOARD_TAG, KIND_IMAGE, KIND_MANIFEST, KIND_PRESET, ModuleHeader, crc32, put_field, write_package};
+use awva_package::{BOARD_TAG, Image, Manifest, ModuleHeader, Package, crc32};
 use serde_json::Value;
 
 fn builtin() -> PathBuf {
@@ -248,15 +247,17 @@ fn a_burst_is_spread_over_the_steps() {
 
 /// an .awvapkg (awva-package/2), written here with the packager's writer: the manifest, an image
 /// for each (tag, library) given, the presets (tag, text)
-fn write_awvapkg(out: &Path, manifest: &str, images: &[(&str, &Path)], presets: &[(&str, &str)]) {
-	let mut secs: Vec<(u32, String, Vec<u8>)> = vec![(KIND_MANIFEST, "manifest".into(), manifest.as_bytes().to_vec())];
-	for (tag, path) in images {
-		let lib = read_file(path, 64 << 20).expect("the library");
+fn write_awvapkg(out: &Path, manifest: &Manifest, images: &[(&str, &Path)], presets: &[(&str, &str)]) {
+	let libs: Vec<Vec<u8>> = images.iter().map(|(_, path)| read_file(path, 64 << 20).expect("the library")).collect();
+	let mut imgs = Vec::new();
+	for ((tag, path), lib) in images.iter().zip(&libs) {
 		let c = nsc::load(path).expect("a component");
 		let d = c.desc();
-		let mut h = ModuleHeader {
+		let header = ModuleHeader {
 			abi: d.abi,
-			image_size: lib.len() as u32,
+			// (the board's image tag is its arch's, "armv7em")
+			arch: if *tag == BOARD_TAG { "armv7em".into() } else { tag.to_string() },
+			toolchain: "core_checks".into(),
 			hot_bytes: d.hot_bytes,
 			stream_bytes: d.stream_bytes,
 			bulk_bytes: d.bulk_bytes,
@@ -264,28 +265,21 @@ fn write_awvapkg(out: &Path, manifest: &str, images: &[(&str, &Path)], presets: 
 			channels: d.channels,
 			colour: d.colour,
 			schema_hash: d.schema_hash,
+			id: c.id().into(),
+			uid: text(d.uid).into(),
+			version: c.version().into(),
 			..Default::default()
 		};
-		// (the board's image tag is its arch's, "armv7em")
-		let arch = if *tag == BOARD_TAG { "armv7em" } else { tag };
-		for (f, s) in
-			[(&mut h.arch[..], arch), (&mut h.toolchain[..], "core_checks"), (&mut h.id[..], c.id()), (&mut h.uid[..], text(d.uid))]
-		{
-			put_field(f, s).expect("fits");
-		}
-		put_field(&mut h.version, c.version()).expect("fits");
-		secs.push((KIND_IMAGE, tag.to_string(), h.seal(&lib)));
+		imgs.push((*tag, Image { header, relocs: Vec::new(), code: lib }));
 	}
-	for (tag, text) in presets {
-		secs.push((KIND_PRESET, tag.to_string(), text.as_bytes().to_vec()));
-	}
-	let secs: Vec<(u32, &str, &[u8])> = secs.iter().map(|(k, t, b)| (*k, t.as_str(), b.as_slice())).collect();
-	assert!(write_file(out, &write_package(NSC_ABI, 0, &secs).expect("a package")), "{} written", out.display());
+	let imgs: Vec<(&str, &Image)> = imgs.iter().map(|(t, i)| (*t, i)).collect();
+	let presets: Vec<(&str, &[u8])> = presets.iter().map(|(t, p)| (*t, p.as_bytes())).collect();
+	assert!(write_file(out, &Package::write(manifest, &imgs, &presets).expect("a package")), "{} written", out.display());
 }
 
-fn manifest(label: &str, id: &str, awva: &str, image: bool) -> String {
-	let images = if image { vec![host_tag()] } else { Vec::new() };
-	serde_json::json!({"format": "awva-package/2", "label": label, "id": id, "awva": awva, "abi": NSC_ABI, "images": images}).to_string()
+/// a package's manifest: its label, its engine, the awva commit its images are built on ("": none)
+fn manifest(label: &str, id: &str, awva: &str) -> Manifest {
+	Manifest { label: label.into(), id: id.into(), awva: (!awva.is_empty()).then(|| awva.into()), engine: Vec::new() }
 }
 
 fn package_checks(builtin: &Path, scratch: &Path) {
@@ -308,7 +302,7 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 	// a library package: the built-in va as a package, its preset and another engine's
 	write_awvapkg(
 		&root.join("va-test.awvapkg"),
-		&manifest("va test (fit)", "va", &pin[..7], true),
+		&manifest("va test (fit)", "va", &pin[..7]),
 		&[(tag, lib)],
 		&[
 			("00-factory", &factory0),
@@ -318,18 +312,13 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 	);
 	// a presets-only package for the built-in va, and one whose file name comes after the library
 	// package's (it binds to the built-in all the same, never to another package's library)
-	write_awvapkg(&root.join("va-fit.awvapkg"), &manifest("va fit v1", "va", "", false), &[], &[("01-fit", &preset)]);
-	write_awvapkg(&root.join("va-zfit.awvapkg"), &manifest("va fit v2", "va", "", false), &[], &[("01-fit", &preset)]);
+	write_awvapkg(&root.join("va-fit.awvapkg"), &manifest("va fit v1", "va", ""), &[], &[("01-fit", &preset)]);
+	write_awvapkg(&root.join("va-zfit.awvapkg"), &manifest("va fit v2", "va", ""), &[], &[("01-fit", &preset)]);
 	// refused ones
-	write_awvapkg(&root.join("broken-base.awvapkg"), &manifest("old base", "va", "1726a05", true), &[(tag, lib)], &[]);
-	write_awvapkg(
-		&root.join("broken-target.awvapkg"),
-		&manifest("another computer", "va", pin, true),
-		&[("armv7em-fpv5-d16-softfp", lib)],
-		&[],
-	);
-	write_awvapkg(&root.join("broken-engine.awvapkg"), &manifest("no engine", "nosuchengine", "", false), &[], &[("01-fit", &preset)]);
-	write_awvapkg(&root.join("broken-crc.awvapkg"), &manifest("damaged", "va", pin, true), &[(tag, lib)], &[]);
+	write_awvapkg(&root.join("broken-base.awvapkg"), &manifest("old base", "va", "1726a05"), &[(tag, lib)], &[]);
+	write_awvapkg(&root.join("broken-target.awvapkg"), &manifest("another computer", "va", pin), &[("armv7em-fpv5-d16-softfp", lib)], &[]);
+	write_awvapkg(&root.join("broken-engine.awvapkg"), &manifest("no engine", "nosuchengine", ""), &[], &[("01-fit", &preset)]);
+	write_awvapkg(&root.join("broken-crc.awvapkg"), &manifest("damaged", "va", pin), &[(tag, lib)], &[]);
 	let mut b = read_file(&root.join("broken-crc.awvapkg"), 64 << 20).expect("written");
 	let mid = b.len() / 2;
 	b[mid] ^= 0x5a; // (a byte of the image)
@@ -401,7 +390,7 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 	// written (<name>.awvapkg.tmp) never
 	let g0 = core.status().catalog;
 	let tmp = root.join("va-iter9.awvapkg.tmp");
-	write_awvapkg(&tmp, &manifest("half written", "va", "", false), &[], &[("01-fit", &preset)]);
+	write_awvapkg(&tmp, &manifest("half written", "va", ""), &[], &[("01-fit", &preset)]);
 	core.midi_refresh();
 	assert!(!core.catalog().iter().any(|e| e.label == "half written"), "a package being written (.tmp) isn't listed");
 	std::fs::rename(&tmp, root.join("va-iter9.awvapkg")).expect("renamed");

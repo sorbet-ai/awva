@@ -9,7 +9,7 @@
 // package has any more are removed.
 use std::path::{Path, PathBuf};
 
-use awva_package::{self as package, KIND_MANIFEST, KIND_PRESET, MODULE_HEADER, Target};
+use awva_package::{Package, Target};
 use serde_json::Value;
 
 use awva_host::abi::NSC_ABI;
@@ -177,36 +177,25 @@ impl Catalog {
 			e.error = "can't be read".into();
 			return;
 		};
-		let p = bytes.as_slice();
-		// the container and every section's crc
-		if let Err(why) = package::check_file(p) {
-			e.error = why;
-			return;
-		}
-		let h = package::PackageHeader::read(p);
-		if h.abi != NSC_ABI {
-			e.error = format!("an awva component of ABI {} (this app takes ABI {NSC_ABI})", h.abi);
-			return;
-		}
-		let secs = package::sections(p);
-		// the manifest
-		let m = package::find_section(p, KIND_MANIFEST, None).and_then(|ms| serde_json::from_slice::<Value>(ms.of(p)).ok());
-		let Some(m) = m.filter(Value::is_object) else {
-			e.error = "no manifest".into();
-			return;
+		// the container, every section's crc, the manifest
+		let pkg = match Package::parse(&bytes) {
+			Ok(pkg) => pkg,
+			Err(why) => {
+				e.error = why.to_string();
+				return;
+			}
 		};
-		let format = str_of(&m, "format", "");
-		if format != "awva-package/2" {
-			e.error = format!("manifest format \"{format}\" (this app reads awva-package/2)");
+		if pkg.abi() != NSC_ABI {
+			e.error = format!("an awva component of ABI {} (this app takes ABI {NSC_ABI})", pkg.abi());
 			return;
 		}
-		e.label = str_of(&m, "label", &e.label);
-		let id = str_of(&m, "id", "");
-		let base = str_of(&m, "awva", "");
+		let m = pkg.manifest();
+		e.label = m.label.clone();
+		let id = m.id.clone();
+		let base = m.awva.clone().unwrap_or_default();
 		let pin = AWVA_COMMIT;
-		let any_image = m.get("images").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
-		let mut presets: Vec<(String, Vec<u8>)> =
-			secs.iter().filter(|s| s.kind == KIND_PRESET).map(|s| (s.tag(), s.of(p).to_vec())).collect();
+		let any_image = pkg.images().next().is_some();
+		let mut presets: Vec<(String, Vec<u8>)> = pkg.presets().map(|s| (s.tag.clone(), s.bytes.to_vec())).collect();
 		presets.sort();
 		if !any_image {
 			// presets for the built-in engine of its id (the pinned awva's), never another package's
@@ -224,8 +213,8 @@ impl Catalog {
 			// this computer's image, its module header checked as every host checks it (a PC's
 			// images have no relocations: the OS loader relocates)
 			let tag = host_tag();
-			let (mh, img) = match package::image_for(p, &Target::pc(&tag)) {
-				Ok(i) if i.0.reloc_count == 0 => i,
+			let img = match pkg.image(&Target::pc(&tag)) {
+				Ok(img) if img.relocs.is_empty() => img,
 				Ok(_) => {
 					e.error = format!("image for {tag}: relocations (an embedded host's image)");
 					return;
@@ -237,14 +226,14 @@ impl Catalog {
 			};
 			// copied out (a package can be written again while its engine plays), named by its content,
 			// and loaded once for the process
-			let name = format!("{:08x}-{}{LIBRARY_SUFFIX}", mh.payload_crc, mh.image_size);
+			let name = format!("{:08x}-{}{LIBRARY_SUFFIX}", img.crc(), img.code.len());
 			copies.push(name.clone());
 			let loaded = self.images.iter().find(|(n, _)| *n == name).map(|(_, c)| *c);
 			let c = match loaded {
 				Some(c) => c,
 				None => {
 					let copy: PathBuf = images_dir().join(&name);
-					let bytes = &img[MODULE_HEADER..MODULE_HEADER + mh.image_size as usize];
+					let bytes = img.code;
 					if read_file(&copy, bytes.len()).as_deref() != Some(bytes) && !write_file(&copy, bytes) {
 						e.error = "the image can't be copied out".into();
 						return;

@@ -97,7 +97,7 @@ std::vector<uint8_t> vector_file(const std::string& name) {
 	return std::vector<uint8_t>(std::istreambuf_iterator<char>(f), {});
 }
 
-// the vectors' targets (rust/awva-package/tests/vectors.rs): an embedded host's, and a PC's
+// the vectors' targets (rust/awva-package/src/vectors.rs): an embedded host's, and a PC's
 const nscpkg::Target kVectorBoard = {"armv7em-fpv5-d16-softfp", "armv7em", "fpv5-d16", "softfp", 24 * 1024, 100 * 1024, 160 * 1024, 4096, 10, 128};
 const nscpkg::Target kVectorPC = {"x86_64-linux", "x86_64-linux", "", "", 0xffffffffu, 0xffffffffu, 0xffffffffu, 0, 1, 0xffffffffu};
 

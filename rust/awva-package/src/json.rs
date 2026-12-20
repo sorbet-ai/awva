@@ -3,6 +3,7 @@
 //! The JSON the packager reads and writes: the manifest (nsc_manifest's, then the package's). An
 //! object keeps its keys in their order; a number keeps its text. Written as two-space indented
 //! text (one key or item a line).
+use crate::Error;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -117,7 +118,7 @@ fn quote(o: &mut String, s: &str) {
 }
 
 /// JSON text read: Err says where it stops being JSON
-pub fn parse(text: &str) -> Result<Value, String> {
+pub fn parse(text: &str) -> Result<Value, Error> {
 	let mut p = Parser { s: text.as_bytes(), i: 0 };
 	let v = p.value(0)?;
 	p.ws();
@@ -133,8 +134,8 @@ struct Parser<'a> {
 }
 
 impl Parser<'_> {
-	fn err(&self, what: &str) -> String {
-		format!("{what} at byte {}", self.i)
+	fn err(&self, what: &'static str) -> Error {
+		Error::Json { what, at: self.i }
 	}
 	fn ws(&mut self) {
 		while self.i < self.s.len() && matches!(self.s[self.i], b' ' | b'\t' | b'\n' | b'\r') {
@@ -149,7 +150,7 @@ impl Parser<'_> {
 			false
 		}
 	}
-	fn value(&mut self, depth: usize) -> Result<Value, String> {
+	fn value(&mut self, depth: usize) -> Result<Value, Error> {
 		if depth > 64 {
 			return Err(self.err("nested too deep"));
 		}
@@ -209,7 +210,7 @@ impl Parser<'_> {
 			_ => Err(self.err("not a value")),
 		}
 	}
-	fn number(&mut self) -> Result<Value, String> {
+	fn number(&mut self) -> Result<Value, Error> {
 		let a = self.i;
 		let digits = |p: &mut Self| {
 			let b = p.i;
@@ -237,12 +238,12 @@ impl Parser<'_> {
 		}
 		Ok(Value::Num(String::from_utf8_lossy(&self.s[a..self.i]).into_owned()))
 	}
-	fn hex4(&mut self) -> Result<u32, String> {
+	fn hex4(&mut self) -> Result<u32, Error> {
 		let h = self.s.get(self.i..self.i + 4).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u32::from_str_radix(h, 16).ok());
 		self.i += 4;
 		h.ok_or_else(|| self.err("a bad \\u escape"))
 	}
-	fn string(&mut self) -> Result<String, String> {
+	fn string(&mut self) -> Result<String, Error> {
 		self.i += 1; // (the opening quote)
 		let mut out: Vec<u8> = Vec::new();
 		loop {

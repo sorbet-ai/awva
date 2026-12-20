@@ -18,8 +18,9 @@
 // first so an embedded host can stream the image into flash through the relocator 32 bytes at a time
 // (a programmed flash word can't be patched later). On a PC the image is the DLL / dylib / so and
 // there are no relocations (the OS loader relocates). The other hosts and the packager read and
-// write packages with the Rust crate rust/awva-package; tests/packages/ (the golden vectors) holds
-// the two to the same verdicts in the same words.
+// write packages with the Rust crate rust/awva-package (its wire format, src/format.rs, is this
+// file function for function); tests/packages/ (the golden vectors) holds the two to the same
+// verdicts in the same words.
 #ifndef NSC_PACKAGE_H_
 #define NSC_PACKAGE_H_
 
@@ -183,8 +184,10 @@ struct Target {
 	uint32_t image_max; // the largest image it takes (an embedded host's slot)
 };
 
-// a module header against the target: its own integrity, then ABI, architecture, float ABI,
-// regions, image, stack and voices. size: the image section's size (0: not known yet).
+// a module header against the target: its own integrity first (magic, crc, format, fields, its
+// relocations' count, its sizes, entry and channels: whatever the target), then whether the
+// target takes it (ABI, architecture, FPU, float ABI, regions, image, stack and voices). size: the
+// image section's size (0: not known yet).
 inline bool check_module(const ModuleHeader& m, uint32_t size, const Target& t, Reason& why) {
 	if (m.magic != MODULE_MAGIC) return why.s("not a module"), false;
 	if (crc32(0, &m, 252) != m.header_crc) return why.s("module header crc"), false;
@@ -193,14 +196,15 @@ inline bool check_module(const ModuleHeader& m, uint32_t size, const Target& t, 
 	    !terminated(m.toolchain, sizeof m.toolchain) || !terminated(m.id, sizeof m.id) || !terminated(m.uid, sizeof m.uid) ||
 	    !terminated(m.version, sizeof m.version) || m.id[0] == 0)
 		return why.s("bad module header"), false;
+	if (m.reloc_count > MAX_RELOCS) return why.s("relocations ").u(m.reloc_count).s(" > ").u(MAX_RELOCS), false;
+	if (size && size != sizeof(ModuleHeader) + 4ull * m.reloc_count + m.image_size) return why.s("image size"), false;
+	if (m.image_size == 0 || (m.entry_offset & ~1u) >= m.image_size) return why.s("entry out of range"), false;
+	if (m.channels != 1 && m.channels != 2) return why.s("channels ").u(static_cast<uint32_t>(m.channels)), false;
 	if (m.abi != NSC_ABI) return why.s("abi ").u(m.abi).s(", the host has ").u(NSC_ABI), false;
 	if (!field_is(m.arch, t.arch)) return why.s("arch ").s(m.arch).s(", this is ").s(t.arch), false;
 	if (!field_is(m.fpu, t.fpu)) return why.s("fpu ").s(m.fpu[0] ? m.fpu : "none").s(", this has ").s(t.fpu[0] ? t.fpu : "none"), false;
 	if (!field_is(m.float_abi, t.float_abi))
 		return why.s("float abi ").s(m.float_abi[0] ? m.float_abi : "none").s(", this is ").s(t.float_abi[0] ? t.float_abi : "none"), false;
-	if (m.reloc_count > MAX_RELOCS) return why.s("relocations ").u(m.reloc_count).s(" > ").u(MAX_RELOCS), false;
-	if (size && size != sizeof(ModuleHeader) + 4ull * m.reloc_count + m.image_size) return why.s("image size"), false;
-	if (m.image_size == 0 || (m.entry_offset & ~1u) >= m.image_size) return why.s("entry out of range"), false;
 	if (m.hot_bytes > t.hot_max) return why.s("hot ").kb(m.hot_bytes).s(" > ").kb(t.hot_max), false;
 	if (m.stream_bytes > t.stream_max) return why.s("stream ").kb(m.stream_bytes).s(" > ").kb(t.stream_max), false;
 	if (m.bulk_bytes > t.bulk_max) return why.s("bulk ").kb(m.bulk_bytes).s(" > ").kb(t.bulk_max), false;
@@ -208,7 +212,6 @@ inline bool check_module(const ModuleHeader& m, uint32_t size, const Target& t, 
 	if (t.stack_max && m.stack_bytes == 0) return why.s("stack not measured"), false;
 	if (t.stack_max && m.stack_bytes > t.stack_max) return why.s("stack ").u(m.stack_bytes).s(" > ").u(t.stack_max), false;
 	if (m.max_voices < t.voices) return why.s("voices ").u(static_cast<uint32_t>(m.max_voices)).s(" < ").u(static_cast<uint32_t>(t.voices)), false;
-	if (m.channels != 1 && m.channels != 2) return why.s("channels ").u(static_cast<uint32_t>(m.channels)), false;
 	return true;
 }
 

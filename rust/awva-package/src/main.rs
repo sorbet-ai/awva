@@ -16,7 +16,32 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use awva_package::Error;
 use awva_package::pack::{self, HostArgs, ModuleArgs, PackageArgs, StackCheck};
+
+/// why a command didn't run: its arguments (exit 2), or a refusal (exit 1)
+enum Failure {
+	Usage(String),
+	Refused(Error),
+}
+
+impl From<String> for Failure {
+	fn from(s: String) -> Failure {
+		Failure::Usage(s)
+	}
+}
+
+impl From<&str> for Failure {
+	fn from(s: &str) -> Failure {
+		Failure::Usage(s.into())
+	}
+}
+
+impl From<Error> for Failure {
+	fn from(e: Error) -> Failure {
+		Failure::Refused(e)
+	}
+}
 
 fn usage(msg: &str) -> ExitCode {
 	eprintln!("awva-package: {msg} (the usage: rust/awva-package/src/main.rs)");
@@ -65,7 +90,7 @@ fn pair(s: &str, what: &str) -> Result<(String, PathBuf), String> {
 	Ok((k.to_string(), PathBuf::from(v)))
 }
 
-fn run(cmd: &str, rest: &[String]) -> Result<Result<String, String>, String> {
+fn run(cmd: &str, rest: &[String]) -> Result<String, Failure> {
 	match cmd {
 		"module" => {
 			let a = Args::parse(rest, &["objdump", "stackcheck", "python", "limits"])?;
@@ -73,7 +98,7 @@ fn run(cmd: &str, rest: &[String]) -> Result<Result<String, String>, String> {
 			let need = |name: &str| a.path(name).ok_or_else(|| format!("module needs --{name}"));
 			let python = a.path("python").unwrap_or_else(|| "python3".into());
 			let stack = StackCheck { objdump: need("objdump")?, stackcheck: need("stackcheck")?, python };
-			Ok(pack::module(&ModuleArgs { elf: elf.into(), out: out.into(), stack, limits: need("limits")? }))
+			Ok(pack::module(&ModuleArgs { elf: elf.into(), out: out.into(), stack, limits: need("limits")? })?)
 		}
 		"host" => {
 			let a = Args::parse(rest, &["midi"])?;
@@ -86,7 +111,7 @@ fn run(cmd: &str, rest: &[String]) -> Result<Result<String, String>, String> {
 				}
 				None => None,
 			};
-			Ok(pack::host(&HostArgs { library: library.into(), manifest: manifest.into(), tag, toolchain, out: out.into(), midi }))
+			Ok(pack::host(&HostArgs { library: library.into(), manifest: manifest.into(), tag, toolchain, out: out.into(), midi })?)
 		}
 		"package" => {
 			let a = Args::parse(rest, &["image", "manifest", "engine", "label", "awva", "presets", "preset"])?;
@@ -100,14 +125,14 @@ fn run(cmd: &str, rest: &[String]) -> Result<Result<String, String>, String> {
 				awva: a.one("awva"),
 				presets: a.path("presets"),
 				preset: a.all("preset").iter().map(|s| pair(s, "--preset")).collect::<Result<_, _>>()?,
-			}))
+			})?)
 		}
 		"show" => {
 			let a = Args::parse(rest, &[])?;
 			let [file] = <[String; 1]>::try_from(a.pos.clone()).map_err(|_| "show <x.awvapkg | x.nscm>".to_string())?;
-			Ok(pack::show(file.as_ref()))
+			Ok(pack::show(file.as_ref())?)
 		}
-		_ => Err(format!("no command {cmd}: module, host, package or show")),
+		_ => Err(format!("no command {cmd}: module, host, package or show").into()),
 	}
 }
 
@@ -115,13 +140,13 @@ fn main() -> ExitCode {
 	let args: Vec<String> = std::env::args().skip(1).collect();
 	let Some(cmd) = args.first() else { return usage("no command: module, host, package or show") };
 	match run(cmd, &args[1..]) {
-		Err(e) => usage(&e),
-		Ok(Ok(msg)) => {
+		Err(Failure::Usage(e)) => usage(&e),
+		Ok(msg) => {
 			println!("{msg}");
 			ExitCode::SUCCESS
 		}
-		Ok(Err(e)) => {
-			eprintln!("awva-package: {e}");
+		Err(Failure::Refused(e)) => {
+			eprintln!("awva-package {cmd}: {e}");
 			ExitCode::FAILURE
 		}
 	}

@@ -1,36 +1,39 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
-//! The container: its layout, its checks and the relocator of a Cortex-M7 module image, as
-//! component/include/nsc/package.h has them (an embedded host's loader reads packages with that
-//! header, every other host with this crate). Both give the same verdict in the same words on the
-//! same bytes: component/tests/packages/ (the golden vectors, written by this crate's writer) are
-//! read by both test suites.
+//! The wire format: the container's layout, its checks and the relocator of a Cortex-M7 module
+//! image, function for function as component/include/nsc/package.h has them (an embedded host's
+//! loader reads packages with that header, every other host with this crate). Both give the same
+//! verdict in the same words on the same bytes: the golden vectors (component/tests/packages/,
+//! written and checked by src/vectors.rs) are read by both test suites. The crate's API (package.rs)
+//! is built on these; nothing here is public but the checksum and the board's tag.
 //!
 //! A package, little-endian, every offset from the start of the file:
 //!   package header (64 B)  'NSCP', format, the ABI, the schema hash, the section table's place
 //!   section table          n x 48 B: kind, tag, offset, size, crc32; offsets ascending, no overlap,
 //!                          no two sections of one kind and tag
-//!   sections               kind 1 the manifest (JSON, the first), kind 2 an image (tag: its target),
-//!                          kind 3 a preset file (tag: its name; awva-preset/1)
+//!   sections               kind 1 the manifest (JSON, the first and only there), kind 2 an image
+//!                          (tag: its target), kind 3 a preset file (tag: its name; awva-preset/1)
 //! An image section is a module header (256 B), then the relocation list (reloc_count words: the
 //! places that hold an address, ascending), then the image. On a PC the image is the DLL / dylib /
 //! so as it is, with no relocations.
+use crate::Error;
+use crate::package::{ModuleHeader, Target};
 
-pub use awva_component::abi::NSC_ABI;
+pub(crate) use awva_component::abi::NSC_ABI;
 
-pub const PACKAGE_MAGIC: u32 = 0x5043_534e; // "NSCP"
-pub const MODULE_MAGIC: u32 = 0x4d43_534e; // "NSCM"
-pub const FORMAT: u16 = 1;
-pub const MAX_SECTIONS: u32 = 32;
+pub(crate) const PACKAGE_MAGIC: u32 = 0x5043_534e; // "NSCP"
+pub(crate) const MODULE_MAGIC: u32 = 0x4d43_534e; // "NSCM"
+pub(crate) const FORMAT: u16 = 1;
+pub(crate) const MAX_SECTIONS: u32 = 32;
 /// an embedded host buffers the relocation list before the image
-pub const MAX_RELOCS: u32 = 4096;
-pub const KIND_MANIFEST: u32 = 1;
-pub const KIND_IMAGE: u32 = 2;
-pub const KIND_PRESET: u32 = 3;
+pub(crate) const MAX_RELOCS: u32 = 4096;
+pub(crate) const KIND_MANIFEST: u32 = 1;
+pub(crate) const KIND_IMAGE: u32 = 2;
+pub(crate) const KIND_PRESET: u32 = 3;
 
-pub const PACKAGE_HEADER: usize = 64;
-pub const SECTION: usize = 48;
-pub const MODULE_HEADER: usize = 256;
+pub(crate) const PACKAGE_HEADER: usize = 64;
+pub(crate) const SECTION: usize = 48;
+pub(crate) const MODULE_HEADER: usize = 256;
 
 /// the board's image tag (its module header's arch is "armv7em")
 pub const BOARD_TAG: &str = "armv7em-fpv5-d16-softfp";
@@ -47,36 +50,27 @@ pub fn crc32(crc: u32, data: &[u8]) -> u32 {
 	!c
 }
 
-pub fn rd32(p: &[u8], at: usize) -> u32 {
+pub(crate) fn rd32(p: &[u8], at: usize) -> u32 {
 	u32::from_le_bytes([p[at], p[at + 1], p[at + 2], p[at + 3]])
 }
 fn rd16(p: &[u8], at: usize) -> u16 {
 	u16::from_le_bytes([p[at], p[at + 1]])
 }
 
-/// a fixed string field's text: up to its first NUL
-pub fn field(f: &[u8]) -> &[u8] {
-	let n = f.iter().position(|&b| b == 0).unwrap_or(f.len());
-	&f[..n]
+/// a fixed string field's bytes: up to its first NUL
+fn field(f: &[u8]) -> &[u8] {
+	&f[..f.iter().position(|&b| b == 0).unwrap_or(f.len())]
 }
 
-/// a fixed string field as text (lossy)
-pub fn field_text(f: &[u8]) -> String {
+/// a fixed string field's text (lossy)
+pub(crate) fn field_text(f: &[u8]) -> String {
 	String::from_utf8_lossy(field(f)).into_owned()
 }
 
-/// strncmp(field, s, N) == 0 (package.h's field_is)
-pub fn field_is(f: &[u8], s: &str) -> bool {
-	let s = s.as_bytes();
-	let n = f.len();
-	let s_cut = &s[..s.len().min(n)];
-	field(f) == s_cut && (s.len() >= n || field(f).len() == s.len())
-}
-
-/// a fixed string field: s, NUL-padded, its last byte NUL; Err when it doesn't fit
-pub fn put_field(f: &mut [u8], s: &str) -> Result<(), String> {
+/// a fixed string field: s, NUL-padded, its last byte NUL
+pub(crate) fn put_field(f: &mut [u8], s: &str) -> Result<(), Error> {
 	if s.len() >= f.len() || s.as_bytes().contains(&0) {
-		return Err(format!("'{s}' is longer than {} bytes", f.len() - 1));
+		return Err(Error::Field { text: s.into(), max: f.len() - 1 });
 	}
 	f.fill(0);
 	f[..s.len()].copy_from_slice(s.as_bytes());
@@ -84,7 +78,7 @@ pub fn put_field(f: &mut [u8], s: &str) -> Result<(), String> {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PackageHeader {
+pub(crate) struct PackageHeader {
 	pub magic: u32,
 	pub format: u16,
 	pub header_size: u16,
@@ -128,8 +122,9 @@ impl PackageHeader {
 	}
 }
 
+/// a section table's entry (package.h Section)
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Section {
+pub(crate) struct Entry {
 	pub kind: u32,
 	pub tag: [u8; 32],
 	pub offset: u32,
@@ -137,7 +132,7 @@ pub struct Section {
 	pub crc: u32,
 }
 
-impl Section {
+impl Entry {
 	pub fn read(p: &[u8]) -> Self {
 		let mut tag = [0u8; 32];
 		tag.copy_from_slice(&p[4..36]);
@@ -152,41 +147,32 @@ impl Section {
 		b[44..48].copy_from_slice(&self.crc.to_le_bytes());
 		b
 	}
-	/// the tag as text
-	pub fn tag(&self) -> String {
-		field_text(&self.tag)
-	}
-	/// the section's bytes in a checked package
+	/// its bytes in a checked package
 	pub fn of<'a>(&self, p: &'a [u8]) -> &'a [u8] {
 		&p[self.offset as usize..self.offset as usize + self.size as usize]
 	}
 }
 
+/// the module header as it is stored (package.h ModuleHeader)
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ModuleHeader {
+pub(crate) struct RawModule {
 	pub magic: u32,
 	pub format: u16,
 	pub header_size: u16,
 	pub abi: u32,
-	/// "armv7em", "x86_64-windows", "arm64-macos", "x86_64-macos", "x86_64-linux"
 	pub arch: [u8; 16],
-	/// "fpv5-d16"; "" on a PC
 	pub fpu: [u8; 12],
-	/// "softfp"; "" on a PC
 	pub float_abi: [u8; 8],
 	pub toolchain: [u8; 24],
 	pub image_size: u32,
 	pub reloc_count: u32,
-	/// nsc_entry from the image's start (Thumb bit set on Arm; 0 on a PC)
 	pub entry_offset: u32,
-	/// the deepest stack of the component's functions (0: not measured)
 	pub stack_bytes: u32,
 	pub hot_bytes: u32,
 	pub stream_bytes: u32,
 	pub bulk_bytes: u32,
 	pub max_voices: i32,
 	pub channels: i32,
-	/// 0xrrggbb
 	pub colour: u32,
 	pub schema_hash: u32,
 	pub id: [u8; 32],
@@ -199,13 +185,7 @@ pub struct ModuleHeader {
 	pub header_crc: u32,
 }
 
-impl Default for ModuleHeader {
-	fn default() -> Self {
-		Self::read(&[0u8; MODULE_HEADER])
-	}
-}
-
-impl ModuleHeader {
+impl RawModule {
 	pub fn read(p: &[u8]) -> Self {
 		fn arr<const N: usize>(p: &[u8], at: usize) -> [u8; N] {
 			p[at..at + N].try_into().expect("a fixed field")
@@ -268,52 +248,93 @@ impl ModuleHeader {
 		put(252, &self.header_crc.to_le_bytes());
 		b
 	}
-	/// an image section: this header (magic, format and crcs filled in), then the payload (the
-	/// relocation words, then the image)
-	pub fn seal(mut self, payload: &[u8]) -> Vec<u8> {
+	/// a header's fields as stored (Err: a text that doesn't fit its field); its sizes and crcs 0
+	pub fn of(h: &ModuleHeader) -> Result<RawModule, Error> {
+		let mut m = RawModule::read(&[0u8; MODULE_HEADER]);
+		(m.abi, m.entry_offset, m.stack_bytes) = (h.abi, h.entry_offset, h.stack_bytes);
+		(m.hot_bytes, m.stream_bytes, m.bulk_bytes) = (h.hot_bytes, h.stream_bytes, h.bulk_bytes);
+		(m.max_voices, m.channels, m.colour, m.schema_hash) = (h.max_voices, h.channels, h.colour, h.schema_hash);
+		put_field(&mut m.arch, &h.arch)?;
+		put_field(&mut m.fpu, &h.fpu)?;
+		put_field(&mut m.float_abi, &h.float_abi)?;
+		put_field(&mut m.toolchain, &h.toolchain)?;
+		put_field(&mut m.id, &h.id)?;
+		put_field(&mut m.uid, &h.uid)?;
+		put_field(&mut m.version, &h.version)?;
+		Ok(m)
+	}
+	/// its fields as text
+	pub fn header(&self) -> ModuleHeader {
+		ModuleHeader {
+			abi: self.abi,
+			arch: field_text(&self.arch),
+			fpu: field_text(&self.fpu),
+			float_abi: field_text(&self.float_abi),
+			toolchain: field_text(&self.toolchain),
+			entry_offset: self.entry_offset,
+			stack_bytes: self.stack_bytes,
+			hot_bytes: self.hot_bytes,
+			stream_bytes: self.stream_bytes,
+			bulk_bytes: self.bulk_bytes,
+			max_voices: self.max_voices,
+			channels: self.channels,
+			colour: self.colour,
+			schema_hash: self.schema_hash,
+			id: field_text(&self.id),
+			uid: field_text(&self.uid),
+			version: field_text(&self.version),
+		}
+	}
+	/// an image section: this header (magic, format, sizes and crcs filled in), then the payload
+	/// (the relocation words, then the image)
+	pub fn seal(mut self, relocs: &[u32], image: &[u8]) -> Vec<u8> {
+		let mut payload: Vec<u8> = relocs.iter().flat_map(|w| w.to_le_bytes()).collect();
+		payload.extend_from_slice(image);
 		self.magic = MODULE_MAGIC;
 		self.format = FORMAT;
 		self.header_size = MODULE_HEADER as u16;
-		self.payload_crc = crc32(0, payload);
+		self.image_size = image.len() as u32;
+		self.reloc_count = relocs.len() as u32;
+		self.payload_crc = crc32(0, &payload);
 		self.header_crc = crc32(0, &self.bytes()[..252]);
 		let mut out = self.bytes().to_vec();
-		out.extend_from_slice(payload);
+		out.extend_from_slice(&payload);
 		out
 	}
 }
 
 /// the package header and its section table: the first 64 + n * 48 bytes of a package (package.h
 /// check_package). total: the package's size when known (0: streaming, the size is checked later).
-pub fn check_package(p: &[u8], total: u32) -> Result<(), String> {
+pub(crate) fn check_package(p: &[u8], total: u32) -> Result<(), Error> {
 	if p.len() < PACKAGE_HEADER {
-		return Err("not a package (short)".into());
+		return Err(Error::Short);
 	}
 	let h = PackageHeader::read(p);
 	if h.magic != PACKAGE_MAGIC {
-		return Err("not a package".into());
+		return Err(Error::NotAPackage);
 	}
 	if crc32(0, &p[..60]) != h.header_crc {
-		return Err("package header crc".into());
+		return Err(Error::HeaderCrc);
 	}
 	if h.format != FORMAT || h.header_size as usize != PACKAGE_HEADER {
-		return Err(format!("package format {}, the host reads {FORMAT}", h.format));
+		return Err(Error::Format(h.format));
 	}
 	if h.n_sections == 0 || h.n_sections > MAX_SECTIONS || h.table_offset as usize != PACKAGE_HEADER {
-		return Err("bad section table".into());
+		return Err(Error::BadTable);
 	}
 	if total != 0 && h.file_size != total {
-		return Err(format!("package size {total}, header says {}", h.file_size));
+		return Err(Error::Size { file: total, header: h.file_size });
 	}
 	let table_end = PACKAGE_HEADER + h.n_sections as usize * SECTION;
 	if p.len() < table_end {
-		return Err("not a package (short)".into());
+		return Err(Error::Short);
 	}
 	if crc32(0, &p[PACKAGE_HEADER..table_end]) != h.table_crc {
-		return Err("section table crc".into());
+		return Err(Error::TableCrc);
 	}
 	// each section: a known kind, the manifest first and only there, no two of one kind and tag,
 	// its tag terminated, its bytes 4-byte aligned, after the one before and inside the file
-	let entry = |i: u32| Section::read(&p[PACKAGE_HEADER + i as usize * SECTION..]);
+	let entry = |i: u32| Entry::read(&p[PACKAGE_HEADER + i as usize * SECTION..]);
 	let mut at = table_end as u32;
 	for i in 0..h.n_sections {
 		let s = entry(i);
@@ -327,101 +348,38 @@ pub fn check_package(p: &[u8], total: u32) -> Result<(), String> {
 			|| s.size > h.file_size
 			|| s.offset > h.file_size - s.size
 		{
-			return Err(format!("bad section {i}"));
+			return Err(Error::BadSection(i));
 		}
 		at = s.offset + s.size;
 	}
 	Ok(())
 }
 
-/// every section of a checked package, in table order
-pub fn sections(p: &[u8]) -> Vec<Section> {
+/// the section table's entries of a checked package, in table order
+pub(crate) fn entries(p: &[u8]) -> Vec<Entry> {
 	let n = rd32(p, 16) as usize;
-	(0..n).map(|i| Section::read(&p[PACKAGE_HEADER + i * SECTION..])).collect()
+	(0..n).map(|i| Entry::read(&p[PACKAGE_HEADER + i * SECTION..])).collect()
 }
 
-/// the section of kind with tag (None: any tag), of a checked package (package.h find_section)
-pub fn find_section(p: &[u8], kind: u32, tag: Option<&str>) -> Option<Section> {
-	sections(p).into_iter().find(|s| s.kind == kind && tag.is_none_or(|t| field_is(&s.tag, t)))
+/// a module header against the target (package.h check_module): its own integrity
+/// (check_module_header), then whether the target takes it (check_fit)
+pub(crate) fn check_module(m: &RawModule, size: u32, t: &Target) -> Result<(), Error> {
+	check_module_header(m, size)?;
+	check_fit(&m.header(), m.image_size, t)
 }
 
-/// a whole package checked: the container, then every section's crc (a host that has the whole
-/// file; an embedded host streams it and checks each section as it passes)
-pub fn check_file(p: &[u8]) -> Result<(), String> {
-	check_package(p, u32::try_from(p.len()).unwrap_or(u32::MAX))?;
-	for s in sections(p) {
-		if crc32(0, s.of(p)) != s.crc {
-			return Err(format!("section {}: crc", s.tag()));
-		}
-	}
-	Ok(())
-}
-
-/// What a target is: the image it takes and what it has room for (package.h Target)
-#[derive(Clone, Debug)]
-pub struct Target {
-	/// the image section it takes: "armv7em-fpv5-d16-softfp", "x86_64-windows", ...
-	pub tag: String,
-	/// the module header's arch
-	pub arch: String,
-	/// "" on a PC
-	pub fpu: String,
-	/// "" on a PC
-	pub float_abi: String,
-	pub hot_max: u32,
-	pub stream_max: u32,
-	pub bulk_max: u32,
-	/// 0: not checked (a PC's images aren't measured)
-	pub stack_max: u32,
-	/// the host's voices: a module must take at least this many
-	pub voices: i32,
-	/// the largest image it takes (an embedded host's slot)
-	pub image_max: u32,
-}
-
-impl Target {
-	/// a PC's: its tag is its arch, no FPU or float ABI of its own, room for any regions
-	pub fn pc(tag: &str) -> Target {
-		Target {
-			tag: tag.into(),
-			arch: tag.into(),
-			fpu: String::new(),
-			float_abi: String::new(),
-			hot_max: u32::MAX,
-			stream_max: u32::MAX,
-			bulk_max: u32::MAX,
-			stack_max: 0,
-			voices: 1,
-			image_max: u32::MAX,
-		}
-	}
-}
-
-/// "1 KB": bytes in whole KB, rounded up (package.h Reason::kb)
-fn kb(bytes: u32) -> String {
-	format!("{} KB", bytes.div_ceil(1024))
-}
-
-fn or_none(f: &[u8]) -> String {
-	if field(f).is_empty() { "none".into() } else { field_text(f) }
-}
-
-fn str_or_none(s: &str) -> &str {
-	if s.is_empty() { "none" } else { s }
-}
-
-/// a module header against the target: its own integrity, then ABI, architecture, float ABI,
-/// regions, image, stack and voices (package.h check_module). size: the image section's size (0: not
-/// known yet).
-pub fn check_module(m: &ModuleHeader, size: u32, t: &Target) -> Result<(), String> {
+/// a module header's integrity, whatever the target: its magic and crc, its format, its fields
+/// terminated and an id, its relocations, its sizes (size: the image section's; 0: not known yet),
+/// its entry, its channels
+pub(crate) fn check_module_header(m: &RawModule, size: u32) -> Result<(), Error> {
 	if m.magic != MODULE_MAGIC {
-		return Err("not a module".into());
+		return Err(Error::NotAModule);
 	}
 	if crc32(0, &m.bytes()[..252]) != m.header_crc {
-		return Err("module header crc".into());
+		return Err(Error::ModuleHeaderCrc);
 	}
 	if m.format != FORMAT || m.header_size as usize != MODULE_HEADER {
-		return Err(format!("module format {}, the host reads {FORMAT}", m.format));
+		return Err(Error::ModuleFormat(m.format));
 	}
 	let terminated = |f: &[u8]| f.contains(&0);
 	if !terminated(&m.arch)
@@ -433,73 +391,58 @@ pub fn check_module(m: &ModuleHeader, size: u32, t: &Target) -> Result<(), Strin
 		|| !terminated(&m.version)
 		|| m.id[0] == 0
 	{
-		return Err("bad module header".into());
-	}
-	if m.abi != NSC_ABI {
-		return Err(format!("abi {}, the host has {NSC_ABI}", m.abi));
-	}
-	if !field_is(&m.arch, &t.arch) {
-		return Err(format!("arch {}, this is {}", field_text(&m.arch), t.arch));
-	}
-	if !field_is(&m.fpu, &t.fpu) {
-		return Err(format!("fpu {}, this has {}", or_none(&m.fpu), str_or_none(&t.fpu)));
-	}
-	if !field_is(&m.float_abi, &t.float_abi) {
-		return Err(format!("float abi {}, this is {}", or_none(&m.float_abi), str_or_none(&t.float_abi)));
+		return Err(Error::BadModuleHeader);
 	}
 	if m.reloc_count > MAX_RELOCS {
-		return Err(format!("relocations {} > {MAX_RELOCS}", m.reloc_count));
+		return Err(Error::Relocations(m.reloc_count));
 	}
 	if size != 0 && size as u64 != MODULE_HEADER as u64 + 4 * m.reloc_count as u64 + m.image_size as u64 {
-		return Err("image size".into());
+		return Err(Error::ImageSize);
 	}
 	if m.image_size == 0 || (m.entry_offset & !1) >= m.image_size {
-		return Err("entry out of range".into());
-	}
-	if m.hot_bytes > t.hot_max {
-		return Err(format!("hot {} > {}", kb(m.hot_bytes), kb(t.hot_max)));
-	}
-	if m.stream_bytes > t.stream_max {
-		return Err(format!("stream {} > {}", kb(m.stream_bytes), kb(t.stream_max)));
-	}
-	if m.bulk_bytes > t.bulk_max {
-		return Err(format!("bulk {} > {}", kb(m.bulk_bytes), kb(t.bulk_max)));
-	}
-	if m.image_size > t.image_max {
-		return Err(format!("image {} > {}", m.image_size, t.image_max));
-	}
-	if t.stack_max != 0 && m.stack_bytes == 0 {
-		return Err("stack not measured".into());
-	}
-	if t.stack_max != 0 && m.stack_bytes > t.stack_max {
-		return Err(format!("stack {} > {}", m.stack_bytes, t.stack_max));
-	}
-	if m.max_voices < t.voices {
-		return Err(format!("voices {} < {}", m.max_voices as u32, t.voices as u32));
+		return Err(Error::Entry);
 	}
 	if m.channels != 1 && m.channels != 2 {
-		return Err(format!("channels {}", m.channels as u32));
+		return Err(Error::Channels(m.channels));
 	}
 	Ok(())
 }
 
-/// A checked package's image for the target: its section found, its module header checked
-/// (check_module), its payload's crc and its relocation list (check_relocs). The header and the
-/// section's bytes.
-pub fn image_for<'a>(p: &'a [u8], t: &Target) -> Result<(ModuleHeader, &'a [u8]), String> {
-	let s = find_section(p, KIND_IMAGE, Some(&t.tag)).ok_or_else(|| format!("no image for this target ({})", t.tag))?;
-	let img = s.of(p);
-	if img.len() < MODULE_HEADER {
-		return Err("not a module".into());
+/// whether the target takes a module: its ABI (the host's), architecture, FPU and float ABI, then
+/// its regions, image, stack and voices
+pub(crate) fn check_fit(m: &ModuleHeader, image_size: u32, t: &Target) -> Result<(), Error> {
+	if m.abi != NSC_ABI {
+		return Err(Error::Abi { module: m.abi, host: NSC_ABI });
 	}
-	let m = ModuleHeader::read(img);
-	check_module(&m, s.size, t)?;
-	if crc32(0, &img[MODULE_HEADER..]) != m.payload_crc {
-		return Err("image crc".into());
+	if m.arch != t.arch {
+		return Err(Error::Arch { module: m.arch.clone(), target: t.arch.clone() });
 	}
-	let relocs = &img[MODULE_HEADER..MODULE_HEADER + 4 * m.reloc_count as usize];
-	check_relocs(relocs, m.reloc_count, m.image_size)?;
-	Ok((m, img))
+	if m.fpu != t.fpu {
+		return Err(Error::Fpu { module: m.fpu.clone(), target: t.fpu.clone() });
+	}
+	if m.float_abi != t.float_abi {
+		return Err(Error::FloatAbi { module: m.float_abi.clone(), target: t.float_abi.clone() });
+	}
+	for (region, need, max) in
+		[("hot", m.hot_bytes, t.hot_max), ("stream", m.stream_bytes, t.stream_max), ("bulk", m.bulk_bytes, t.bulk_max)]
+	{
+		if need > max {
+			return Err(Error::Region { region, need, max });
+		}
+	}
+	if image_size > t.image_max {
+		return Err(Error::ImageTooLarge { size: image_size, max: t.image_max });
+	}
+	if t.stack_max != 0 && m.stack_bytes == 0 {
+		return Err(Error::StackNotMeasured);
+	}
+	if t.stack_max != 0 && m.stack_bytes > t.stack_max {
+		return Err(Error::Stack { need: m.stack_bytes, max: t.stack_max });
+	}
+	if m.max_voices < t.voices {
+		return Err(Error::Voices { module: m.max_voices, host: t.voices });
+	}
+	Ok(())
 }
 
 // The relocation list: entries in ascending order of their place in the image, each a word whose
@@ -509,22 +452,22 @@ pub fn image_for<'a>(p: &'a [u8], t: &Target) -> Result<(ModuleHeader, &'a [u8])
 //   RELOC_MOVT   a Thumb-2 MOVT (T1) that loads the high half: the entry's next word is the address
 //                as linked (at 0), and the instruction's 16-bit immediate becomes that half of
 //                address + base. Halfword-aligned; may straddle two of the relocator's chunks.
-pub const RELOC_ABS32: u32 = 0;
-pub const RELOC_MOVW: u32 = 1;
-pub const RELOC_MOVT: u32 = 2;
-pub const RELOC_OFFSET: u32 = 0x3fff_ffff;
-pub const fn reloc_kind(w: u32) -> u32 {
+pub(crate) const RELOC_ABS32: u32 = 0;
+pub(crate) const RELOC_MOVW: u32 = 1;
+pub(crate) const RELOC_MOVT: u32 = 2;
+const RELOC_OFFSET: u32 = 0x3fff_ffff;
+const fn reloc_kind(w: u32) -> u32 {
 	w >> 30
 }
 /// the words an entry takes
-pub const fn reloc_words(w: u32) -> u32 {
+const fn reloc_words(w: u32) -> u32 {
 	if reloc_kind(w) == RELOC_ABS32 { 1 } else { 2 }
 }
 
 /// the relocation list (count words): whole entries, ascending, each place (4 bytes, whatever its
 /// kind) inside the image and clear of the one before, each MOVW/MOVT's address inside the image
 /// too (package.h check_relocs)
-pub fn check_relocs(relocs: &[u8], count: u32, image_size: u32) -> Result<(), String> {
+pub(crate) fn check_relocs(relocs: &[u8], count: u32, image_size: u32) -> Result<(), Error> {
 	let mut last = 0u32;
 	let mut i = 0u32;
 	while i < count {
@@ -532,10 +475,10 @@ pub fn check_relocs(relocs: &[u8], count: u32, image_size: u32) -> Result<(), St
 		let (o, kind) = (w & RELOC_OFFSET, reloc_kind(w));
 		let align = if kind == RELOC_ABS32 { 4 } else { 2 };
 		if kind > RELOC_MOVT || !o.is_multiple_of(align) || image_size < 4 || o > image_size - 4 || (i != 0 && o < last + 4) {
-			return Err("relocation offset out of range".into());
+			return Err(Error::RelocOffset);
 		}
 		if kind != RELOC_ABS32 && (i + 1 >= count || rd32(relocs, 4 * (i + 1) as usize) > image_size) {
-			return Err("relocation address out of range".into());
+			return Err(Error::RelocAddress);
 		}
 		last = o;
 		i += reloc_words(w);
@@ -545,7 +488,7 @@ pub fn check_relocs(relocs: &[u8], count: u32, image_size: u32) -> Result<(), St
 
 /// a Thumb-2 MOVW/MOVT's halfword at its place: its bits of the 16-bit immediate v (imm4:i:imm3:imm8)
 /// in place of the ones there; h 0 is the first halfword (i, imm4), 1 the second (imm3, imm8)
-pub const fn movw_movt_half(x: u16, h: u32, v: u32) -> u16 {
+const fn movw_movt_half(x: u16, h: u32, v: u32) -> u16 {
 	if h == 0 {
 		((x as u32 & !0x040f) | ((v >> 1) & 0x0400) | ((v >> 12) & 0xf)) as u16
 	} else {
@@ -557,7 +500,7 @@ pub const fn movw_movt_half(x: u16, h: u32, v: u32) -> u16 {
 /// to every address among them (package.h relocate). Chunks start on a word boundary (a word is
 /// never split; a MOVW/MOVT may be: each of its halfwords is written in its own chunk); next is the
 /// first entry not yet passed (0 at the start).
-pub fn relocate(dst: &mut [u8], src: &[u8], at: u32, relocs: &[u8], count: u32, next: &mut u32, base: u32) {
+pub(crate) fn relocate(dst: &mut [u8], src: &[u8], at: u32, relocs: &[u8], count: u32, next: &mut u32, base: u32) {
 	let n = src.len() as u32;
 	dst[..src.len()].copy_from_slice(src);
 	while *next < count {
@@ -590,12 +533,13 @@ pub fn relocate(dst: &mut [u8], src: &[u8], at: u32, relocs: &[u8], count: u32, 
 	}
 }
 
-/// A package written: the header, the section table, the sections in this order (kind, tag,
-/// bytes), each at a 4-byte boundary. Err for a tag that doesn't fit or more than 32 sections.
-pub fn write_package(abi: u32, schema_hash: u32, secs: &[(u32, &str, &[u8])]) -> Result<Vec<u8>, String> {
+/// A package's bytes: the header, the section table, the sections in this order (kind, tag,
+/// bytes), each at a 4-byte boundary. Err for a tag that doesn't fit or more than 32 sections;
+/// nothing else is checked (the golden vectors write damaged packages with it).
+pub(crate) fn write_package(abi: u32, schema_hash: u32, secs: &[(u32, &str, &[u8])]) -> Result<Vec<u8>, Error> {
 	let n = secs.len();
 	if n == 0 || n > MAX_SECTIONS as usize {
-		return Err(format!("{n} sections: a package has 1 to {MAX_SECTIONS}"));
+		return Err(Error::Sections(n));
 	}
 	let mut table = Vec::with_capacity(n * SECTION);
 	let mut body: Vec<u8> = Vec::new();
@@ -604,13 +548,13 @@ pub fn write_package(abi: u32, schema_hash: u32, secs: &[(u32, &str, &[u8])]) ->
 		while !(at + body.len()).is_multiple_of(4) {
 			body.push(0);
 		}
-		let mut s =
-			Section { kind, offset: (at + body.len()) as u32, size: bytes.len() as u32, crc: crc32(0, bytes), ..Default::default() };
+		let size = u32::try_from(bytes.len()).map_err(|_| Error::TooLarge)?;
+		let mut s = Entry { kind, offset: (at + body.len()) as u32, size, crc: crc32(0, bytes), ..Default::default() };
 		put_field(&mut s.tag, tag)?;
 		table.extend_from_slice(&s.bytes());
 		body.extend_from_slice(bytes);
 	}
-	let size = u32::try_from(at + body.len()).map_err(|_| "a package over 4 GB".to_string())?;
+	let size = u32::try_from(at + body.len()).map_err(|_| Error::TooLarge)?;
 	let mut h = PackageHeader {
 		magic: PACKAGE_MAGIC,
 		format: FORMAT,
@@ -641,19 +585,6 @@ mod tests {
 	}
 
 	#[test]
-	fn a_package_round_trips() {
-		let p = write_package(8, 0, &[(KIND_MANIFEST, "manifest", b"{}"), (KIND_PRESET, "01-a", b"xyz")]).expect("written");
-		assert_eq!(check_file(&p), Ok(()));
-		let s = find_section(&p, KIND_PRESET, Some("01-a")).expect("the preset");
-		assert_eq!(s.of(&p), b"xyz");
-		assert_eq!(s.offset % 4, 0);
-		assert!(find_section(&p, KIND_PRESET, Some("01")).is_none());
-		let mut bad = p.clone();
-		bad[61] ^= 1;
-		assert_eq!(check_package(&bad, bad.len() as u32), Err("package header crc".into()));
-	}
-
-	#[test]
 	fn a_table_has_the_manifest_first_and_once_known_kinds_and_no_two_sections_alike() {
 		let ok = |secs: &[(u32, &str, &[u8])]| {
 			let p = write_package(8, 0, secs).expect("written");
@@ -665,20 +596,19 @@ mod tests {
 		);
 		assert_eq!(
 			ok(&[(KIND_MANIFEST, "manifest", b"{}"), (KIND_PRESET, "a", b"1"), (KIND_PRESET, "a", b"2")]),
-			Err("bad section 2".into())
+			Err(Error::BadSection(2))
 		);
-		assert_eq!(ok(&[(KIND_PRESET, "a", b"1"), (KIND_MANIFEST, "manifest", b"{}")]), Err("bad section 0".into()));
-		assert_eq!(ok(&[(KIND_MANIFEST, "manifest", b"{}"), (KIND_MANIFEST, "more", b"{}")]), Err("bad section 1".into()));
-		assert_eq!(ok(&[(KIND_MANIFEST, "manifest", b"{}"), (4, "x", b"1")]), Err("bad section 1".into()));
+		assert_eq!(ok(&[(KIND_PRESET, "a", b"1"), (KIND_MANIFEST, "manifest", b"{}")]), Err(Error::BadSection(0)));
+		assert_eq!(ok(&[(KIND_MANIFEST, "manifest", b"{}"), (KIND_MANIFEST, "more", b"{}")]), Err(Error::BadSection(1)));
+		assert_eq!(ok(&[(KIND_MANIFEST, "manifest", b"{}"), (4, "x", b"1")]), Err(Error::BadSection(1)));
 	}
 
 	#[test]
-	fn fields_are_strncmp() {
+	fn a_field_is_its_text_nul_padded() {
 		let mut f = [0u8; 16];
 		put_field(&mut f, "x86_64-windows").expect("fits");
-		assert!(field_is(&f, "x86_64-windows"));
-		assert!(!field_is(&f, "x86_64-window"));
-		assert!(!field_is(&f, "x86_64-windowsx"));
-		assert!(put_field(&mut f, "0123456789abcdef").is_err());
+		assert_eq!(field_text(&f), "x86_64-windows");
+		assert_eq!(put_field(&mut f, "0123456789abcdef"), Err(Error::Field { text: "0123456789abcdef".into(), max: 15 }));
+		assert!(put_field(&mut f, "a\0b").is_err());
 	}
 }

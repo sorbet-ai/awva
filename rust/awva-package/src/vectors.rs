@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
-//! The golden vectors (component/tests/packages/): packages written by this crate's writer, good and
-//! damaged, and what the checks say of each (vectors.txt). This test holds both to the crate: the
-//! files are the writer's bytes, the verdicts its checks'. component/tests/test_package.cpp reads
-//! the same files and lines with package.h, so the C++ reader (an embedded host's) and this crate
-//! agree on the same packages, word for word.
+//! The golden vectors (component/tests/packages/): packages written by the wire format's writer,
+//! good and damaged, and what its checks (package.h's, function for function) say of each
+//! (vectors.txt). This test holds both to the crate: the files are the writer's bytes, the verdicts
+//! its checks'. component/tests/test_package.cpp reads the same files and lines with package.h, so
+//! the C++ reader (an embedded host's) and this crate agree on the same packages, word for word.
 //! After an intended change of the format or a refusal's words: AWVA_WRITE_VECTORS=1 cargo test -p
-//! awva-package --test vectors (and say so).
+//! awva-package vectors (and say so).
 //!
 //! vectors.txt, a line a check, tab-separated:
 //!   package    <file>  <verdict>                            check_package (total: the file's size)
@@ -18,7 +18,9 @@
 //! 24/100/160 KB, stack 4096, 10 voices, images up to 128 bytes) and "pc" (x86_64-linux).
 use std::path::{Path, PathBuf};
 
-use awva_package::*;
+use crate::Error;
+use crate::format::*;
+use crate::package::Target;
 
 fn dir() -> PathBuf {
 	Path::new(env!("CARGO_MANIFEST_DIR")).join("../../component/tests/packages")
@@ -43,8 +45,8 @@ fn target(name: &str) -> Target {
 }
 
 /// a module header's usual fields: an engine "vec" of ABI NSC_ABI
-fn header(arch: &str, fpu: &str, float_abi: &str, image: &[u8], relocs: &[u32]) -> ModuleHeader {
-	let mut h = ModuleHeader {
+fn header(arch: &str, fpu: &str, float_abi: &str, image: &[u8], relocs: &[u32]) -> RawModule {
+	let mut h = RawModule {
 		abi: NSC_ABI,
 		image_size: image.len() as u32,
 		reloc_count: relocs.len() as u32,
@@ -57,7 +59,7 @@ fn header(arch: &str, fpu: &str, float_abi: &str, image: &[u8], relocs: &[u32]) 
 		channels: 1,
 		colour: 0x40a0ff,
 		schema_hash: 0x1234_5678,
-		..Default::default()
+		..RawModule::read(&[0u8; MODULE_HEADER])
 	};
 	for (f, s) in [(&mut h.arch[..], arch), (&mut h.fpu[..], fpu), (&mut h.float_abi[..], float_abi)] {
 		put_field(f, s).expect("fits");
@@ -67,12 +69,6 @@ fn header(arch: &str, fpu: &str, float_abi: &str, image: &[u8], relocs: &[u32]) 
 	put_field(&mut h.uid, "com.sorbet-ai.awva.vec").expect("fits");
 	put_field(&mut h.version, "0123abc").expect("fits");
 	h
-}
-
-fn payload(relocs: &[u32], image: &[u8]) -> Vec<u8> {
-	let mut p: Vec<u8> = relocs.iter().flat_map(|w| w.to_le_bytes()).collect();
-	p.extend_from_slice(image);
-	p
 }
 
 /// a board image of 96 bytes: words that hold addresses, and Thumb-2 MOVW/MOVT pairs (one straddles
@@ -103,10 +99,11 @@ fn board_image() -> (Vec<u8>, Vec<u32>) {
 	(img, relocs)
 }
 
-const MANIFEST: &[u8] = b"{\n  \"format\": \"awva-package/2\",\n  \"label\": \"vec\",\n  \"id\": \"vec\",\n  \"images\": []\n}\n";
-
+/// a package (the wire's writer: what it is given, as it is), its manifest naming its images
 fn package(images: &[(&str, Vec<u8>)], presets: &[(&str, &[u8])]) -> Vec<u8> {
-	let mut secs: Vec<(u32, &str, &[u8])> = vec![(KIND_MANIFEST, "manifest", MANIFEST)];
+	let tags: Vec<String> = images.iter().map(|(t, _)| format!("\"{t}\"")).collect();
+	let manifest = format!("{{\"format\": \"awva-package/2\", \"label\": \"vec\", \"id\": \"vec\", \"images\": [{}]}}\n", tags.join(", "));
+	let mut secs: Vec<(u32, &str, &[u8])> = vec![(KIND_MANIFEST, "manifest", manifest.as_bytes())];
 	secs.extend(images.iter().map(|(t, b)| (KIND_IMAGE, *t, b.as_slice())));
 	secs.extend(presets.iter().map(|(t, b)| (KIND_PRESET, *t, *b)));
 	write_package(NSC_ABI, 0x1234_5678, &secs).expect("written")
@@ -128,15 +125,15 @@ fn reseal_table(p: &mut [u8]) {
 /// the vectors: (file, its bytes)
 fn vectors() -> Vec<(&'static str, Vec<u8>)> {
 	let (img, relocs) = board_image();
-	let board = header("armv7em", "fpv5-d16", "softfp", &img, &relocs).seal(&payload(&relocs, &img));
+	let board = header("armv7em", "fpv5-d16", "softfp", &img, &relocs).seal(&relocs, &img);
 	let lib = b"a PC's library, as it is".to_vec();
-	let pc = header("x86_64-linux", "", "", &lib, &[]).seal(&lib);
+	let pc = header("x86_64-linux", "", "", &lib, &[]).seal(&[], &lib);
 	let preset: &[u8] = b"{\"format\": \"awva-preset/1\", \"engine\": {\"id\": \"vec\"}}";
 	let good = package(&[(BOARD_TAG, board.clone()), ("x86_64-linux", pc.clone())], &[("01-first", preset)]);
-	let with = |f: &dyn Fn(&mut ModuleHeader), relocs: &[u32]| {
+	let with = |f: &dyn Fn(&mut RawModule), relocs: &[u32]| {
 		let mut h = header("armv7em", "fpv5-d16", "softfp", &img, relocs);
 		f(&mut h);
-		package(&[(BOARD_TAG, h.seal(&payload(relocs, &img)))], &[])
+		package(&[(BOARD_TAG, h.seal(relocs, &img))], &[])
 	};
 	let mut v = vec![("good.awvapkg", good.clone()), ("presets_only.awvapkg", package(&[], &[("01-first", preset)]))];
 	v.push(("short.awvapkg", good[..40].to_vec()));
@@ -192,12 +189,23 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
 	v.push(("abi.awvapkg", with(&|h| h.abi = NSC_ABI + 1, &relocs)));
 	v.push(("entry.awvapkg", with(&|h| h.entry_offset = 96, &relocs)));
 	v.push(("channels.awvapkg", with(&|h| h.channels = 3, &relocs)));
+	// two defects: the header's own (channels) is found before the target's (abi)
+	v.push((
+		"order.awvapkg",
+		with(
+			&|h| {
+				h.channels = 3;
+				h.abi = NSC_ABI + 1;
+			},
+			&relocs,
+		),
+	));
 	let big = vec![0u8; 132]; // (larger than the board's slot)
-	v.push(("image.awvapkg", package(&[(BOARD_TAG, header("armv7em", "fpv5-d16", "softfp", &big, &[]).seal(&big))], &[])));
+	v.push(("image.awvapkg", package(&[(BOARD_TAG, header("armv7em", "fpv5-d16", "softfp", &big, &[]).seal(&[], &big))], &[])));
 	let mut b = with(&|_| {}, &relocs);
-	let at = find_section(&b, KIND_IMAGE, Some(BOARD_TAG)).expect("the image").offset as usize;
+	let at = image_entry(&b, BOARD_TAG).expect("the image").offset as usize;
 	b[at + 252] ^= 1; // (its crc, then the section's crc again: only the module header is damaged)
-	let s = Section::read(&b[PACKAGE_HEADER + SECTION..]);
+	let s = Entry::read(&b[PACKAGE_HEADER + SECTION..]);
 	let crc = crc32(0, s.of(&b));
 	b[PACKAGE_HEADER + SECTION + 44..PACKAGE_HEADER + SECTION + 48].copy_from_slice(&crc.to_le_bytes());
 	reseal_table(&mut b);
@@ -216,8 +224,13 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
 	v
 }
 
-fn verdict(r: Result<(), String>) -> String {
-	r.err().unwrap_or_else(|| "ok".into())
+fn verdict(r: Result<(), Error>) -> String {
+	r.map_or_else(|e| e.to_string(), |_| "ok".into())
+}
+
+/// the image section for a target's tag, of a checked package (package.h find_section)
+fn image_entry(p: &[u8], tag: &str) -> Option<Entry> {
+	entries(p).into_iter().find(|s| s.kind == KIND_IMAGE && field_text(&s.tag) == tag)
 }
 
 /// what the crate says of a vector: its lines of vectors.txt
@@ -229,12 +242,12 @@ fn lines(file: &str, p: &[u8]) -> Vec<String> {
 	}
 	for t in ["board", "pc"] {
 		let tg = target(t);
-		let Some(s) = find_section(p, KIND_IMAGE, Some(&tg.tag)) else {
+		let Some(s) = image_entry(p, &tg.tag) else {
 			out.push(format!("module\t{file}\t{t}\tno section"));
 			continue;
 		};
 		let img = s.of(p);
-		let m = ModuleHeader::read(img);
+		let m = RawModule::read(img);
 		let mv = check_module(&m, s.size, &tg);
 		out.push(format!("module\t{file}\t{t}\t{}", verdict(mv.clone())));
 		if mv.is_err() {
@@ -259,7 +272,7 @@ fn lines(file: &str, p: &[u8]) -> Vec<String> {
 	out
 }
 
-const HEAD: &str = "# The golden vectors' verdicts (rust/awva-package/tests/vectors.rs writes them; component/tests/test_package.cpp\n\
+const HEAD: &str = "# The golden vectors' verdicts (rust/awva-package/src/vectors.rs writes them; component/tests/test_package.cpp\n\
 # reads them with package.h): <check> <file> [<target>] <verdict>, tab-separated\n";
 
 #[test]
@@ -310,6 +323,9 @@ fn the_relocator_moves_every_address_and_nothing_else() {
 	assert_eq!(imm(36), 0x0810);
 	assert_eq!(imm(72), 0x5c);
 	assert_eq!(imm(76), 0x0810);
+	// (Image::relocated: the same, in one piece)
+	let header = header("armv7em", "fpv5-d16", "softfp", &img, &relocs).header();
+	assert_eq!(crate::Image { header, relocs: relocs.clone(), code: &img }.relocated(base), dst);
 	let moved = [4, 5, 6, 7, 30, 31, 32, 33, 36, 37, 38, 39, 64, 65, 66, 67, 72, 73, 74, 75, 76, 77, 78, 79];
 	for i in (0..img.len()).filter(|i| !moved.contains(i)) {
 		assert_eq!(dst[i], img[i], "byte {i}");

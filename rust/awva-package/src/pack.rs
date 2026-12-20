@@ -5,9 +5,10 @@
 //!            its image (.text + .rodata at 0), its relocation list (R_ARM_ABS32 words and Thumb-2
 //!            MOVW/MOVT pairs; anything else refused), nsc_entry's offset, its deepest stack (the
 //!            host's stack checker over the disassembly) and the descriptor's fields read from the
-//!            image itself (nsc_entry returns one constant table). Refuses writable data,
-//!            constructors, a GOT, an undefined symbol (a module imports nothing), an address
-//!            outside the image, a MOVW or MOVT without its other half.
+//!            image itself (nsc_entry returns one constant table); then checked against the host's
+//!            limits as the host checks it. Refuses writable data, constructors, a GOT, an
+//!            undefined symbol (a module imports nothing), an address outside the image, a MOVW
+//!            or MOVT without its other half.
 //!   host     a PC image (the component's DLL / dylib / so, no relocations) with its module header
 //!            from the library's manifest (nsc_manifest's JSON)
 //!   package  the package: the manifest, an image per target, the preset files (in name order)
@@ -18,19 +19,35 @@ use std::process::{Command, Stdio};
 
 use awva_component::preset::{self, Preset};
 
-use crate::format::*;
+use crate::Error;
+use crate::format::{BOARD_TAG, MAX_RELOCS, NSC_ABI, RELOC_ABS32, RELOC_MOVT, RELOC_MOVW, rd32};
 use crate::json::{self, Value};
+use crate::package::{Image, Manifest, ModuleHeader, Package, Target};
 
-pub type Res<T> = Result<T, String>;
-
-pub const PACKAGE_FORMAT: &str = "awva-package/2";
+type Res<T> = Result<T, Error>;
 
 fn read(path: &Path) -> Res<Vec<u8>> {
-	std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+	std::fs::read(path).map_err(|e| Error::Io { path: path.into(), error: e.to_string() })
+}
+
+fn write(path: &Path, bytes: &[u8]) -> Res<()> {
+	std::fs::write(path, bytes).map_err(|e| Error::Io { path: path.into(), error: e.to_string() })
 }
 
 fn u16_at(b: &[u8], at: usize) -> u16 {
 	u16::from_le_bytes([b[at], b[at + 1]])
+}
+
+/// a module the packager can't make an image of
+fn refuse<T>(why: impl Into<String>) -> Res<T> {
+	Err(Error::Module(why.into()))
+}
+
+/// the NUL-terminated string at b[at..]
+fn c_string(b: &[u8], at: u32) -> Option<String> {
+	let rest = b.get(at as usize..)?;
+	let n = rest.iter().position(|&c| c == 0)?;
+	Some(String::from_utf8_lossy(&rest[..n]).into_owned())
 }
 
 // --- a minimal ELF32 reader: every read checked (a malformed file is refused, never a panic) ----
@@ -75,20 +92,20 @@ fn slice(b: &[u8], at: u32, n: u32) -> Res<&[u8]> {
 	(at as usize)
 		.checked_add(n as usize)
 		.and_then(|end| b.get(at as usize..end))
-		.ok_or_else(|| format!("bytes {at}..+{n} outside the file"))
+		.ok_or_else(|| Error::Elf(format!("bytes {at}..+{n} outside the file")))
 }
 
 impl<'a> Elf<'a> {
 	fn parse(b: &'a [u8]) -> Res<Elf<'a>> {
 		if b.len() < 52 || &b[..4] != b"\x7fELF" || b[4] != 1 || b[5] != 1 {
-			return Err("not a 32-bit little-endian ELF".into());
+			return Err(Error::Elf("not a 32-bit little-endian ELF".into()));
 		}
 		if u16_at(b, 18) != 40 {
-			return Err("not an ARM ELF".into());
+			return Err(Error::Elf("not an ARM ELF".into()));
 		}
 		let (shoff, shentsize, shnum, shstrndx) = (rd32(b, 32), u16_at(b, 46) as u32, u16_at(b, 48) as u32, u16_at(b, 50) as usize);
 		if shentsize < 40 {
-			return Err(format!("section headers of {shentsize} bytes"));
+			return Err(Error::Elf(format!("section headers of {shentsize} bytes")));
 		}
 		let (mut sh, mut name_at) = (Vec::new(), Vec::new());
 		for e in slice(b, shoff, shnum * shentsize)?.chunks_exact(shentsize as usize) {
@@ -96,18 +113,18 @@ impl<'a> Elf<'a> {
 			name_at.push(w(0));
 			sh.push(ElfSection { name: String::new(), typ: w(1), flags: w(2), addr: w(3), off: w(4), size: w(5), link: w(6), info: w(7) });
 		}
-		let names = sh.get(shstrndx).ok_or("no section names")?;
+		let names = sh.get(shstrndx).ok_or_else(|| Error::Elf("no section names".into()))?;
 		let names = slice(b, names.off, names.size)?;
 		for (s, at) in sh.iter_mut().zip(name_at) {
-			s.name = c_string(names, at)?;
+			s.name = c_string(names, at).ok_or_else(|| Error::Elf("a section's name outside the names".into()))?;
 		}
 		let mut syms = Vec::new();
 		for s in sh.iter().filter(|s| s.typ == SHT_SYMTAB) {
-			let names = sh.get(s.link as usize).ok_or("a symbol table without its names")?;
+			let names = sh.get(s.link as usize).ok_or_else(|| Error::Elf("a symbol table without its names".into()))?;
 			let names = slice(b, names.off, names.size)?;
 			for e in slice(b, s.off, s.size)?.as_chunks::<16>().0 {
 				syms.push(Symbol {
-					name: c_string(names, rd32(e, 0))?,
+					name: c_string(names, rd32(e, 0)).ok_or_else(|| Error::Elf("a symbol's name outside the names".into()))?,
 					value: rd32(e, 4),
 					size: rd32(e, 8),
 					typ: e[12] & 15,
@@ -120,7 +137,7 @@ impl<'a> Elf<'a> {
 	}
 	/// a section's bytes in the file
 	fn data(&self, s: &ElfSection) -> Res<&'a [u8]> {
-		slice(self.b, s.off, s.size).map_err(|e| format!("{}: {e}", s.name))
+		slice(self.b, s.off, s.size).map_err(|e| Error::Elf(format!("{}: {e}", s.name)))
 	}
 	fn section(&self, name: &str) -> Option<&ElfSection> {
 		self.sh.iter().find(|s| s.name == name)
@@ -218,9 +235,9 @@ fn stack_of(elf: &Path, roots: &[String], s: &StackCheck) -> Res<(u32, BTreeMap<
 		.args(["-d", "--no-show-raw-insn"])
 		.arg(elf)
 		.output()
-		.map_err(|e| format!("{}: {e}", s.objdump.display()))?;
+		.map_err(|e| Error::Host(format!("{}: {e}", s.objdump.display())))?;
 	if !dis.status.success() {
-		return Err(format!("{} failed: {}", s.objdump.display(), String::from_utf8_lossy(&dis.stderr)));
+		return Err(Error::Host(format!("{} failed: {}", s.objdump.display(), String::from_utf8_lossy(&dis.stderr))));
 	}
 	let mut child = Command::new(&s.python)
 		.arg(&s.stackcheck)
@@ -229,14 +246,14 @@ fn stack_of(elf: &Path, roots: &[String], s: &StackCheck) -> Res<(u32, BTreeMap<
 		.stdout(Stdio::piped())
 		.stderr(Stdio::piped())
 		.spawn()
-		.map_err(|e| format!("{}: {e}", s.python.display()))?;
+		.map_err(|e| Error::Host(format!("{}: {e}", s.python.display())))?;
 	let mut stdin = child.stdin.take().expect("a pipe");
 	let feed = std::thread::spawn(move || std::io::Write::write_all(&mut stdin, &dis.stdout));
-	let out = child.wait_with_output().map_err(|e| e.to_string())?;
+	let out = child.wait_with_output().map_err(|e| Error::Host(format!("{}: {e}", s.python.display())))?;
 	let _ = feed.join();
 	let text = String::from_utf8_lossy(&out.stdout);
 	if !out.status.success() {
-		return Err(format!("stack check failed ({}): {text}{}", out.status, String::from_utf8_lossy(&out.stderr)));
+		return Err(Error::Host(format!("stack check failed ({}): {text}{}", out.status, String::from_utf8_lossy(&out.stderr))));
 	}
 	let (mut depth, mut per) = (0, BTreeMap::new());
 	for line in text.lines() {
@@ -257,7 +274,7 @@ fn stack_of(elf: &Path, roots: &[String], s: &StackCheck) -> Res<(u32, BTreeMap<
 /// (kStackSpare) and the image a slot holds (kSlotImage), each a line "name = A [* B]". The voices
 /// are the host's own, checked at its install: here at least one.
 fn board_target(path: &Path) -> Res<Target> {
-	let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+	let text = String::from_utf8_lossy(&read(path)?).into_owned();
 	let limit = |name: &str| -> Res<u32> {
 		text.match_indices(name)
 			.find_map(|(at, _)| {
@@ -268,7 +285,7 @@ fn board_target(path: &Path) -> Res<Target> {
 				let b: u64 = after.strip_prefix('*').map_or(Some(1), |r| digits(r.trim_start()).parse().ok())?;
 				u32::try_from(a * b).ok()
 			})
-			.ok_or_else(|| format!("{}: no {name}", path.display()))
+			.ok_or_else(|| Error::Host(format!("{}: no {name}", path.display())))
 	};
 	Ok(Target {
 		tag: BOARD_TAG.into(),
@@ -341,12 +358,12 @@ struct Desc {
 impl Desc {
 	fn read(img: &[u8], at: usize) -> Res<Desc> {
 		if at + 96 > img.len() {
-			return Err("the descriptor is outside the image".into());
+			return refuse("the descriptor is outside the image");
 		}
 		let w = |k: usize| rd32(img, at + 4 * k);
 		let (magic, abi) = (w(0), w(1));
 		if magic != awva_component::abi::NSC_MAGIC || abi != NSC_ABI {
-			return Err(format!("the descriptor's magic/abi 0x{magic:x}/{abi}: not a component of ABI {NSC_ABI}"));
+			return refuse(format!("the descriptor's magic/abi 0x{magic:x}/{abi}: not a component of ABI {NSC_ABI}"));
 		}
 		// magic abi id uid name short_name summary version schema inputs channels colour max_voices cost
 		// tail min_rate max_rate hot stream bulk ...
@@ -365,14 +382,6 @@ impl Desc {
 	}
 }
 
-/// the NUL-terminated string at b[at..]
-fn c_string(b: &[u8], at: u32) -> Res<String> {
-	let at = at as usize;
-	let rest = b.get(at..).ok_or("a string outside its section")?;
-	let n = rest.iter().position(|&c| c == 0).ok_or("an unterminated string")?;
-	Ok(String::from_utf8_lossy(&rest[..n]).into_owned())
-}
-
 struct Half {
 	off: u32,
 	sym: u32,
@@ -383,7 +392,7 @@ struct Half {
 /// awva-package module: the image payload of an embedded module (its .nscm); a line of what it holds
 pub fn module(a: &ModuleArgs) -> Res<String> {
 	let b = read(&a.elf)?;
-	let elf = Elf::parse(&b).map_err(|e| format!("{}: {e}", a.elf.display()))?;
+	let elf = Elf::parse(&b)?;
 	let target = board_target(&a.limits)?;
 	let (payload, msg) = build_module(&elf, &|roots| stack_of(&a.elf, roots, &a.stack), &target)?;
 	write(&a.out, &payload)?;
@@ -395,14 +404,14 @@ type StackOf<'a> = dyn Fn(&[String]) -> Res<(u32, BTreeMap<String, u32>)> + 'a;
 
 /// a 4-byte place in the image
 fn word_at(image: &[u8], off: u32) -> Res<u32> {
-	slice(image, off, 4).map(|w| rd32(w, 0)).map_err(|_| format!("a relocation at 0x{off:x}, outside the image"))
+	slice(image, off, 4).map(|w| rd32(w, 0)).or_else(|_| refuse(format!("a relocation at 0x{off:x}, outside the image")))
 }
 
 /// module's work on the ELF read, for the target: the image payload, checked as the target's host
 /// checks it, and the line of what it holds
 fn build_module(elf: &Elf, stack: &StackOf, target: &Target) -> Res<(Vec<u8>, String)> {
 	if elf.typ != 2 {
-		return Err("not an executable (link it with module.ld)".into());
+		return refuse("not an executable (link it with module.ld)");
 	}
 	// the image: every allocated section, which must be only .text and .rodata, from 0
 	let allowed = [".text", ".rodata"];
@@ -415,23 +424,23 @@ fn build_module(elf: &Elf, stack: &StackOf, target: &Target) -> Res<(Vec<u8>, St
 		}
 	}
 	if !bad.is_empty() {
-		return Err(format!("a module is .text and .rodata only, not {}", bad.join(", ")));
+		return refuse(format!("a module is .text and .rodata only, not {}", bad.join(", ")));
 	}
 	if secs.first().is_none_or(|s| s.addr != 0) {
-		return Err("the image must start at 0 (module.ld)".into());
+		return refuse("the image must start at 0 (module.ld)");
 	}
 	let mut end = 0u32;
 	for s in &secs {
-		end = end.max(s.addr.checked_add(s.size).ok_or_else(|| format!("{} ends past 4 GB", s.name))?);
+		end = end.max(s.addr.checked_add(s.size).ok_or_else(|| Error::Module(format!("{} ends past 4 GB", s.name)))?);
 	}
-	let size = end.checked_next_multiple_of(4).ok_or("the image ends past 4 GB")?;
+	let size = end.checked_next_multiple_of(4).ok_or_else(|| Error::Module("the image ends past 4 GB".into()))?;
 	if size > target.image_max {
-		return Err(format!("image {size} > {}", target.image_max)); // (check_module's, before the image is made)
+		return Err(Error::ImageTooLarge { size, max: target.image_max }); // (check_fit's, before the image is made)
 	}
 	let mut image = vec![0u8; size as usize];
 	for s in &secs {
 		if s.typ != SHT_PROGBITS {
-			return Err(format!("{} is not PROGBITS", s.name));
+			return refuse(format!("{} is not PROGBITS", s.name));
 		}
 		image[s.addr as usize..(s.addr + s.size) as usize].copy_from_slice(elf.data(s)?);
 	}
@@ -441,22 +450,22 @@ fn build_module(elf: &Elf, stack: &StackOf, target: &Target) -> Res<(Vec<u8>, St
 	let (mut movw, mut movt): (Vec<Half>, Vec<Half>) = (Vec::new(), Vec::new());
 	for s in &elf.sh {
 		if s.typ == SHT_RELA {
-			return Err(format!("{}: RELA relocations (not expected from arm-none-eabi-ld)", s.name));
+			return refuse(format!("{}: RELA relocations (not expected from arm-none-eabi-ld)", s.name));
 		}
 		if s.typ != SHT_REL {
 			continue;
 		}
-		let target = elf.sh.get(s.info as usize).ok_or_else(|| format!("{}: the relocations of no section", s.name))?;
+		let target = elf.sh.get(s.info as usize).ok_or_else(|| Error::Module(format!("{}: the relocations of no section", s.name)))?;
 		if target.flags & SHF_ALLOC == 0 {
 			continue; // debug information
 		}
 		if !allowed.contains(&target.name.as_str()) {
-			return Err(format!("relocations against {}", target.name));
+			return refuse(format!("relocations against {}", target.name));
 		}
 		let sym_of = |i: u32| (s.link != 0).then(|| elf.syms.get(i as usize)).flatten();
 		let undefined = |i: u32| -> Res<()> {
 			match sym_of(i) {
-				Some(sym) if sym.shndx == 0 && i != 0 => Err(format!("an undefined symbol: {} (a module imports nothing)", sym.name)),
+				Some(sym) if sym.shndx == 0 && i != 0 => refuse(format!("an undefined symbol: {} (a module imports nothing)", sym.name)),
 				_ => Ok(()),
 			}
 		};
@@ -470,7 +479,7 @@ fn build_module(elf: &Elf, stack: &StackOf, target: &Target) -> Res<(Vec<u8>, St
 				}
 				let w = word_at(&image, off)?;
 				if (w & !1) > size {
-					return Err(format!("the word at 0x{off:x} (0x{w:x}) points outside the image"));
+					return refuse(format!("the word at 0x{off:x} (0x{w:x}) points outside the image"));
 				}
 				words_at.push(off);
 			} else if typ == R_ARM_THM_MOVW_ABS_NC || typ == R_ARM_THM_MOVT_ABS {
@@ -483,7 +492,7 @@ fn build_module(elf: &Elf, stack: &StackOf, target: &Target) -> Res<(Vec<u8>, St
 				let is_movw = typ == R_ARM_THM_MOVW_ABS_NC;
 				let want = if is_movw { 0xf240 } else { 0xf2c0 };
 				if off % 2 != 0 || hw1 & 0xfbf0 != want || hw2 & 0x8000 != 0 {
-					return Err(format!("relocation type {typ} at 0x{off:x}: not a Thumb-2 {}", if is_movw { "MOVW" } else { "MOVT" }));
+					return refuse(format!("relocation type {typ} at 0x{off:x}: not a Thumb-2 {}", if is_movw { "MOVW" } else { "MOVT" }));
 				}
 				let imm = (hw1 & 0xf) << 12 | (hw1 >> 10 & 1) << 11 | (hw2 >> 12 & 7) << 8 | hw2 & 0xff;
 				let h = Half { off, sym: symi, rd: hw2 >> 8 & 0xf, imm };
@@ -493,11 +502,11 @@ fn build_module(elf: &Elf, stack: &StackOf, target: &Target) -> Res<(Vec<u8>, St
 				let in_image = |sym: &Symbol| elf.sh.get(sym.shndx as usize).is_some_and(|s| allowed.contains(&s.name.as_str()));
 				if !matches!(typ, 0 | 40) && !sym_of(symi).is_some_and(in_image) {
 					let to = sym_of(symi).map_or("no symbol", |sym| sym.name.as_str());
-					return Err(format!("a PC-relative relocation ({name}) at 0x{off:x} to {to}, which isn't in the image"));
+					return refuse(format!("a PC-relative relocation ({name}) at 0x{off:x} to {to}, which isn't in the image"));
 				}
 				*kinds.entry(name).or_insert(0) += 1;
 			} else {
-				return Err(format!("relocation type {typ} at 0x{off:x}: only R_ARM_ABS32 and Thumb-2 MOVW/MOVT can be applied"));
+				return refuse(format!("relocation type {typ} at 0x{off:x}: only R_ARM_ABS32 and Thumb-2 MOVW/MOVT can be applied"));
 			}
 		}
 	}
@@ -511,16 +520,16 @@ fn build_module(elf: &Elf, stack: &StackOf, target: &Target) -> Res<(Vec<u8>, St
 			.iter()
 			.filter(|w| w.sym == t.sym && w.rd == t.rd && w.off < t.off)
 			.max_by_key(|w| w.off)
-			.ok_or_else(|| format!("the MOVT at 0x{:x} has no MOVW before it (r{})", t.off, t.rd))?;
+			.ok_or_else(|| Error::Module(format!("the MOVT at 0x{:x} has no MOVW before it (r{})", t.off, t.rd)))?;
 		let addr = t.imm << 16 | w.imm;
 		if addr > size {
-			return Err(format!("the MOVW/MOVT at 0x{:x}/0x{:x} (0x{addr:x}) points outside the image", w.off, t.off));
+			return refuse(format!("the MOVW/MOVT at 0x{:x}/0x{:x} (0x{addr:x}) points outside the image", w.off, t.off));
 		}
 		pairs.push((w.off, t.off, addr));
 		paired.insert(w.off);
 	}
 	if let Some(w) = movw.iter().find(|w| !paired.contains(&w.off)) {
-		return Err(format!("the MOVW at 0x{:x} has no MOVT (a 16-bit address can't be moved to the slot)", w.off));
+		return refuse(format!("the MOVW at 0x{:x} has no MOVT (a 16-bit address can't be moved to the slot)", w.off));
 	}
 	// one entry a place, ascending: (kind, address)
 	let mut entries: BTreeMap<u32, (u32, Option<u32>)> = words_at.iter().map(|&o| (o, (RELOC_ABS32, None))).collect();
@@ -529,7 +538,7 @@ fn build_module(elf: &Elf, stack: &StackOf, target: &Target) -> Res<(Vec<u8>, St
 			if let Some((_, prev)) = entries.get(&o)
 				&& *prev != Some(addr)
 			{
-				return Err(format!("the MOVW at 0x{wo:x} is two addresses"));
+				return refuse(format!("the MOVW at 0x{wo:x} is two addresses"));
 			}
 			entries.insert(o, (k, Some(addr)));
 		}
@@ -542,24 +551,24 @@ fn build_module(elf: &Elf, stack: &StackOf, target: &Target) -> Res<(Vec<u8>, St
 		}
 	}
 	if words.len() > MAX_RELOCS as usize {
-		return Err(format!("{} relocation words > {MAX_RELOCS}", words.len()));
+		return refuse(format!("{} relocation words > {MAX_RELOCS}", words.len()));
 	}
 	if let Some(s) = elf.syms.iter().find(|s| s.shndx == 0 && !s.name.is_empty() && s.bind != 0) {
-		return Err(format!("an undefined symbol: {} (a module imports nothing)", s.name));
+		return refuse(format!("an undefined symbol: {} (a module imports nothing)", s.name));
 	}
-	let entry = elf.symbol("nsc_entry").filter(|e| e.typ == STT_FUNC).ok_or("no function nsc_entry")?;
+	let entry = elf.symbol("nsc_entry").filter(|e| e.typ == STT_FUNC).ok_or_else(|| Error::Module("no function nsc_entry".into()))?;
 	// the component table: the one address inside nsc_entry (a literal, or a MOVW/MOVT pair)
 	let lo = entry.value & !1;
-	let hi = lo.checked_add(entry.size).ok_or("nsc_entry ends past 4 GB")?;
+	let hi = lo.checked_add(entry.size).ok_or_else(|| Error::Module("nsc_entry ends past 4 GB".into()))?;
 	let words_set: BTreeSet<u32> = words_at.iter().copied().collect();
 	let mut lits: Vec<u32> = words_set.iter().filter(|&&o| lo <= o && o < hi).map(|&o| rd32(&image, o as usize)).collect();
 	lits.extend(pairs.iter().filter(|(wo, to, _)| lo <= *wo && *wo < hi && lo <= *to && *to < hi).map(|p| p.2));
 	if lits.len() != 1 {
-		return Err(format!("nsc_entry has {} addresses: it must return one constant component table", lits.len()));
+		return refuse(format!("nsc_entry has {} addresses: it must return one constant component table", lits.len()));
 	}
 	let comp = lits[0] as usize;
 	if comp + 4 * 17 > image.len() {
-		return Err("the component table is outside the image".into());
+		return refuse("the component table is outside the image");
 	}
 	let d = Desc::read(&image, rd32(&image, comp) as usize)?;
 	// the component's functions (desc, then 16 functions: ABI 8): the stack check's roots
@@ -575,11 +584,14 @@ fn build_module(elf: &Elf, stack: &StackOf, target: &Target) -> Res<(Vec<u8>, St
 	// on any thread; load_preset, about 5 KB, included)
 	let stack = per_fn.iter().filter(|(k, _)| *k != "save_preset").map(|(_, v)| *v).max().unwrap_or(deepest);
 	let toolchain = toolchain_of(elf)?;
-	let id = c_string(&image, d.id)?;
-	let mut h = ModuleHeader {
+	let text = |at: u32, what: &str| c_string(&image, at).ok_or_else(|| Error::Module(format!("the descriptor's {what}: no string")));
+	let id = text(d.id, "id")?;
+	let header = ModuleHeader {
 		abi: NSC_ABI,
-		image_size: size,
-		reloc_count: words.len() as u32,
+		arch: "armv7em".into(),
+		fpu: "fpv5-d16".into(),
+		float_abi: "softfp".into(),
+		toolchain: toolchain.clone(),
 		entry_offset: entry.value,
 		stack_bytes: stack,
 		hot_bytes: d.hot,
@@ -589,17 +601,10 @@ fn build_module(elf: &Elf, stack: &StackOf, target: &Target) -> Res<(Vec<u8>, St
 		channels: d.channels,
 		colour: d.colour,
 		schema_hash: d.schema,
-		..Default::default()
+		id: id.clone(),
+		uid: text(d.uid, "uid")?,
+		version: text(d.version, "version")?,
 	};
-	put_field(&mut h.arch, "armv7em")?;
-	put_field(&mut h.fpu, "fpv5-d16")?;
-	put_field(&mut h.float_abi, "softfp")?;
-	put_field(&mut h.toolchain, &toolchain)?;
-	put_field(&mut h.id, &id)?;
-	put_field(&mut h.uid, &c_string(&image, d.uid)?)?;
-	put_field(&mut h.version, &c_string(&image, d.version)?)?;
-	let mut payload: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-	payload.extend_from_slice(&image);
 	let text_bytes: u32 = secs.iter().filter(|s| s.name == ".text").map(|s| s.size).sum();
 	let other =
 		if kinds.is_empty() { "none".to_string() } else { kinds.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", ") };
@@ -619,37 +624,41 @@ fn build_module(elf: &Elf, stack: &StackOf, target: &Target) -> Res<(Vec<u8>, St
 		by.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
 		msg += &format!("\n{id}: stack per function: {}", by.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", "));
 	}
-	// as the host checks it: what it would refuse is refused here, in its words
-	let sealed = h.seal(&payload);
-	check_module(&ModuleHeader::read(&sealed), sealed.len() as u32, target).map_err(|e| format!("{id}: {e}"))?;
-	check_relocs(&sealed[MODULE_HEADER..], words.len() as u32, size).map_err(|e| format!("{id}: {e}"))?;
-	Ok((sealed, msg))
+	// as the host checks it (the image's integrity, then the target's room): what it would refuse
+	// is refused here, in its words
+	let img = Image { header, relocs: words, code: &image };
+	let bytes = img.to_bytes()?;
+	img.check(target)?;
+	Ok((bytes, msg))
 }
 
-fn write(path: &Path, bytes: &[u8]) -> Res<()> {
-	std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
-}
-
+/// a component library's manifest: nsc_manifest's JSON object
 fn manifest_of(path: &Path) -> Res<Value> {
-	let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-	let v = json::parse(&text).map_err(|e| format!("{}: not JSON ({e})", path.display()))?;
+	let bad = |why: String| Error::Manifest(format!("{}: {why}", path.display()));
+	let text = String::from_utf8(read(path)?).map_err(|_| bad("not UTF-8".into()))?;
+	let v = json::parse(&text).map_err(|e| bad(format!("not JSON ({e})")))?;
 	if !matches!(v, Value::Obj(_)) {
-		return Err(format!("{}: not a manifest", path.display()));
+		return Err(bad("not an object".into()));
 	}
 	Ok(v)
 }
 
+/// a field the manifest must have, as T
+fn field<T>(m: &Value, key: &str, f: impl FnOnce(&Value) -> Option<T>) -> Res<T> {
+	m.get(key).and_then(f).ok_or_else(|| Error::Manifest(format!("no {key} (or not one that fits)")))
+}
+
 fn hex_field(m: &Value, key: &str) -> Res<u32> {
-	m.get(key).and_then(Value::as_str).and_then(|s| u32::from_str_radix(s, 16).ok()).ok_or_else(|| format!("the manifest's {key}"))
+	field(m, key, |v| v.as_str().and_then(|s| u32::from_str_radix(s, 16).ok()))
 }
 
 /// an integer field that fits T
 fn int_field<T: TryFrom<i64>>(m: &Value, key: &str) -> Res<T> {
-	m.get(key).and_then(Value::as_i64).and_then(|v| T::try_from(v).ok()).ok_or_else(|| format!("the manifest's {key}"))
+	field(m, key, |v| v.as_i64().and_then(|v| T::try_from(v).ok()))
 }
 
-fn str_field<'a>(m: &'a Value, key: &str) -> Res<&'a str> {
-	m.get(key).and_then(Value::as_str).ok_or_else(|| format!("the manifest's {key}"))
+fn str_field(m: &Value, key: &str) -> Res<String> {
+	field(m, key, |v| v.as_str().map(str::to_string))
 }
 
 pub struct HostArgs {
@@ -669,38 +678,36 @@ pub fn host(a: &HostArgs) -> Res<String> {
 		let have = (m.get("max_events").and_then(Value::as_i64), m.get("max_note_ids").and_then(Value::as_i64));
 		if have != (Some(events), Some(ids)) {
 			let s = |v: Option<i64>| v.map_or("none".into(), |v| v.to_string());
-			return Err(format!(
+			return Err(Error::Mismatch(format!(
 				"{} is built with max_events {}, max_note_ids {}: a package's libraries are built with {events}, {ids} \
 				 (AWVA_PACKAGE_MIDI; awva_add_package_library)",
 				a.library.display(),
 				s(have.0),
 				s(have.1)
-			));
+			)));
 		}
 	}
 	let lib = read(&a.library)?;
-	let mut h = ModuleHeader {
+	// (the toolchain's words, cut to their field: 23 bytes, on a character's boundary)
+	let cut = (0..=a.toolchain.len().min(23)).rev().find(|&n| a.toolchain.is_char_boundary(n)).unwrap_or(0);
+	let header = ModuleHeader {
 		abi: int_field(&m, "abi")?,
-		image_size: u32::try_from(lib.len()).map_err(|_| "a library over 4 GB")?,
+		arch: a.tag.clone(),
+		toolchain: a.toolchain[..cut].into(),
 		hot_bytes: int_field(&m, "hot_bytes")?,
 		stream_bytes: int_field(&m, "stream_bytes")?,
 		bulk_bytes: int_field(&m, "bulk_bytes")?,
 		max_voices: int_field(&m, "max_voices")?,
 		channels: int_field(&m, "channels")?,
-		colour: m
-			.get("colour")
-			.and_then(Value::as_str)
-			.map_or(Ok(0), |c| u32::from_str_radix(c, 16).map_err(|_| "the manifest's colour"))?,
+		colour: if m.get("colour").is_some() { hex_field(&m, "colour")? } else { 0 },
 		schema_hash: hex_field(&m, "schema_hash")?,
+		id: str_field(&m, "id")?,
+		uid: str_field(&m, "uid")?,
+		version: str_field(&m, "version")?,
 		..Default::default()
 	};
-	let id = str_field(&m, "id")?;
-	put_field(&mut h.arch, &a.tag)?;
-	put_field(&mut h.toolchain, &a.toolchain.chars().take(23).collect::<String>())?;
-	put_field(&mut h.id, id)?;
-	put_field(&mut h.uid, str_field(&m, "uid")?)?;
-	put_field(&mut h.version, str_field(&m, "version")?)?;
-	write(&a.out, &h.seal(&lib))?;
+	let id = header.id.clone();
+	write(&a.out, &Image { header, relocs: Vec::new(), code: &lib }.to_bytes()?)?;
 	Ok(format!("{id}: {} image {} bytes", a.tag, lib.len()))
 }
 
@@ -717,107 +724,63 @@ pub struct PackageArgs {
 	pub preset: Vec<(String, PathBuf)>,
 }
 
-/// an image payload's header, its own crc checked
-fn payload_header(b: &[u8], path: &Path) -> Res<ModuleHeader> {
-	if b.len() < MODULE_HEADER {
-		return Err(format!("{}: not an image payload (short)", path.display()));
-	}
-	let h = ModuleHeader::read(b);
-	if h.magic != MODULE_MAGIC || crc32(0, &b[..252]) != h.header_crc {
-		return Err(format!("{}: not an image payload (magic or header crc)", path.display()));
-	}
-	Ok(h)
-}
-
 /// awva-package package: the engine package (written as <out>.tmp, then renamed: a host watching the
 /// folder never sees half a package)
 pub fn package(a: &PackageArgs) -> Res<String> {
-	let mut images: Vec<(String, Vec<u8>, ModuleHeader)> = Vec::new();
-	for (tag, path) in &a.images {
-		let b = read(path)?;
-		let h = payload_header(&b, path)?;
-		let arch = field_text(&h.arch);
-		let want = if arch == "armv7em" { BOARD_TAG.to_string() } else { arch.clone() };
-		if *tag != want {
-			return Err(format!("{}: an {arch} image under the tag {tag}", path.display()));
+	// the images: each payload checked whole (Image::parse), under its target's tag
+	let payloads: Vec<(String, PathBuf, Vec<u8>)> =
+		a.images.iter().map(|(tag, path)| Ok((tag.clone(), path.clone(), read(path)?))).collect::<Res<_>>()?;
+	let mut images: Vec<(&str, Image)> = Vec::new();
+	for (tag, path, b) in &payloads {
+		let img = Image::parse(b).map_err(|e| Error::Mismatch(format!("{}: not an image payload ({e})", path.display())))?;
+		let arch = &img.header.arch;
+		let want = if arch == "armv7em" { BOARD_TAG } else { arch.as_str() };
+		if tag != want {
+			return Err(Error::Mismatch(format!("{}: an {arch} image under the tag {tag}", path.display())));
 		}
-		if images.iter().any(|(t, _, _)| t == tag) {
-			return Err("two images for one target".into());
-		}
-		images.push((tag.clone(), b, h));
+		images.push((tag, img));
 	}
-	// the engine: its id, ABI, schema and version, from the images (all one engine's)
-	let (id, abi, schema, version, uid) = match images.first() {
-		Some((t0, _, f)) => {
-			for (tag, _, h) in &images {
-				if (&h.id, h.schema_hash, h.abi, &h.version) != (&f.id, f.schema_hash, f.abi, &f.version) {
-					return Err(format!("the {tag} image is another engine, schema, ABI or version than the {t0} image"));
-				}
-			}
-			let id = field_text(&f.id);
-			if let Some(e) = a.engine.as_deref().filter(|e| *e != id) {
-				return Err(format!("--engine {e}, but the images are {id}"));
-			}
-			(id, f.abi, f.schema_hash, field_text(&f.version), Some(field_text(&f.uid)))
-		}
-		None => match &a.engine {
-			Some(e) => (e.clone(), NSC_ABI, 0, String::new(), None),
-			None => return Err("no image: a presets-only package names its engine (--engine)".into()),
-		},
+	// the engine: the images' (Package::write: all one engine's), or --engine's for presets only
+	let first = images.first().map(|(_, i)| &i.header);
+	let id = match (first, &a.engine) {
+		(Some(h), Some(e)) if *e != h.id => return Err(Error::Mismatch(format!("--engine {e}, but the images are {}", h.id))),
+		(Some(h), _) => h.id.clone(),
+		(None, Some(e)) => e.clone(),
+		(None, None) => return Err(Error::Mismatch("no image: a presets-only package names its engine (--engine)".into())),
 	};
-	// the engine's fields: the images' (a presets-only package: its id); a manifest given
+	// the engine's fields: the images' (a presets-only package: none); a manifest given
 	// (nsc_manifest's, with the engine's other fields) says the same
-	let engine = match &uid {
-		Some(uid) => vec![
-			("id".to_string(), Value::str(&id)),
-			("uid".into(), Value::str(uid)),
-			("abi".into(), Value::int(abi as i64)),
-			("version".into(), Value::str(&version)),
-			("schema_hash".into(), Value::str(&format!("{schema:08x}"))),
+	let engine = match first {
+		Some(h) => vec![
+			("uid".to_string(), Value::str(&h.uid)),
+			("abi".into(), Value::int(h.abi as i64)),
+			("version".into(), Value::str(&h.version)),
+			("schema_hash".into(), Value::str(&format!("{:08x}", h.schema_hash))),
 		],
-		None => vec![("id".to_string(), Value::str(&id))],
+		None => Vec::new(),
 	};
-	let engine_fields = match &a.manifest {
+	let engine = match &a.manifest {
 		Some(p) => {
 			let m = manifest_of(p)?;
-			for (k, v) in &engine {
-				let same = match k.as_str() {
-					"abi" => int_field::<u32>(&m, k) == Ok(abi),
-					"schema_hash" => hex_field(&m, k) == Ok(schema),
-					_ => m.get(k) == Some(v),
-				};
-				if !same {
-					return Err(format!("{}: its {k} isn't the package's ({})", p.display(), v.pretty()));
-				}
+			let differs = |k: &str, v: &Value| match k {
+				"abi" => int_field::<u32>(&m, k).ok() != v.as_i64().and_then(|v| u32::try_from(v).ok()),
+				"schema_hash" => hex_field(&m, k).ok() != v.as_str().and_then(|s| u32::from_str_radix(s, 16).ok()),
+				_ => m.get(k) != Some(v),
+			};
+			if let Some((k, v)) = [("id".to_string(), Value::str(&id))].iter().chain(&engine).find(|(k, v)| differs(k, v)) {
+				return Err(Error::Mismatch(format!("{}: its {k} isn't the package's ({})", p.display(), v.pretty())));
 			}
-			m
+			let Value::Obj(fields) = m else { unreachable!("manifest_of: an object") };
+			fields.into_iter().filter(|(k, _)| k != "id").collect()
 		}
-		None => Value::Obj(engine),
+		None => engine,
 	};
-	if let Some(c) = &a.awva
-		&& !is_commit(c)
-	{
-		return Err(format!("--awva {c}: a commit, at least 7 hex digits"));
-	}
-	// the manifest: the package's own fields, then the engine's, then the images
-	let mut m = vec![("format".to_string(), Value::str(PACKAGE_FORMAT)), ("label".into(), Value::str(a.label.as_deref().unwrap_or(&id)))];
-	if let Some(c) = &a.awva {
-		m.push(("awva".into(), Value::str(c)));
-	}
-	let mut m = Value::Obj(m);
-	if let Value::Obj(fields) = engine_fields {
-		for (k, v) in fields {
-			m.set(&k, v);
-		}
-	}
-	m.set("images", Value::Arr(images.iter().map(|(t, _, _)| Value::str(t)).collect()));
-	m.set("format", Value::str(PACKAGE_FORMAT));
-	let manifest = m.pretty() + "\n";
+	let manifest = Manifest { label: a.label.clone().unwrap_or_else(|| id.clone()), id: id.clone(), awva: a.awva.clone(), engine };
 	// the presets, in name order: what every host's reader (awva/preset.h, awva-component's preset)
 	// refuses is refused here, by that reader
 	let mut presets: Vec<(String, PathBuf)> = Vec::new();
 	if let Some(dir) = &a.presets {
-		let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+		let rd = std::fs::read_dir(dir).map_err(|e| Error::Io { path: dir.clone(), error: e.to_string() })?;
 		for f in rd.flatten() {
 			let name = f.file_name().to_string_lossy().into_owned();
 			if let Some(stem) = name.strip_suffix(".preset.json") {
@@ -828,36 +791,34 @@ pub fn package(a: &PackageArgs) -> Res<String> {
 	presets.extend(a.preset.iter().cloned());
 	presets.sort();
 	if let Some(w) = presets.windows(2).find(|w| w[0].0 == w[1].0) {
-		return Err(format!("two presets {}: {} and {}", w[0].0, w[0].1.display(), w[1].1.display()));
+		return Err(Error::Mismatch(format!("two presets {}: {} and {}", w[0].0, w[0].1.display(), w[1].1.display())));
 	}
 	let mut texts = Vec::new();
 	let mut p = Box::new(Preset::new());
 	for (stem, f) in &presets {
 		let text = read(f)?;
-		match preset::read(&text, &mut p) {
-			preset::Error::None => {}
-			preset::Error::NoFormat => return Err(format!("{}: not an awva-preset/1 file", f.display())),
-			e => return Err(format!("{}: not a preset ({})", f.display(), preset::error_name(e).to_string_lossy())),
-		}
-		if !p.engine.is(id.as_bytes()) {
-			return Err(format!("{}: a preset of {}, the package is {id}", f.display(), String::from_utf8_lossy(p.engine.as_bytes())));
+		let why = match preset::read(&text, &mut p) {
+			preset::Error::None if p.engine.is(id.as_bytes()) => None,
+			preset::Error::None => Some(format!("a preset of {}, the package is {id}", String::from_utf8_lossy(p.engine.as_bytes()))),
+			preset::Error::NoFormat => Some("not an awva-preset/1 file".into()),
+			e => Some(format!("not a preset ({})", preset::error_name(e).to_string_lossy())),
+		};
+		if let Some(why) = why {
+			return Err(Error::Preset { file: f.clone(), why });
 		}
 		texts.push((stem.clone(), text));
 	}
-	let mut secs: Vec<(u32, &str, &[u8])> = vec![(KIND_MANIFEST, "manifest", manifest.as_bytes())];
-	secs.extend(images.iter().map(|(t, b, _)| (KIND_IMAGE, t.as_str(), b.as_slice())));
-	secs.extend(texts.iter().map(|(s, t)| (KIND_PRESET, s.as_str(), t.as_slice())));
-	if secs.len() > MAX_SECTIONS as usize {
-		return Err("more than 32 sections".into());
-	}
-	let bytes = write_package(abi, schema, &secs)?;
+	let images: Vec<(&str, &Image)> = images.iter().map(|(t, i)| (*t, i)).collect();
+	let presets: Vec<(&str, &[u8])> = texts.iter().map(|(s, t)| (s.as_str(), t.as_slice())).collect();
+	let bytes = Package::write(&manifest, &images, &presets)?;
 	let tmp = PathBuf::from(format!("{}.tmp", a.out.display()));
 	write(&tmp, &bytes)?;
-	std::fs::rename(&tmp, &a.out).map_err(|e| format!("{}: {e}", a.out.display()))?;
-	let tags: Vec<&str> = images.iter().map(|(t, _, _)| t.as_str()).collect();
+	std::fs::rename(&tmp, &a.out).map_err(|e| Error::Io { path: a.out.clone(), error: e.to_string() })?;
+	let tags: Vec<&str> = images.iter().map(|(t, _)| *t).collect();
 	Ok(format!(
-		"{}: {id} {version}, {} images ({}), {} presets, {} bytes",
+		"{}: {id}{}, {} images ({}), {} presets, {} bytes",
 		a.out.display(),
+		first.map_or(String::new(), |h| format!(" {}", h.version)),
 		images.len(),
 		if tags.is_empty() { "presets only".into() } else { tags.join(", ") },
 		presets.len(),
@@ -865,20 +826,16 @@ pub fn package(a: &PackageArgs) -> Res<String> {
 	))
 }
 
-/// 7 to 40 lowercase hex digits
-fn is_commit(c: &str) -> bool {
-	(7..=40).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-fn header_text(h: &ModuleHeader) -> String {
+fn header_text(img: &Image) -> String {
+	let h = &img.header;
 	format!(
 		"id {}, version {}, arch {}, toolchain {}, image_size {}, reloc_count {}, stack_bytes {}, hot_bytes {}, stream_bytes {}, bulk_bytes {}",
-		field_text(&h.id),
-		field_text(&h.version),
-		field_text(&h.arch),
-		field_text(&h.toolchain),
-		h.image_size,
-		h.reloc_count,
+		h.id,
+		h.version,
+		h.arch,
+		h.toolchain,
+		img.code.len(),
+		img.relocs.len(),
 		h.stack_bytes,
 		h.hot_bytes,
 		h.stream_bytes,
@@ -889,32 +846,18 @@ fn header_text(h: &ModuleHeader) -> String {
 /// awva-package show: what a package or an image payload holds
 pub fn show(path: &Path) -> Res<String> {
 	let b = read(path)?;
-	if b.len() >= 4 && rd32(&b, 0) == MODULE_MAGIC {
-		let h = payload_header(&b, path)?;
-		return Ok(format!(
-			"image payload: {}, fpu {}, float abi {}, entry 0x{:x}",
-			header_text(&h),
-			field_text(&h.fpu),
-			field_text(&h.float_abi),
-			h.entry_offset
-		));
+	if b.starts_with(b"NSCM") {
+		let img = Image::parse(&b)?;
+		let h = &img.header;
+		return Ok(format!("image payload: {}, fpu {}, float abi {}, entry 0x{:x}", header_text(&img), h.fpu, h.float_abi, h.entry_offset));
 	}
-	check_file(&b)?;
-	let h = PackageHeader::read(&b);
-	let mut o = format!(
-		"package format {}, abi {}, schema {:08x}, {} sections, {} bytes",
-		h.format, h.abi, h.schema_hash, h.n_sections, h.file_size
-	);
-	for s in sections(&b) {
-		let kind = match s.kind {
-			KIND_MANIFEST => "manifest".to_string(),
-			KIND_IMAGE => "image".into(),
-			KIND_PRESET => "preset".into(),
-			k => k.to_string(),
-		};
-		o += &format!("\n  {kind} {} @{} {} bytes", s.tag(), s.offset, s.size);
-		if s.kind == KIND_IMAGE {
-			o += &format!("\n    {}", header_text(&payload_header(s.of(&b), path)?));
+	let pkg = Package::parse(&b)?;
+	let mut o =
+		format!("package abi {}, schema {:08x}, {} sections, {} bytes", pkg.abi(), pkg.schema_hash(), pkg.sections().len(), b.len());
+	for s in pkg.sections() {
+		o += &format!("\n  {:?} {}: {} bytes", s.kind, s.tag, s.bytes.len());
+		if s.kind == crate::Kind::Image {
+			o += &format!("\n    {}", header_text(&Image::parse(s.bytes)?));
 		}
 	}
 	Ok(o)
@@ -924,12 +867,27 @@ pub fn show(path: &Path) -> Res<String> {
 mod tests {
 	use super::*;
 
-	/// a fresh folder for one test, in the system's temporary folder
-	fn scratch(name: &str) -> PathBuf {
+	/// a fresh folder for one test, in the system's temporary folder; removed when dropped
+	struct Scratch(PathBuf);
+
+	impl Drop for Scratch {
+		fn drop(&mut self) {
+			let _ = std::fs::remove_dir_all(&self.0);
+		}
+	}
+
+	impl std::ops::Deref for Scratch {
+		type Target = Path;
+		fn deref(&self) -> &Path {
+			&self.0
+		}
+	}
+
+	fn scratch(name: &str) -> Scratch {
 		let d = std::env::temp_dir().join(format!("awva-package-{}-{name}", std::process::id()));
 		let _ = std::fs::remove_dir_all(&d);
 		std::fs::create_dir_all(&d).expect("a folder");
-		d
+		Scratch(d)
 	}
 
 	/// a presets-only package of "x" with these preset files (stem, text)
@@ -957,12 +915,19 @@ mod tests {
 	#[test]
 	fn a_manifest_given_is_the_images_engine() {
 		let d = scratch("manifest");
-		let mut h =
-			ModuleHeader { abi: NSC_ABI, image_size: 4, max_voices: 1, channels: 1, schema_hash: 0x1234_abcd, ..Default::default() };
-		for (f, v) in [(&mut h.arch[..], "x86_64-linux"), (&mut h.id[..], "x"), (&mut h.uid[..], "com.x"), (&mut h.version[..], "1.0.0")] {
-			put_field(f, v).expect("fits");
-		}
-		std::fs::write(d.join("x.nscm"), h.seal(b"code")).expect("written");
+		let header = ModuleHeader {
+			abi: NSC_ABI,
+			arch: "x86_64-linux".into(),
+			max_voices: 1,
+			channels: 1,
+			schema_hash: 0x1234_abcd,
+			id: "x".into(),
+			uid: "com.x".into(),
+			version: "1.0.0".into(),
+			..Default::default()
+		};
+		std::fs::write(d.join("x.nscm"), Image { header, relocs: Vec::new(), code: b"code" }.to_bytes().expect("an image"))
+			.expect("written");
 		let with = |m: &str| {
 			std::fs::write(d.join("x.json"), m).expect("written");
 			package(&PackageArgs {
@@ -1147,20 +1112,23 @@ mod tests {
 		}
 	}
 
-	/// module's work on these bytes: the image payload's header and payload
-	fn built(b: &[u8]) -> Res<(ModuleHeader, Vec<u8>)> {
+	/// module's work on these bytes: the image payload's header, relocation list and image size
+	fn built(b: &[u8]) -> Res<(ModuleHeader, Vec<u32>, usize)> {
 		let (p, _) = build_module(&Elf::parse(b)?, &no_stack_check, &test_target())?;
-		Ok((ModuleHeader::read(&p), p[MODULE_HEADER..].to_vec()))
+		let img = Image::parse(&p)?;
+		Ok((img.header, img.relocs, img.code.len()))
 	}
 
 	#[test]
 	fn a_module_is_its_image_and_its_relocations() {
-		let (h, payload) = built(&TestElf::new().bytes()).expect("a module");
-		assert_eq!((field_text(&h.id), field_text(&h.uid), field_text(&h.version)), ("t".into(), "com.t".into(), "1.0.0".into()));
-		assert_eq!((h.image_size, h.entry_offset, h.max_voices, h.channels, h.hot_bytes), (RODATA + 180, 1, 16, 1, 1000));
+		let (h, relocs, size) = built(&TestElf::new().bytes()).expect("a module");
+		assert_eq!((h.id.as_str(), h.uid.as_str(), h.version.as_str(), h.arch.as_str()), ("t", "com.t", "1.0.0", "armv7em"));
+		assert_eq!(
+			(size, h.entry_offset, h.max_voices, h.channels, h.hot_bytes, h.stack_bytes),
+			(RODATA as usize + 180, 1, 16, 1, 1000, 200)
+		);
 		// the literal, the table's 17 words and the descriptor's 3 strings
-		assert_eq!(h.reloc_count, 1 + 17 + 3);
-		assert_eq!(check_relocs(&payload, h.reloc_count, h.image_size), Ok(()));
+		assert_eq!(relocs.len(), 1 + 17 + 3);
 	}
 
 	/// a Thumb-2 MOVW (T3) or MOVT (T1) of register 3 with the immediate v
@@ -1182,8 +1150,8 @@ mod tests {
 			put_movw_movt(&mut e.text, 8, false, value & 0xffff);
 			put_movw_movt(&mut e.text, 12, true, value >> 16);
 			e.rel_text.extend([(8, R_ARM_THM_MOVW_ABS_NC, 3), (12, R_ARM_THM_MOVT_ABS, 3)]);
-			let (h, _) = built(&e.bytes()).expect("a module");
-			assert_eq!(h.reloc_count, 21, "0x{value:x}: no relocation for it");
+			let (_, relocs, _) = built(&e.bytes()).expect("a module");
+			assert_eq!(relocs.len(), 21, "0x{value:x}: no relocation for it");
 		}
 		// a call to an absolute address: linked for the image at 0, wrong at any other place
 		let mut e = TestElf::new();
@@ -1216,9 +1184,9 @@ mod tests {
 			build_module(&Elf::parse(&TestElf::new().bytes()).expect("an ELF"), &no_stack_check, &t).err()
 		};
 		assert_eq!(small(&|_| {}), None);
-		assert!(small(&|t| t.image_max = 200).is_some_and(|e| e.ends_with("image 212 > 200")));
-		assert!(small(&|t| t.hot_max = 999).is_some_and(|e| e.ends_with("hot 1 KB > 1 KB")));
-		assert!(small(&|t| t.stack_max = 199).is_some_and(|e| e.ends_with("stack 200 > 199")));
+		assert_eq!(small(&|t| t.image_max = 200), Some(Error::ImageTooLarge { size: 212, max: 200 }));
+		assert_eq!(small(&|t| t.hot_max = 999), Some(Error::Region { region: "hot", need: 1000, max: 999 }));
+		assert_eq!(small(&|t| t.stack_max = 199), Some(Error::Stack { need: 200, max: 199 }));
 	}
 
 	#[test]

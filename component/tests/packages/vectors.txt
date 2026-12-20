@@ -1,4 +1,4 @@
-# The golden vectors' verdicts (rust/awva-package/tests/vectors.rs writes them; component/tests/test_package.cpp
+# The golden vectors' verdicts (rust/awva-package/src/vectors.rs writes them; component/tests/test_package.cpp
 # reads them with package.h): <check> <file> [<target>] <verdict>, tab-separated
 package	good.awvapkg	ok
 module	good.awvapkg	board	ok
@@ -15,7 +15,7 @@ package	not_a_package.awvapkg	not a package
 package	header_crc.awvapkg	package header crc
 package	format_2.awvapkg	package format 2, the host reads 1
 package	33_sections.awvapkg	bad section table
-package	size.awvapkg	package size 1064, header says 1068
+package	size.awvapkg	package size 1096, header says 1100
 package	table_crc.awvapkg	section table crc
 package	overlap.awvapkg	bad section 1
 package	duplicate.awvapkg	bad section 2
@@ -45,6 +45,9 @@ module	entry.awvapkg	pc	no section
 package	channels.awvapkg	ok
 module	channels.awvapkg	board	channels 3
 module	channels.awvapkg	pc	no section
+package	order.awvapkg	ok
+module	order.awvapkg	board	channels 3
+module	order.awvapkg	pc	no section
 package	image.awvapkg	ok
 module	image.awvapkg	board	image 132 > 128
 module	image.awvapkg	pc	no section
