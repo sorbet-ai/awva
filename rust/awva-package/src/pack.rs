@@ -24,8 +24,6 @@ use crate::json::{self, Value};
 pub type Res<T> = Result<T, String>;
 
 pub const PACKAGE_FORMAT: &str = "awva-package/2";
-/// the largest image a board slot could hold (the host's own limit comes with --limits)
-const SLOT_IMAGE_MAX: u32 = 128 * 1024 - 256;
 
 fn read(path: &Path) -> Res<Vec<u8>> {
 	std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
@@ -254,53 +252,36 @@ fn stack_of(elf: &Path, roots: &[String], s: &StackCheck) -> Res<(u32, BTreeMap<
 	Ok((depth, per))
 }
 
-/// An embedded host's arenas and the audio stack to spare, from its limits header (kStateArena,
-/// kFastArena, kLargeArena, kStackSpare; kSlotImage, the image a slot holds, where it has one)
-fn host_limits(path: &Path) -> Res<BTreeMap<&'static str, u64>> {
+/// The embedded host a module is built for, from its limits header: its arenas (kStateArena,
+/// kFastArena, kLargeArena: hot, stream, bulk), the stack its audio thread has to spare
+/// (kStackSpare) and the image a slot holds (kSlotImage), each a line "name = A [* B]". The voices
+/// are the host's own, checked at its install: here at least one.
+fn board_target(path: &Path) -> Res<Target> {
 	let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-	let mut out = BTreeMap::new();
-	for name in ["kStateArena", "kFastArena", "kLargeArena", "kStackSpare", "kSlotImage"] {
-		// name = A [* B]
-		let found = text.match_indices(name).find_map(|(at, _)| {
-			let rest = text[at + name.len()..].trim_start();
-			let rest = rest.strip_prefix('=')?.trim_start();
-			let a: String = rest.chars().take_while(char::is_ascii_digit).collect();
-			let a: u64 = a.parse().ok()?;
-			let after = rest[rest.chars().take_while(char::is_ascii_digit).count()..].trim_start();
-			let b = after.strip_prefix('*').map(|r| r.trim_start().chars().take_while(char::is_ascii_digit).collect::<String>());
-			Some(a * b.and_then(|b| b.parse::<u64>().ok()).unwrap_or(1))
-		});
-		match found {
-			Some(v) => {
-				out.insert(name, v);
-			}
-			None if name == "kSlotImage" => {}
-			None => return Err(format!("{}: no {name}", path.display())),
-		}
-	}
-	Ok(out)
-}
-
-/// a module the host would refuse is refused here, at the build, in the host's words
-fn check_limits(path: &Path, hot: u32, stream: u32, bulk: u32, stack: u32, image: u32) -> Res<()> {
-	let lim = host_limits(path)?;
-	let at = path.display();
-	if let Some(&slot) = lim.get("kSlotImage")
-		&& image as u64 > slot
-	{
-		return Err(format!("image {image} > {slot}: the host's slot ({at})"));
-	}
-	let kb = |n: u64| n.div_ceil(1024);
-	for (what, need, have) in [("hot", hot, lim["kStateArena"]), ("stream", stream, lim["kFastArena"]), ("bulk", bulk, lim["kLargeArena"])]
-	{
-		if need as u64 > have {
-			return Err(format!("{what} {} KB > {} KB: the host's arena ({at})", kb(need as u64), kb(have)));
-		}
-	}
-	if stack as u64 > lim["kStackSpare"] {
-		return Err(format!("stack {stack} > {}: the audio thread's spare ({at})", lim["kStackSpare"]));
-	}
-	Ok(())
+	let limit = |name: &str| -> Res<u32> {
+		text.match_indices(name)
+			.find_map(|(at, _)| {
+				let rest = text[at + name.len()..].trim_start().strip_prefix('=')?.trim_start();
+				let digits = |r: &str| r.chars().take_while(char::is_ascii_digit).collect::<String>();
+				let a: u64 = digits(rest).parse().ok()?;
+				let after = rest[digits(rest).len()..].trim_start();
+				let b: u64 = after.strip_prefix('*').map_or(Some(1), |r| digits(r.trim_start()).parse().ok())?;
+				u32::try_from(a * b).ok()
+			})
+			.ok_or_else(|| format!("{}: no {name}", path.display()))
+	};
+	Ok(Target {
+		tag: BOARD_TAG.into(),
+		arch: "armv7em".into(),
+		fpu: "fpv5-d16".into(),
+		float_abi: "softfp".into(),
+		hot_max: limit("kStateArena")?,
+		stream_max: limit("kFastArena")?,
+		bulk_max: limit("kLargeArena")?,
+		stack_max: limit("kStackSpare")?,
+		voices: 1,
+		image_max: limit("kSlotImage")?,
+	})
 }
 
 /// the stack checker: objdump of the module's toolchain, the host's checker (a Python script) and
@@ -314,13 +295,14 @@ pub struct StackCheck {
 pub struct ModuleArgs {
 	pub elf: PathBuf,
 	pub out: PathBuf,
-	pub stack: Option<StackCheck>,
-	/// the host's limits header: a module over its arenas or stack is refused
-	pub limits: Option<PathBuf>,
+	pub stack: StackCheck,
+	/// the host's limits header (board_target): a module the host would refuse is refused
+	pub limits: PathBuf,
 }
 
 // ARM relocation types: R_ARM_ABS32 and the Thumb-2 MOVW/MOVT pair are the ones the loader
-// applies; the PC-relative ones are resolved by the link (the same at any base) or no-ops; every
+// applies (to an image address: one of an absolute symbol is left as it is); the PC-relative ones
+// are resolved by the link (the same at any base, their symbol in the image) or no-ops; every
 // other type is refused
 const R_ARM_ABS32: u32 = 2;
 const R_ARM_THM_MOVW_ABS_NC: u32 = 47;
@@ -402,11 +384,8 @@ struct Half {
 pub fn module(a: &ModuleArgs) -> Res<String> {
 	let b = read(&a.elf)?;
 	let elf = Elf::parse(&b).map_err(|e| format!("{}: {e}", a.elf.display()))?;
-	let stack = |roots: &[String]| match &a.stack {
-		Some(s) => stack_of(&a.elf, roots, s),
-		None => Ok((0, BTreeMap::new())),
-	};
-	let (payload, msg) = build_module(&elf, &stack, a.limits.as_deref())?;
+	let target = board_target(&a.limits)?;
+	let (payload, msg) = build_module(&elf, &|roots| stack_of(&a.elf, roots, &a.stack), &target)?;
 	write(&a.out, &payload)?;
 	Ok(msg)
 }
@@ -419,8 +398,9 @@ fn word_at(image: &[u8], off: u32) -> Res<u32> {
 	slice(image, off, 4).map(|w| rd32(w, 0)).map_err(|_| format!("a relocation at 0x{off:x}, outside the image"))
 }
 
-/// module's work on the ELF read: the image payload and the line of what it holds
-fn build_module(elf: &Elf, stack: &StackOf, limits: Option<&Path>) -> Res<(Vec<u8>, String)> {
+/// module's work on the ELF read, for the target: the image payload, checked as the target's host
+/// checks it, and the line of what it holds
+fn build_module(elf: &Elf, stack: &StackOf, target: &Target) -> Res<(Vec<u8>, String)> {
 	if elf.typ != 2 {
 		return Err("not an executable (link it with module.ld)".into());
 	}
@@ -444,10 +424,10 @@ fn build_module(elf: &Elf, stack: &StackOf, limits: Option<&Path>) -> Res<(Vec<u
 	for s in &secs {
 		end = end.max(s.addr.checked_add(s.size).ok_or_else(|| format!("{} ends past 4 GB", s.name))?);
 	}
-	if end > SLOT_IMAGE_MAX {
-		return Err(format!("image {end} bytes > a slot's {SLOT_IMAGE_MAX}"));
+	let size = end.checked_next_multiple_of(4).ok_or("the image ends past 4 GB")?;
+	if size > target.image_max {
+		return Err(format!("image {size} > {}", target.image_max)); // (check_module's, before the image is made)
 	}
-	let size = end.next_multiple_of(4);
 	let mut image = vec![0u8; size as usize];
 	for s in &secs {
 		if s.typ != SHT_PROGBITS {
@@ -495,6 +475,9 @@ fn build_module(elf: &Elf, stack: &StackOf, limits: Option<&Path>) -> Res<(Vec<u
 				words_at.push(off);
 			} else if typ == R_ARM_THM_MOVW_ABS_NC || typ == R_ARM_THM_MOVT_ABS {
 				undefined(symi)?;
+				if sym_of(symi).is_some_and(|sym| sym.shndx == SHN_ABS) {
+					continue; // (as an ABS32's)
+				}
 				let hw = word_at(&image, off)?;
 				let (hw1, hw2) = (hw & 0xffff, hw >> 16);
 				let is_movw = typ == R_ARM_THM_MOVW_ABS_NC;
@@ -506,6 +489,12 @@ fn build_module(elf: &Elf, stack: &StackOf, limits: Option<&Path>) -> Res<(Vec<u
 				let h = Half { off, sym: symi, rd: hw2 >> 8 & 0xf, imm };
 				if is_movw { movw.push(h) } else { movt.push(h) }
 			} else if let Some((_, name)) = PC_RELATIVE.iter().find(|(t, _)| *t == typ) {
+				// the same at any base only when its symbol moves with the image (NONE and V4BX have none)
+				let in_image = |sym: &Symbol| elf.sh.get(sym.shndx as usize).is_some_and(|s| allowed.contains(&s.name.as_str()));
+				if !matches!(typ, 0 | 40) && !sym_of(symi).is_some_and(in_image) {
+					let to = sym_of(symi).map_or("no symbol", |sym| sym.name.as_str());
+					return Err(format!("a PC-relative relocation ({name}) at 0x{off:x} to {to}, which isn't in the image"));
+				}
 				*kinds.entry(name).or_insert(0) += 1;
 			} else {
 				return Err(format!("relocation type {typ} at 0x{off:x}: only R_ARM_ABS32 and Thumb-2 MOVW/MOVT can be applied"));
@@ -585,9 +574,6 @@ fn build_module(elf: &Elf, stack: &StackOf, limits: Option<&Path>) -> Res<(Vec<u
 	// stack_bytes: what the host's audio thread runs (nsc.h: everything but save_preset, which runs
 	// on any thread; load_preset, about 5 KB, included)
 	let stack = per_fn.iter().filter(|(k, _)| *k != "save_preset").map(|(_, v)| *v).max().unwrap_or(deepest);
-	if let Some(l) = limits {
-		check_limits(l, d.hot, d.stream, d.bulk, stack, size)?;
-	}
 	let toolchain = toolchain_of(elf)?;
 	let id = c_string(&image, d.id)?;
 	let mut h = ModuleHeader {
@@ -633,7 +619,11 @@ fn build_module(elf: &Elf, stack: &StackOf, limits: Option<&Path>) -> Res<(Vec<u
 		by.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
 		msg += &format!("\n{id}: stack per function: {}", by.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", "));
 	}
-	Ok((h.seal(&payload), msg))
+	// as the host checks it: what it would refuse is refused here, in its words
+	let sealed = h.seal(&payload);
+	check_module(&ModuleHeader::read(&sealed), sealed.len() as u32, target).map_err(|e| format!("{id}: {e}"))?;
+	check_relocs(&sealed[MODULE_HEADER..], words.len() as u32, size).map_err(|e| format!("{id}: {e}"))?;
+	Ok((sealed, msg))
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Res<()> {
@@ -1094,9 +1084,25 @@ mod tests {
 		Ok((200, BTreeMap::from([("process".to_string(), 200)])))
 	}
 
+	/// a board with room for the test module
+	fn test_target() -> Target {
+		Target {
+			tag: BOARD_TAG.into(),
+			arch: "armv7em".into(),
+			fpu: "fpv5-d16".into(),
+			float_abi: "softfp".into(),
+			hot_max: 24 * 1024,
+			stream_max: 100 * 1024,
+			bulk_max: 160 * 1024,
+			image_max: 43360,
+			stack_max: 3072,
+			voices: 1,
+		}
+	}
+
 	/// module's work on these bytes: the image payload's header and payload
 	fn built(b: &[u8]) -> Res<(ModuleHeader, Vec<u8>)> {
-		let (p, _) = build_module(&Elf::parse(b)?, &no_stack_check, None)?;
+		let (p, _) = build_module(&Elf::parse(b)?, &no_stack_check, &test_target())?;
 		Ok((ModuleHeader::read(&p), p[MODULE_HEADER..].to_vec()))
 	}
 
@@ -1108,6 +1114,78 @@ mod tests {
 		// the literal, the table's 17 words and the descriptor's 3 strings
 		assert_eq!(h.reloc_count, 1 + 17 + 3);
 		assert_eq!(check_relocs(&payload, h.reloc_count, h.image_size), Ok(()));
+	}
+
+	/// a Thumb-2 MOVW (T3) or MOVT (T1) of register 3 with the immediate v
+	fn put_movw_movt(text: &mut [u8], at: usize, movt: bool, v: u32) {
+		let hw1 = if movt { 0xf2c0 } else { 0xf240 } | (v >> 1 & 0x400) | (v >> 12 & 0xf);
+		let hw2 = (v << 4 & 0x7000) | 0x0300 | (v & 0xff);
+		text[at..at + 2].copy_from_slice(&(hw1 as u16).to_le_bytes());
+		text[at + 2..at + 4].copy_from_slice(&(hw2 as u16).to_le_bytes());
+	}
+
+	const SHN_ABS_SYM: (&str, u32, u32, u8, u16) = ("PERIPHERAL", 0x4000_1000, 0, 0x10, SHN_ABS);
+
+	#[test]
+	fn an_absolute_symbol_is_never_relocated_nor_reached_pc_relative() {
+		// a MOVW/MOVT pair that loads an absolute address (a peripheral's): not an image address
+		for value in [0x4000_1000, 0x10] {
+			let mut e = TestElf::new();
+			e.syms.push(("PERIPHERAL", value, 0, 0x10, SHN_ABS));
+			put_movw_movt(&mut e.text, 8, false, value & 0xffff);
+			put_movw_movt(&mut e.text, 12, true, value >> 16);
+			e.rel_text.extend([(8, R_ARM_THM_MOVW_ABS_NC, 3), (12, R_ARM_THM_MOVT_ABS, 3)]);
+			let (h, _) = built(&e.bytes()).expect("a module");
+			assert_eq!(h.reloc_count, 21, "0x{value:x}: no relocation for it");
+		}
+		// a call to an absolute address: linked for the image at 0, wrong at any other place
+		let mut e = TestElf::new();
+		e.syms.push(SHN_ABS_SYM);
+		e.rel_text.push((16, 10, 3)); // R_ARM_THM_CALL
+		assert!(built(&e.bytes()).is_err());
+		let mut e = TestElf::new();
+		e.rel_text.push((16, 10, 2)); // (to nsc_entry: the same at any base)
+		assert!(built(&e.bytes()).is_ok());
+	}
+
+	#[test]
+	fn a_module_any_host_would_refuse_is_refused() {
+		// an address word at an odd place (a packed struct's pointer)
+		let mut e = TestElf::new();
+		e.rodata.extend_from_slice(&[0, 0x20, 0, 0, 0, 0]);
+		e.rel_rodata.push((RODATA + 179, R_ARM_ABS32, 1));
+		assert!(built(&e.bytes()).is_err(), "a misaligned word");
+		// a descriptor's channels or voices no host takes
+		for (w, v) in [(10, 3u32), (12, 0)] {
+			let mut e = TestElf::new();
+			let at = 68 + 4 * w;
+			e.rodata[at..at + 4].copy_from_slice(&v.to_le_bytes());
+			assert!(built(&e.bytes()).is_err(), "word {w} = {v}");
+		}
+		// an image larger than the host's slot, regions larger than its arenas, a stack deeper than its spare
+		let small = |f: &dyn Fn(&mut Target)| {
+			let mut t = test_target();
+			f(&mut t);
+			build_module(&Elf::parse(&TestElf::new().bytes()).expect("an ELF"), &no_stack_check, &t).err()
+		};
+		assert_eq!(small(&|_| {}), None);
+		assert!(small(&|t| t.image_max = 200).is_some_and(|e| e.ends_with("image 212 > 200")));
+		assert!(small(&|t| t.hot_max = 999).is_some_and(|e| e.ends_with("hot 1 KB > 1 KB")));
+		assert!(small(&|t| t.stack_max = 199).is_some_and(|e| e.ends_with("stack 200 > 199")));
+	}
+
+	#[test]
+	fn the_limits_header_is_the_hosts_target() {
+		let d = scratch("limits");
+		let h = d.join("module_host.hpp");
+		let text = "constexpr uint32_t kStateArena = 24 * 1024, kFastArena = 100 * 1024, kLargeArena = 160 * 1024;\n\
+			constexpr uint32_t kStackSpare = 3072;\nconstexpr uint32_t kSlotImage = 43360;\n";
+		std::fs::write(&h, text).expect("written");
+		let t = board_target(&h).expect("a target");
+		assert_eq!((t.tag.as_str(), t.arch.as_str(), t.fpu.as_str(), t.float_abi.as_str()), (BOARD_TAG, "armv7em", "fpv5-d16", "softfp"));
+		assert_eq!((t.hot_max, t.stream_max, t.bulk_max, t.image_max, t.stack_max, t.voices), (24576, 102400, 163840, 43360, 3072, 1));
+		std::fs::write(&h, text.replace("kSlotImage", "kSlot")).expect("written");
+		assert!(board_target(&h).is_err(), "every limit is the host's");
 	}
 
 	#[test]

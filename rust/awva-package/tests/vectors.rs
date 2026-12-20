@@ -15,7 +15,7 @@
 //!   relocated  <file>  <target>  <base>  <crc32>            the image relocated to base in 32-byte
 //!                                                           chunks: its crc32 (hex)
 //! <verdict> is "ok", "no section" or the reason. The targets: "board" (an embedded host: its arenas
-//! 24/100/160 KB, stack 4096, 10 voices) and "pc" (x86_64-linux).
+//! 24/100/160 KB, stack 4096, 10 voices, images up to 128 bytes) and "pc" (x86_64-linux).
 use std::path::{Path, PathBuf};
 
 use awva_package::*;
@@ -36,6 +36,7 @@ fn target(name: &str) -> Target {
 			bulk_max: 160 * 1024,
 			stack_max: 4096,
 			voices: 10,
+			image_max: 128,
 		},
 		_ => Target::pc("x86_64-linux"),
 	}
@@ -191,6 +192,8 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
 	v.push(("abi.awvapkg", with(&|h| h.abi = NSC_ABI + 1, &relocs)));
 	v.push(("entry.awvapkg", with(&|h| h.entry_offset = 96, &relocs)));
 	v.push(("channels.awvapkg", with(&|h| h.channels = 3, &relocs)));
+	let big = vec![0u8; 132]; // (larger than the board's slot)
+	v.push(("image.awvapkg", package(&[(BOARD_TAG, header("armv7em", "fpv5-d16", "softfp", &big, &[]).seal(&big))], &[])));
 	let mut b = with(&|_| {}, &relocs);
 	let at = find_section(&b, KIND_IMAGE, Some(BOARD_TAG)).expect("the image").offset as usize;
 	b[at + 252] ^= 1; // (its crc, then the section's crc again: only the module header is damaged)

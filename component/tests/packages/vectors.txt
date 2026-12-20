@@ -45,6 +45,9 @@ module	entry.awvapkg	pc	no section
 package	channels.awvapkg	ok
 module	channels.awvapkg	board	channels 3
 module	channels.awvapkg	pc	no section
+package	image.awvapkg	ok
+module	image.awvapkg	board	image 132 > 128
+module	image.awvapkg	pc	no section
 package	module_crc.awvapkg	ok
 module	module_crc.awvapkg	board	module header crc
 module	module_crc.awvapkg	pc	no section

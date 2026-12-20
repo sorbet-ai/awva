@@ -375,6 +375,8 @@ pub struct Target {
 	pub stack_max: u32,
 	/// the host's voices: a module must take at least this many
 	pub voices: i32,
+	/// the largest image it takes (an embedded host's slot)
+	pub image_max: u32,
 }
 
 impl Target {
@@ -390,6 +392,7 @@ impl Target {
 			bulk_max: u32::MAX,
 			stack_max: 0,
 			voices: 1,
+			image_max: u32::MAX,
 		}
 	}
 }
@@ -408,7 +411,7 @@ fn str_or_none(s: &str) -> &str {
 }
 
 /// a module header against the target: its own integrity, then ABI, architecture, float ABI,
-/// regions, stack and voices (package.h check_module). size: the image section's size (0: not
+/// regions, image, stack and voices (package.h check_module). size: the image section's size (0: not
 /// known yet).
 pub fn check_module(m: &ModuleHeader, size: u32, t: &Target) -> Result<(), String> {
 	if m.magic != MODULE_MAGIC {
@@ -461,6 +464,9 @@ pub fn check_module(m: &ModuleHeader, size: u32, t: &Target) -> Result<(), Strin
 	}
 	if m.bulk_bytes > t.bulk_max {
 		return Err(format!("bulk {} > {}", kb(m.bulk_bytes), kb(t.bulk_max)));
+	}
+	if m.image_size > t.image_max {
+		return Err(format!("image {} > {}", m.image_size, t.image_max));
 	}
 	if t.stack_max != 0 && m.stack_bytes == 0 {
 		return Err("stack not measured".into());

@@ -98,8 +98,8 @@ std::vector<uint8_t> vector_file(const std::string& name) {
 }
 
 // the vectors' targets (rust/awva-package/tests/vectors.rs): an embedded host's, and a PC's
-const nscpkg::Target kVectorBoard = {"armv7em-fpv5-d16-softfp", "armv7em", "fpv5-d16", "softfp", 24 * 1024, 100 * 1024, 160 * 1024, 4096, 10};
-const nscpkg::Target kVectorPC = {"x86_64-linux", "x86_64-linux", "", "", 0xffffffffu, 0xffffffffu, 0xffffffffu, 0, 1};
+const nscpkg::Target kVectorBoard = {"armv7em-fpv5-d16-softfp", "armv7em", "fpv5-d16", "softfp", 24 * 1024, 100 * 1024, 160 * 1024, 4096, 10, 128};
+const nscpkg::Target kVectorPC = {"x86_64-linux", "x86_64-linux", "", "", 0xffffffffu, 0xffffffffu, 0xffffffffu, 0, 1, 0xffffffffu};
 
 std::string verdict(bool ok, const nscpkg::Reason& why) { return ok ? "ok" : why.text; }
 
@@ -182,7 +182,7 @@ size_t preset_files(const char* engine) {
 }
 
 // this PC, with room for any engine (the checks of the regions and the stack are an embedded host's)
-constexpr nscpkg::Target kPC = {NSC_PACKAGE_TAG, NSC_PACKAGE_TAG, "", "", 1u << 30, 1u << 30, 1u << 30, 0, 1};
+constexpr nscpkg::Target kPC = {NSC_PACKAGE_TAG, NSC_PACKAGE_TAG, "", "", 1u << 30, 1u << 30, 1u << 30, 0, 1, 0xffffffffu};
 
 } // namespace
 

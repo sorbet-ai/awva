@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //! awva-package: the packager (docs/packages.md).
-//!   awva-package module <module.elf> <out.nscm> [--objdump <objdump> --stackcheck <stackcheck.py>
-//!                       [--python <python>]] [--limits <host limits header>]
-//!       an embedded module's image payload, from its ELF (linked at 0 by the host's module.ld)
+//!   awva-package module <module.elf> <out.nscm> --objdump <objdump> --stackcheck <stackcheck.py>
+//!                       [--python <python>] --limits <host limits header>
+//!       an embedded module's image payload, from its ELF (linked at 0 by the host's module.ld),
+//!       its stack measured by the host's checker, refused when the host would refuse it
 //!   awva-package host <library> <manifest.json> <tag> <toolchain> <out.nscm> [--midi <events>,<note ids>]
 //!       a PC image payload: the component's library, its header from nsc_manifest's JSON
 //!   awva-package package <out.awvapkg> [--image <tag>=<x.nscm>]... [--manifest <id.json>] [--engine <id>]
@@ -69,14 +70,10 @@ fn run(cmd: &str, rest: &[String]) -> Result<Result<String, String>, String> {
 		"module" => {
 			let a = Args::parse(rest, &["objdump", "stackcheck", "python", "limits"])?;
 			let [elf, out] = <[String; 2]>::try_from(a.pos.clone()).map_err(|_| "module <module.elf> <out.nscm>".to_string())?;
-			let stack = match (a.path("objdump"), a.path("stackcheck")) {
-				(Some(objdump), Some(stackcheck)) => {
-					Some(StackCheck { objdump, stackcheck, python: a.path("python").unwrap_or_else(|| "python3".into()) })
-				}
-				(None, None) => None,
-				_ => return Err("--objdump and --stackcheck go together".into()),
-			};
-			Ok(pack::module(&ModuleArgs { elf: elf.into(), out: out.into(), stack, limits: a.path("limits") }))
+			let need = |name: &str| a.path(name).ok_or_else(|| format!("module needs --{name}"));
+			let python = a.path("python").unwrap_or_else(|| "python3".into());
+			let stack = StackCheck { objdump: need("objdump")?, stackcheck: need("stackcheck")?, python };
+			Ok(pack::module(&ModuleArgs { elf: elf.into(), out: out.into(), stack, limits: need("limits")? }))
 		}
 		"host" => {
 			let a = Args::parse(rest, &["midi"])?;

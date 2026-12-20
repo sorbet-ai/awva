@@ -180,10 +180,11 @@ struct Target {
 	uint32_t hot_max, stream_max, bulk_max;
 	uint32_t stack_max; // 0: not checked (a PC's images aren't measured)
 	int32_t voices;     // the host's voices: a module must take at least this many
+	uint32_t image_max; // the largest image it takes (an embedded host's slot)
 };
 
 // a module header against the target: its own integrity, then ABI, architecture, float ABI,
-// regions, stack and voices. size: the image section's size (0: not known yet).
+// regions, image, stack and voices. size: the image section's size (0: not known yet).
 inline bool check_module(const ModuleHeader& m, uint32_t size, const Target& t, Reason& why) {
 	if (m.magic != MODULE_MAGIC) return why.s("not a module"), false;
 	if (crc32(0, &m, 252) != m.header_crc) return why.s("module header crc"), false;
@@ -203,6 +204,7 @@ inline bool check_module(const ModuleHeader& m, uint32_t size, const Target& t, 
 	if (m.hot_bytes > t.hot_max) return why.s("hot ").kb(m.hot_bytes).s(" > ").kb(t.hot_max), false;
 	if (m.stream_bytes > t.stream_max) return why.s("stream ").kb(m.stream_bytes).s(" > ").kb(t.stream_max), false;
 	if (m.bulk_bytes > t.bulk_max) return why.s("bulk ").kb(m.bulk_bytes).s(" > ").kb(t.bulk_max), false;
+	if (m.image_size > t.image_max) return why.s("image ").u(m.image_size).s(" > ").u(t.image_max), false;
 	if (t.stack_max && m.stack_bytes == 0) return why.s("stack not measured"), false;
 	if (t.stack_max && m.stack_bytes > t.stack_max) return why.s("stack ").u(m.stack_bytes).s(" > ").u(t.stack_max), false;
 	if (m.max_voices < t.voices) return why.s("voices ").u(static_cast<uint32_t>(m.max_voices)).s(" < ").u(static_cast<uint32_t>(t.voices)), false;
