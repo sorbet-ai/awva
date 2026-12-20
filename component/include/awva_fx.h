@@ -10,8 +10,10 @@
  *
  * The caller owns three regions, as an engine's (nsc.h): hot (the state; read every block), stream
  * (the delay line and the pre-delay) and bulk (the reverb ring), each of its size below at
- * AWVA_FX_ALIGN; any contents (init clears them). Threads: init, reset, process and set_param on
- * one thread (the audio thread, once it plays); param anywhere, as nsc.h's any-thread reads.
+ * AWVA_FX_ALIGN; any contents (init writes all three). Threads: init, reset, process and set_param
+ * on one thread (the audio thread, once it plays); param on any thread once init has returned (the
+ * values are atomic words, apart from the state the audio thread works on; no read while an init
+ * runs), as nsc.h's any-thread reads.
  *
  *   awva_fx_describe()                 the parameters (nsc_param: ids, names, groups, ranges,
  *                                      defaults, and their words for people: a label and a hover
@@ -20,7 +22,7 @@
  *   awva_fx_init(hot, stream, bulk, r) from silence at sample rate r (11025 .. 192000), every
  *                                      parameter at its default
  *   awva_fx_reset(hot)                 back to silence, the parameters kept
- *   awva_fx_process(hot, in, l, r)     one block
+ *   awva_fx_process(hot, in, l, r)     one block (l and r distinct; in may be either of them)
  *   awva_fx_set_param(hot, i, v)       a write by the one rule (NaN ignored, clamped, rounded unless
  *                                      continuous): 1 written, 0 not (NaN, no parameter i); every
  *                                      write is smoothed (~20 ms) by process

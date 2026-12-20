@@ -47,13 +47,15 @@
 // (!(x < bound): true for a NaN too, on purpose)
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
-#[cfg(feature = "abi")]
+// (tests: the C ABI's checks run in every test build)
+#[cfg(any(feature = "abi", test))]
 pub mod abi;
 
 use awva_component::abi::{NscParam, fnv1a};
 use awva_dsp::math::{clamp, fmax, fmin, tan0};
-use awva_dsp::{ParamDesc, ParamKind, ParamText, write_param, write_rule};
+use awva_dsp::{ParamDesc, ParamKind, ParamText, write_rule};
 use core::ffi::CStr;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 /// frames a block
 pub const BLOCK: usize = awva_dsp::BLOCK;
@@ -415,14 +417,38 @@ const RA_N: usize = RA_TR + RV_NTAPS;
 
 // ---------------------------------------------------------------------------------------------
 
-/// The effects' state (the hot region): plain data, valid when zero-filled (before init). It keeps
-/// the stream and bulk regions init() gets until the next init().
+/// The effects (the hot region): the parameters' values and the audio thread's state. One exists
+/// only once init() has written it (a region of any contents, zero-filled too, is not an Fx before
+/// that); it keeps the stream and bulk regions init() got until the next init().
 #[repr(C)]
 pub struct Fx {
+	values: Values,
+	core: Core,
+}
+
+/// The parameters' live values, written between blocks (set_param, on the audio thread), read by
+/// the blocks and by any thread (param, the C ABI's awva_fx_param): atomic words, apart from the
+/// state the audio thread holds mutably while it plays
+#[repr(C)]
+pub(crate) struct Values([AtomicU32; NPARAM]);
+
+impl Values {
+	/// parameter i's value (0 past the last)
+	pub(crate) fn get(&self, i: usize) -> f32 {
+		self.0.get(i).map_or(0.0, |w| f32::from_bits(w.load(Relaxed)))
+	}
+	/// a write by the one rule (stored_value); false: nothing written
+	pub(crate) fn set(&self, i: usize, v: f32) -> bool {
+		stored_value(i, v).map(|w| self.0[i].store(w.to_bits(), Relaxed)).is_some()
+	}
+}
+
+/// the audio thread's state: everything but the values
+#[repr(C)]
+pub(crate) struct Core {
 	stream: *mut Stream,
 	bulk: *mut Bulk,
 	rate: i32,
-	p: [f32; NPARAM],  // live parameters (written between blocks)
 	s: [f32; NPARAM],  // smoothed parameters (this block)
 	sp: [f32; NPARAM], // smoothed parameters of the previous block
 	sr: f32,
@@ -558,7 +584,7 @@ macro_rules! get {
 	}};
 }
 
-impl Fx {
+impl Core {
 	// ---------------------------------------------------------------------------------------------
 	// Stages
 
@@ -1330,13 +1356,12 @@ impl Fx {
 		}
 	}
 
-	// clamp the live parameters (NaN -> min), smooth them toward their targets
-	fn update_controls(&mut self) {
-		let byp = self.p[P_BYPASS] >= 0.5;
+	// the smoothed parameters toward the live values (stored by the write rule: in range, no NaN)
+	fn update_controls(&mut self, values: &Values) {
+		let byp = values.get(P_BYPASS) >= 0.5;
 		let a = self.smooth_a;
 		for (i, pi) in INFO.iter().enumerate() {
-			let v = clamp(self.p[i], pi.d.min, pi.d.max);
-			self.p[i] = v;
+			let v = values.get(i);
 			let t = if byp && pi.off != NO_OFF { pi.off } else { v };
 			let s0 = self.s[i];
 			self.sp[i] = s0;
@@ -1400,40 +1425,6 @@ impl Fx {
 		self.on_half = dl || rv;
 	}
 
-	// ---------------------------------------------------------------------------------------------
-	// API
-
-	/// From silence at a sample rate, every parameter at its default. The regions are the
-	/// effect's until the next init().
-	///
-	/// # Safety
-	/// stream and bulk point to regions of their size, for this effect alone until the next init()
-	/// (their contents may be anything: init() clears them)
-	pub unsafe fn init(&mut self, stream: *mut Stream, bulk: *mut Bulk, sample_rate: i32) {
-		self.stream = stream;
-		self.bulk = bulk;
-		self.start(sample_rate);
-		for (i, pi) in INFO.iter().enumerate() {
-			self.p[i] = pi.d.def;
-		}
-		self.s = self.p;
-		self.sp = self.p;
-		self.update_stages();
-	}
-
-	/// back to silence, the parameters kept (they glide from their defaults again)
-	pub fn reset(&mut self) {
-		let p = self.p;
-		self.start(self.rate);
-		for (i, pi) in INFO.iter().enumerate() {
-			self.s[i] = pi.d.def;
-			self.sp[i] = pi.d.def;
-		}
-		self.p = self.s;
-		self.update_stages();
-		self.p = p;
-	}
-
 	// the rate's constants and the reverb's geometry; every stage stopped, the memory cleared
 	fn start(&mut self, sample_rate: i32) {
 		self.rate = sample_rate;
@@ -1472,9 +1463,9 @@ impl Fx {
 		self.clear_buffers_now();
 	}
 
-	/// One block, at the output's scale (nominal +-1): the mono input, the stereo output.
-	pub fn process(&mut self, input: &[f32; BLOCK], out_l: &mut [f32; BLOCK], out_r: &mut [f32; BLOCK]) {
-		self.update_controls();
+	// one block (Fx::process)
+	pub(crate) fn process(&mut self, values: &Values, input: &[f32; BLOCK], out_l: &mut [f32; BLOCK], out_r: &mut [f32; BLOCK]) {
+		self.update_controls(values);
 		self.update_stages();
 		for (m, &x) in self.m.iter_mut().zip(input) {
 			*m = clamp(x * (1.0 / SCALE), -16.0, 16.0); // (also maps NaN to a number)
@@ -1504,23 +1495,86 @@ impl Fx {
 		self.clear_step();
 	}
 
-	/// parameter i's live value (0 past the last)
-	pub fn param(&self, i: usize) -> f32 {
-		self.p.get(i).copied().unwrap_or(0.0)
+	// from silence, every stage stopped, the smoothed parameters at their defaults; the stages the
+	// defaults run started
+	fn restart(&mut self, sample_rate: i32) {
+		self.start(sample_rate);
+		for (i, pi) in INFO.iter().enumerate() {
+			self.s[i] = pi.d.def;
+			self.sp[i] = pi.d.def;
+		}
+		self.update_stages();
+	}
+}
+
+impl Fx {
+	/// Makes the effect in the region hot, from silence at a sample rate, every parameter at its
+	/// default; the regions are the effect's until the next init().
+	///
+	/// # Safety
+	/// hot, stream and bulk point to regions of their types' sizes and alignment (any contents:
+	/// init writes them), for this effect alone until the next init(), and no other thread reads
+	/// hot while init() runs
+	pub unsafe fn init(hot: *mut Fx, stream: *mut Stream, bulk: *mut Bulk, sample_rate: i32) {
+		// SAFETY: the caller's region; zero bytes are a valid value of every field (numbers, bools,
+		// null pointers), which init then writes
+		let fx = unsafe {
+			hot.write_bytes(0, 1);
+			&mut *hot
+		};
+		for (i, pi) in INFO.iter().enumerate() {
+			fx.values.set(i, pi.d.def);
+		}
+		fx.core.stream = stream;
+		fx.core.bulk = bulk;
+		fx.core.restart(sample_rate);
 	}
 
-	/// a write by the one rule every host uses (awva_dsp::write_param: NaN ignored, clamped,
-	/// rounded unless continuous); false: nothing written
+	/// back to silence, the parameters kept (they glide from their defaults again)
+	pub fn reset(&mut self) {
+		self.core.restart(self.core.rate);
+	}
+
+	/// One block, at the output's scale (nominal +-1): the mono input, the stereo output.
+	pub fn process(&mut self, input: &[f32; BLOCK], out_l: &mut [f32; BLOCK], out_r: &mut [f32; BLOCK]) {
+		self.core.process(&self.values, input, out_l, out_r);
+	}
+
+	/// parameter i's live value (0 past the last)
+	pub fn param(&self, i: usize) -> f32 {
+		self.values.get(i)
+	}
+
+	/// a write by the one rule every host uses (stored_value: NaN ignored, clamped, rounded unless
+	/// continuous); false: nothing written
 	pub fn set_param(&mut self, i: usize, v: f32) -> bool {
-		match INFO.get(i) {
-			Some(pi) => write_param(&pi.d, &mut self.p[i], v),
-			None => false,
-		}
+		self.values.set(i, v)
 	}
 
 	/// how many times the guard started the effects over from silence (a non-finite value)
 	pub fn guard_trips(&self) -> u32 {
-		self.guard_trips
+		self.core.guard_trips
+	}
+
+	/// the values of the effect at hot, alone (the C ABI's reads and writes: no reference to the
+	/// state is formed, which the audio thread may hold)
+	///
+	/// # Safety
+	/// an initialized effect
+	#[cfg(any(feature = "abi", test))]
+	pub(crate) unsafe fn values<'a>(hot: *mut Fx) -> &'a Values {
+		// SAFETY: the caller's initialized effect
+		unsafe { &*core::ptr::addr_of!((*hot).values) }
+	}
+
+	/// the values and the audio thread's state, apart (the C ABI's process)
+	///
+	/// # Safety
+	/// an initialized effect, its state used by this thread alone while the references live
+	#[cfg(any(feature = "abi", test))]
+	pub(crate) unsafe fn parts<'a>(hot: *mut Fx) -> (&'a Values, &'a mut Core) {
+		// SAFETY: the caller's initialized effect; the two fields are disjoint
+		unsafe { (Self::values(hot), &mut *core::ptr::addr_of_mut!((*hot).core)) }
 	}
 }
 

@@ -12,6 +12,7 @@ use awva_component::denormals::ScopedNoDenormals;
 
 use crate::blocks::QUIET;
 use awva_fx::{Bulk, Stream};
+use std::mem::MaybeUninit;
 
 /// the effects' parameters
 pub const COUNT: usize = awva_fx::NPARAM;
@@ -73,8 +74,8 @@ pub fn tail_seconds(v: &[f32; COUNT]) -> f32 {
 /// The effects and their regions, owned: the audio thread's
 pub struct Fx {
 	fx: Box<awva_fx::Fx>,
-	stream: Box<Stream>,
-	bulk: Box<Bulk>,
+	stream: Box<MaybeUninit<Stream>>,
+	bulk: Box<MaybeUninit<Bulk>>,
 	applied: [f32; COUNT],
 }
 
@@ -88,18 +89,19 @@ impl Default for Fx {
 impl Fx {
 	/// from silence at a rate, every parameter at its default
 	pub fn new(rate: i32) -> Fx {
-		// SAFETY: plain data, valid when zero-filled (the effect's contract)
-		let (fx, stream, bulk) =
-			unsafe { (Box::new_zeroed().assume_init(), Box::new_zeroed().assume_init(), Box::new_zeroed().assume_init()) };
-		let mut f = Fx { fx, stream, bulk, applied: defaults() };
-		f.init(rate);
-		f
+		let (mut fx, mut stream, mut bulk) = (Box::<awva_fx::Fx>::new_uninit(), Box::new_uninit(), Box::new_uninit());
+		// SAFETY: the regions are this value's, as long as the effect (init writes all three)
+		let fx = unsafe {
+			awva_fx::Fx::init(fx.as_mut_ptr(), stream.as_mut_ptr(), bulk.as_mut_ptr(), rate);
+			fx.assume_init()
+		};
+		Fx { fx, stream, bulk, applied: defaults() }
 	}
 	/// from silence at a rate, every parameter at its default (the regions stay the effect's: they
 	/// live as long as it)
 	pub fn init(&mut self, rate: i32) {
-		// SAFETY: the regions are this value's, as long as the effect
-		unsafe { self.fx.init(&mut *self.stream, &mut *self.bulk, rate) };
+		// SAFETY: the regions are this value's, as long as the effect; nothing else reads it
+		unsafe { awva_fx::Fx::init(&mut *self.fx, self.stream.as_mut_ptr(), self.bulk.as_mut_ptr(), rate) };
 		self.applied = defaults();
 	}
 	/// back to silence, the values kept

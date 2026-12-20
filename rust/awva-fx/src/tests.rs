@@ -12,17 +12,18 @@ use std::vec::Vec;
 /// an effect and its regions on the heap
 struct Owned {
 	fx: Box<Fx>,
-	_stream: Box<Stream>,
-	_bulk: Box<Bulk>,
+	_stream: Box<core::mem::MaybeUninit<Stream>>,
+	_bulk: Box<core::mem::MaybeUninit<Bulk>>,
 }
 
 impl Owned {
 	fn new(rate: i32) -> Owned {
-		// SAFETY: plain data, valid when zero-filled
-		let (mut fx, mut stream, mut bulk): (Box<Fx>, Box<Stream>, Box<Bulk>) =
-			unsafe { (Box::new_zeroed().assume_init(), Box::new_zeroed().assume_init(), Box::new_zeroed().assume_init()) };
-		// SAFETY: the regions are this effect's, as long as it lives
-		unsafe { fx.init(&mut *stream, &mut *bulk, rate) };
+		let (mut fx, mut stream, mut bulk) = (Box::<Fx>::new_uninit(), Box::<Stream>::new_uninit(), Box::<Bulk>::new_uninit());
+		// SAFETY: the regions are this effect's, as long as it lives (init writes all three)
+		let fx = unsafe {
+			Fx::init(fx.as_mut_ptr(), stream.as_mut_ptr(), bulk.as_mut_ptr(), rate);
+			fx.assume_init()
+		};
 		Owned { fx, _stream: stream, _bulk: bulk }
 	}
 }
@@ -331,4 +332,81 @@ fn the_header_is_the_crates() {
 	assert_eq!(def("AWVA_FX_STREAM_BYTES"), STREAM_BYTES);
 	assert_eq!(def("AWVA_FX_BULK_BYTES"), BULK_BYTES);
 	assert_eq!(def("AWVA_FX_ALIGN"), ALIGN);
+}
+
+/// regions of the header's sizes at its alignment, zero-filled or not (init writes them)
+struct Regions {
+	hot: *mut core::ffi::c_void,
+	stream: *mut core::ffi::c_void,
+	bulk: *mut core::ffi::c_void,
+}
+impl Regions {
+	fn new(fill: u8) -> Regions {
+		let at = |n: usize| {
+			let l = std::alloc::Layout::from_size_align(n, ALIGN).expect("layout");
+			// SAFETY: a non-zero size
+			let p = unsafe { std::alloc::alloc(l) };
+			assert!(!p.is_null());
+			// SAFETY: the allocation's bytes
+			unsafe { p.write_bytes(fill, n) };
+			p.cast()
+		};
+		Regions { hot: at(HOT_BYTES), stream: at(STREAM_BYTES), bulk: at(BULK_BYTES) }
+	}
+}
+impl Drop for Regions {
+	fn drop(&mut self) {
+		for (p, n) in [(self.hot, HOT_BYTES), (self.stream, STREAM_BYTES), (self.bulk, BULK_BYTES)] {
+			// SAFETY: allocated by new with this layout
+			unsafe { std::alloc::dealloc(p.cast(), std::alloc::Layout::from_size_align(n, ALIGN).expect("layout")) };
+		}
+	}
+}
+
+/// the C ABI (awva_fx.h): init over regions of any contents; param read on another thread while
+/// the audio thread writes and plays; a block in place (in = out_l) the same as apart
+#[test]
+fn the_c_abi_any_contents_any_thread_reads_in_place() {
+	use crate::abi::*;
+	let (a, b) = (Regions::new(0xa5), Regions::new(0));
+	// SAFETY: the regions of the header's sizes, nobody reading them yet
+	unsafe {
+		awva_fx_init(a.hot, a.stream, a.bulk, 48000);
+		awva_fx_init(b.hot, b.stream, b.bulk, 48000);
+	}
+	let rv = idx("rvmix") as i32;
+	let hot = a.hot as usize;
+	let stop = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
+	let reader = {
+		let stop = stop.clone();
+		std::thread::spawn(move || {
+			let mut seen = 0usize;
+			while !stop.load(core::sync::atomic::Ordering::Relaxed) {
+				// SAFETY: an initialized effect; param is any thread's
+				let v = unsafe { awva_fx_param(hot as *const core::ffi::c_void, rv) };
+				assert!((0.0..=1.0).contains(&v), "{v}");
+				seen += 1;
+			}
+			seen
+		})
+	};
+	let mut r = Rng(11);
+	for k in 0..if cfg!(miri) { 8 } else { 2000 } {
+		let v = r.next();
+		let input: [f32; BLOCK] = core::array::from_fn(|_| 0.5 * (2.0 * r.next() - 1.0));
+		let (mut buf, mut ra, mut lb, mut rb) = (input, [0.0; BLOCK], [0.0; BLOCK], [0.0; BLOCK]);
+		// SAFETY: the effects' own thread; buffers of a block each (buf in and out_l)
+		unsafe {
+			if k % 7 == 0 {
+				assert_eq!(awva_fx_set_param(a.hot, rv, v), 1);
+				assert_eq!(awva_fx_set_param(b.hot, rv, v), 1);
+			}
+			let p = buf.as_mut_ptr();
+			awva_fx_process(a.hot, p, p, ra.as_mut_ptr());
+			awva_fx_process(b.hot, input.as_ptr(), lb.as_mut_ptr(), rb.as_mut_ptr());
+		}
+		assert!(buf == lb && ra == rb, "block {k}: in place differs");
+	}
+	stop.store(true, core::sync::atomic::Ordering::Relaxed);
+	assert!(reader.join().expect("the reader") > 0);
 }
