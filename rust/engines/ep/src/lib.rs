@@ -59,8 +59,8 @@
 
 use awva_component::conformance::{Conformance, PresetTuning, Tuning};
 use awva_component::dsp::{
-	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoteControls, ParamDesc, ParamKind, ParamText, SvfCoef,
-	blocks48, glide_value, input,
+	BLOCK, BandTop, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoteControls, ParamDesc, ParamKind, ParamText,
+	SvfCoef, blocks48, glide_value, input,
 	math::{self, clamp as clampr, fmax},
 	r48, step48, svf_from_g, svf_tick,
 };
@@ -156,7 +156,7 @@ const BRIGHT: usize = 30;
 const NUM_PARAMS: usize = 31;
 
 // --- constants
-/// upper modes fade out between these
+/// upper modes fade out between these (at 48 kHz; BandTop brings them under a lower rate's max_hz)
 const F_HI0: f32 = 14000.0;
 const F_HI1: f32 = 19000.0;
 /// pressure_rate re-striking a held (re-armed) key
@@ -360,6 +360,7 @@ pub struct Ep {
 	sr: f32,
 	inv_sr: f32,
 	w_hz: f32,
+	top: BandTop,
 	block_dt: f32,
 	// master
 	body_c: SvfCoef,
@@ -650,6 +651,7 @@ struct Ctx<'a> {
 	block_dt: f32,
 	inv_sr: f32,
 	w_hz: f32,
+	top: BandTop,
 	wob: f32,
 	sustain: f32,
 	sm_beat: f32,
@@ -826,7 +828,7 @@ fn process_voice(s: &mut VoiceState, c: &NoteControls, e: &Ctx, out: &mut [f32; 
 	let ratio: [f32; NM] = [math::exp2(-beat * boct), math::exp2(boct), e.sm_bratio, e.sm_tratio];
 	let mut fade = [0.0f32; NM];
 	for (f, r) in fade.iter_mut().zip(&ratio) {
-		*f = clampr((F_HI1 - f0 * *r) * (1.0 / (F_HI1 - F_HI0)), 0.0, 1.0);
+		*f = e.top.level(f0 * *r);
 	}
 
 	// --- strike: velocity impulse into the modes ---------------------------------------------------
@@ -1116,6 +1118,7 @@ unsafe impl Engine for Ep {
 		self.inv_sr = 1.0 / self.sr;
 		self.st = Steps::at(r48(self.sr));
 		self.w_hz = 6.2831853 / self.sr;
+		self.top = BandTop::new(F_HI0, F_HI1, self.sr);
 		self.block_dt = BLOCK as f32 / self.sr;
 		self.dc_c = 6.2831853 * 8.0 / self.sr; // 8 Hz DC blocker
 		self.nvoices = voices;
@@ -1166,6 +1169,7 @@ unsafe impl Engine for Ep {
 			st: self.st,
 			inv_sr: self.inv_sr,
 			w_hz: self.w_hz,
+			top: self.top,
 			wob: self.wob,
 			sustain: self.g.sustain,
 			sm_beat: self.sm_beat,
@@ -1316,5 +1320,10 @@ mod tests {
 	#[test]
 	fn presets_and_reset() {
 		awva_component::check::presets_and_reset::<super::Ep>();
+	}
+
+	#[test]
+	fn low_rates_hold() {
+		awva_component::check::low_rates_hold(&super::awva_ep_embedded);
 	}
 }

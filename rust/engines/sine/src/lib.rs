@@ -339,4 +339,9 @@ mod tests {
 	fn presets_and_reset() {
 		awva_component::check::presets_and_reset::<super::Sine>();
 	}
+
+	#[test]
+	fn low_rates_hold() {
+		awva_component::check::low_rates_hold(&super::awva_sine_embedded);
+	}
 }

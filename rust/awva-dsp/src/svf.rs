@@ -32,6 +32,13 @@ pub fn svf_from_g(g: f32, q: f32) -> SvfCoef {
 	SvfCoef { a, ga: g * a, g2a: g * g * a, k }
 }
 
+/// the coefficients for a centre (or corner) at hz, within 20 Hz .. rate::max_hz(sr), its g the
+/// exact prewarp tan(pi hz / sr) (math::tan)
+#[inline(always)]
+pub fn svf_hz(hz: f32, sr: f32, q: f32) -> SvfCoef {
+	svf_from_g(crate::math::tan(crate::math::clamp(hz, 20.0, crate::rate::max_hz(sr)) * core::f32::consts::PI / sr), q)
+}
+
 /// the coefficients from x = pi F / SR, with tan(x) as its [7/6] Pade approximant
 ///   tan x ~ x (135135 - 17325 x^2 + 378 x^4 - x^6) / (135135 - 62370 x^2 + 3150 x^4 - 28 x^6),
 /// g = gN / D, and a, g a, g^2 a over one common denominator, so a modulated cutoff costs one
@@ -56,4 +63,29 @@ pub fn svf_tick(v0: f32, s1: &mut f32, s2: &mut f32, c: &SvfCoef) -> (f32, f32) 
 	*s1 = 2.0 * out1 - *s1;
 	*s2 = 2.0 * out2 - *s2;
 	(out1, out2)
+}
+
+#[cfg(test)]
+mod tests {
+	extern crate std;
+	use super::*;
+
+	/// a centre lands where it is asked for at every rate, up to max_hz (tan0's [0, pi/4] put 4.63 kHz
+	/// at 4.33 kHz at 11025 Hz), and no higher
+	#[test]
+	fn svf_hz_lands_on_its_frequency_up_to_max_hz() {
+		for sr in [11025.0f32, 22050.0, 48000.0, 192000.0] {
+			let g_of = |hz: f32| {
+				let c = svf_hz(hz, sr, 0.7);
+				c.ga / c.a // g
+			};
+			let mut hz = 20.0f32;
+			while hz <= crate::rate::max_hz(sr) {
+				let back = (g_of(hz) as f64).atan() * sr as f64 / core::f64::consts::PI;
+				assert!((back / hz as f64 - 1.0).abs() < 1e-5, "{sr} Hz: {hz} lands at {back}");
+				hz *= 1.05;
+			}
+			assert_eq!(g_of(0.49 * sr), g_of(crate::rate::max_hz(sr)), "{sr} Hz: capped at max_hz");
+		}
+	}
 }

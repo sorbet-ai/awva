@@ -39,7 +39,7 @@
 
 use awva_component::conformance::{Conformance, PresetTuning, Tuning};
 use awva_component::dsp::{
-	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoteControls, ParamDesc, ParamKind, ParamText, input,
+	BLOCK, BandTop, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoteControls, ParamDesc, ParamKind, ParamText, input,
 	math::{self, clamp as clampr, fmax, fmin},
 	r48, step48,
 };
@@ -169,7 +169,7 @@ const DEFAULT_PRESET: usize = 0;
 /// partials fade in above 16..24 Hz
 const F_LO0: f32 = 16.0;
 const F_LO1: f32 = 24.0;
-/// and out between 14 and 20 kHz
+/// and out between 14 and 20 kHz (at 48 kHz; BandTop brings them under a lower rate's max_hz)
 const F_HI0: f32 = 14000.0;
 const F_HI1: f32 = 20000.0;
 /// strike strength below this ends a strike
@@ -343,6 +343,8 @@ pub struct Modal {
 	inv_sr: f32,
 	/// 2 pi / sr
 	w_hz: f32,
+	/// the partials' fade at the top (F_HI0, F_HI1 under the rate's max_hz)
+	top: BandTop,
 	/// live parameters
 	prm: [f32; NUM_PARAMS],
 	/// derived from prm
@@ -484,6 +486,7 @@ struct Ctx<'a> {
 	inv_lift: f32,
 	inv_sr: f32,
 	w_hz: f32,
+	top: BandTop,
 	sustain: f32,
 	gyro: f32,
 	sig_ref: &'a [f32; NMODES],
@@ -574,7 +577,7 @@ fn process_voice(
 	let was_on = s.on_mask;
 	for (k, p) in pm.p[..pm.n.min(NMODES)].iter().enumerate() {
 		let f = f0 * p.ratio;
-		let fade = fmin(clampr((f - F_LO0) * (1.0 / (F_LO1 - F_LO0)), 0.0, 1.0), clampr((F_HI1 - f) * (1.0 / (F_HI1 - F_HI0)), 0.0, 1.0));
+		let fade = fmin(clampr((f - F_LO0) * (1.0 / (F_LO1 - F_LO0)), 0.0, 1.0), e.top.level(f));
 		if !(fade > 0.0) {
 			if was_on & (1u32 << k) != 0 {
 				s.re[k] = 0.0;
@@ -842,6 +845,7 @@ unsafe impl Engine for Modal {
 		self.st = Steps::at(r48(self.sr));
 		self.inv_sr = 1.0 / self.sr;
 		self.w_hz = 6.2831853 / self.sr;
+		self.top = BandTop::new(F_HI0, F_HI1, self.sr);
 		self.nvoices = voices;
 		self.silence();
 		self.set_preset(DEFAULT_PRESET as i32);
@@ -881,6 +885,7 @@ unsafe impl Engine for Modal {
 			st: self.st,
 			inv_sr: self.inv_sr,
 			w_hz: self.w_hz,
+			top: self.top,
 			sustain: self.g.sustain,
 			gyro: self.gyro,
 			sig_ref: &self.sig_ref,
@@ -1037,5 +1042,10 @@ mod tests {
 	#[test]
 	fn presets_and_reset() {
 		awva_component::check::presets_and_reset::<super::Modal>();
+	}
+
+	#[test]
+	fn low_rates_hold() {
+		awva_component::check::low_rates_hold(&super::awva_modal_embedded);
 	}
 }

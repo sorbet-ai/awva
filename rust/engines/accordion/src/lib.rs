@@ -73,10 +73,10 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use awva_component::dsp::{
-	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, NOTE_AT_REST, NoteControls, ParamDesc, ParamKind, ParamText, SvfCoef, blocks48,
-	glide_value, input,
+	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, NOTE_AT_REST, NoteControls, ParamDesc, ParamKind, ParamText, blocks48, glide_value,
+	input,
 	math::{self, clamp as clampr, fmax, fmin},
-	r48, step48, svf_from_g, svf_tick,
+	r48, step48, svf_hz, svf_tick,
 };
 use awva_component::engine::{Engine, EngineInfo, PresetInfo};
 use core::ffi::CStr;
@@ -510,10 +510,6 @@ fn run_reed(
 	d.xe = xe1;
 	d.vj = vj1;
 	d.pg = pg1;
-}
-
-fn svf_hz(hz: f32, sr: f32, q: f32) -> SvfCoef {
-	svf_from_g(math::tan0(clampr(hz, 20.0, 0.42 * sr) * 3.1415927 / sr), q)
 }
 
 impl Accordion {
@@ -1115,5 +1111,10 @@ mod tests {
 	#[test]
 	fn presets_and_reset() {
 		awva_component::check::presets_and_reset::<super::Accordion>();
+	}
+
+	#[test]
+	fn low_rates_hold() {
+		awva_component::check::low_rates_hold(&super::awva_accordion_embedded);
 	}
 }

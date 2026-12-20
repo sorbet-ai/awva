@@ -12,11 +12,13 @@ pub mod controls;
 pub mod math;
 pub mod note_glide;
 pub mod params;
+pub mod rate;
 pub mod smooth;
 pub mod svf;
 
 pub use controls::*;
 pub use note_glide::NoteGlide;
 pub use params::*;
+pub use rate::*;
 pub use smooth::*;
 pub use svf::*;

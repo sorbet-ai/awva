@@ -79,7 +79,7 @@ use awva_component::dsp::{
 	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoiseStep, NoteControls, ParamDesc, ParamKind, ParamText,
 	SvfCoef, input,
 	math::{self, fmax, fmin},
-	r48, step48, svf_from_g, svf_pade, svf_tick,
+	max_hz, r48, step48, svf_from_g, svf_pade, svf_tick,
 };
 use awva_component::engine::{Engine, EngineInfo, Heroes, PresetInfo};
 use core::ffi::CStr;
@@ -1032,7 +1032,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 	if life_on {
 		tone_y += l_oct;
 	}
-	let fb = fmin(fmax(pp[BELL_HZ] * exp2s(0.5 * tone_y), 50.0), 8000.0);
+	let fb = fmin(fmax(pp[BELL_HZ] * exp2s(0.5 * tone_y), 50.0), fmin(8000.0, max_hz(e.sr)));
 	let gb = math::tan(e.pi_sr * fb);
 	let gbn = gb / (1.0 + gb);
 	let t0 = math::tan(fmin(3.14159265 / p0, 1.3));
@@ -1067,7 +1067,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 	let gr = math::tan(e.pi_sr * fr);
 	let grn = gr / (1.0 + gr);
 	let cq = fmin(fmax(pp[CUP_Q], 0.3), 8.0);
-	let fcup = fmin(fmax(pp[CUP_HZ], 50.0), 8000.0);
+	let fcup = fmin(fmax(pp[CUP_HZ], 50.0), fmin(8000.0, max_hz(e.sr)));
 	let cupc0 = svf_pade(e.pi_sr * fcup, cq);
 	let cupc = SvfCoef { a: cupc0.a, ga: cupc0.ga, g2a: cupc0.g2a, k: 1.0 / cq };
 	let cup_g = fmin(fmax(pp[CUP_G], 0.0), 6.0) / cq; // band-pass (peak gain Q) -> boost cup_g
@@ -1077,7 +1077,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 	let (mut wh, mut wb, mut wl) = (0.0f32, 0.0f32, 0.0f32);
 	if mute_on {
 		let mq = fmin(fmax(pp[MUTE_Q], 0.3), 12.0);
-		let fm = fmin(fmax(pp[MUTE_HZ] * exp2s(pp[WAH] * y), 100.0), 8000.0);
+		let fm = fmin(fmax(pp[MUTE_HZ] * exp2s(pp[WAH] * y), 100.0), fmin(8000.0, max_hz(e.sr)));
 		let m0 = svf_pade(e.pi_sr * fm, mq);
 		mc = SvfCoef { a: m0.a, ga: m0.ga, g2a: m0.g2a, k: 1.0 / mq };
 		// a resonance swept up sits on weaker harmonics: keep the open (forward) wah as loud as closed
@@ -1145,7 +1145,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 				fph -= 1.0;
 			}
 			let am = 1.0 - shake * (0.5 + 0.5 * psin(fph));
-			let ft = fmin(tone_lo * exp2s(pp[TONE_DYN] * (lb - 1.0) + tone_y), 16000.0);
+			let ft = fmin(tone_lo * exp2s(pp[TONE_DYN] * (lb - 1.0) + tone_y), fmin(16000.0, max_hz(e.sr)));
 			let tcf = svf_pade(e.pi_sr * fmax(ft, 40.0), tq);
 			cv[0] = amp * am * pnorm * (0.5 / a1); // the fundamental follows the breath level
 			cv[1] = c;
@@ -1695,5 +1695,10 @@ mod tests {
 	#[test]
 	fn presets_and_reset() {
 		awva_component::check::presets_and_reset::<super::Brass>();
+	}
+
+	#[test]
+	fn low_rates_hold() {
+		awva_component::check::low_rates_hold(&super::awva_brass_embedded);
 	}
 }

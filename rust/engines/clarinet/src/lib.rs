@@ -1526,4 +1526,9 @@ mod tests {
 	fn presets_and_reset() {
 		awva_component::check::presets_and_reset::<super::Clarinet>();
 	}
+
+	#[test]
+	fn low_rates_hold() {
+		awva_component::check::low_rates_hold(&super::awva_clarinet_embedded);
+	}
 }

@@ -241,3 +241,58 @@ pub fn presets_and_reset<E: Engine>() {
 		assert!(first.is_none(), "{case:?}: after reset() the phrase as from init (first difference at sample {first:?})");
 	}
 }
+
+/// a chord held at a sample rate: `notes` pressed together (0.8) for `seconds`, the samples
+fn chord(c: &NscComponent, rate: i32, preset: i32, notes: &[f32], seconds: f32) -> Vec<f32> {
+	let mut m = Instance::new(c, 0);
+	m.init(rate, notes.len() as i32, preset);
+	let blocks = (seconds * rate as f32 / BLOCK as f32) as usize;
+	let mut vc = std::vec![NOTE_AT_REST; notes.len()];
+	let g = INSTRUMENT_AT_REST;
+	let mut buf = [0.0f32; BLOCK];
+	let mut out = Vec::with_capacity(blocks * BLOCK);
+	for _ in 0..blocks {
+		for (c, &n) in vc.iter_mut().zip(notes) {
+			let p = (c.pressure + 0.1).min(0.8);
+			(c.pitch, c.pressure_rate, c.pressure, c.velocity, c.gate) = (n, p - c.pressure, p, 0.7, 1);
+		}
+		let o = [buf.as_mut_ptr()];
+		unsafe { (c.process_voices)(m.hot.ptr(), vc.as_ptr(), &g, o.as_ptr()) };
+		out.extend_from_slice(&buf);
+	}
+	out
+}
+
+fn presets(c: &NscComponent) -> Vec<i32> {
+	let n = unsafe { (*c.desc).num_presets };
+	if n > 0 { (0..n).collect() } else { std::vec![-1] }
+}
+
+fn rms(x: &[f32]) -> f32 {
+	(x.iter().map(|v| v * v).sum::<f32>() / x.len().max(1) as f32).sqrt()
+}
+
+/// the low rates a component takes (11025, 22050, 24000): every preset plays chords of three notes
+/// up the keyboard, each finite, within awva's bound (8 at the output's scale) and, where its notes
+/// are well below the rate's Nyquist frequency, within 12 dB of the same chord at 48 kHz (a
+/// filter or a mode past Nyquist blows up, or a guard silences the voice)
+pub fn low_rates_hold(c: &NscComponent) {
+	for p in presets(c) {
+		for base in (24..=108).step_by(12) {
+			let notes = [base as f32, base as f32 + 4.0, base as f32 + 7.0];
+			let r48 = rms(&chord(c, 48000, p, &notes, 0.2)[2400..]);
+			for rate in [11025, 22050, 24000] {
+				let x = chord(c, rate, p, &notes, 0.2);
+				assert!(
+					x.iter().all(|v| v.is_finite() && v.abs() <= 8.0),
+					"preset {p}, notes {notes:?} at {rate} Hz: non-finite or over 8"
+				);
+				let top_hz = 440.0 * 2f32.powf((notes[2] - 69.0) / 12.0);
+				if top_hz < 0.1 * rate as f32 && r48 > 1e-3 {
+					let db = 20.0 * (rms(&x[x.len() / 4..]) / r48).log10();
+					assert!((-12.0..=12.0).contains(&db), "preset {p}, notes {notes:?} at {rate} Hz: {db:.1} dB from 48 kHz");
+				}
+			}
+		}
+	}
+}

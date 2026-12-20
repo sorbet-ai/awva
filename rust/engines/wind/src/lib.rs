@@ -61,9 +61,9 @@
 use awva_component::conformance::{Conformance, RateTolerance};
 use awva_component::dsp::{
 	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoiseStep, NoteControls, NoteGlide, ParamDesc, ParamKind,
-	ParamText, SvfCoef, decay48, glide_value, input,
+	ParamText, decay48, glide_value, input,
 	math::{self, clamp as clampr, fmax, fmin},
-	r48, step48, svf_from_g, svf_tick,
+	r48, step48, svf_hz, svf_tick,
 };
 use awva_component::engine::{Engine, EngineInfo, Heroes, PresetInfo};
 use core::ffi::CStr;
@@ -1163,10 +1163,6 @@ fn process_voice(
 	}
 }
 
-fn svf_hz(hz: f32, sr: f32, q: f32) -> SvfCoef {
-	svf_from_g(math::tan0(clampr(hz, 20.0, 0.4 * sr) * 3.1415927 / sr), q)
-}
-
 impl Wind {
 	/// every voice and the instrument's state as init() leaves them: silence (the parameters, their
 	/// smoothed copy and the preset are the sound's, kept)
@@ -1487,5 +1483,10 @@ mod tests {
 	#[test]
 	fn presets_and_reset() {
 		awva_component::check::presets_and_reset::<super::Wind>();
+	}
+
+	#[test]
+	fn low_rates_hold() {
+		awva_component::check::low_rates_hold(&super::awva_wind_embedded);
 	}
 }

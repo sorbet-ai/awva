@@ -39,7 +39,7 @@ use awva_component::dsp::{
 	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoiseStep, NoteControls, ParamDesc, ParamKind, ParamText,
 	SvfCoef, input,
 	math::{self, fmax, fmin},
-	r48, step48, svf_from_g, svf_tick,
+	max_hz, r48, step48, svf_from_g, svf_tick,
 };
 use awva_component::engine::{Engine, EngineInfo, Heroes, PresetInfo};
 use core::ffi::CStr;
@@ -664,6 +664,7 @@ fn process_voice(s: &mut VoiceState, c: &NoteControls, e: &Ctx, b: &mut Bufs) {
 		let (mut lv1, mut lv2, mut amp, mut acc) = (s.lv1, s.lv2, s.amp, s.acc);
 		let lc = e.lv_c;
 		let pi_sr = e.pi_sr;
+		let f_max = fmin(16000.0, max_hz(e.sr)); // (the Pade below has its pole at sr / 2)
 		let (acc_amp, cut_env, acc_cut) = (pp[ACC_AMP], pp[CUT_ENV], pp[ACC_CUT]);
 		let (dr_base, dr_env, acc_drive) = (pp[DR_BASE], pp[DR_ENV], pp[ACC_DRIVE]);
 		let gain = if life_on { pp[GAIN] * l_lv } else { pp[GAIN] };
@@ -674,7 +675,7 @@ fn process_voice(s: &mut VoiceState, c: &NoteControls, e: &Ctx, b: &mut Bufs) {
 			let bl = fmin(amp, 1.5);
 			let bb = bl * (1.5 - 0.5 * bl);
 			let cut = fmin(cut0 + cut_env * bb + acc_cut * acc, 128.0); // (note_freq clamps at 0)
-			let f = fmin(note_freq(cut), 16000.0);
+			let f = fmin(note_freq(cut), f_max);
 			// G = g/(1+g), g = tan(x) as the [7/6] Pade of awva::svf_pade, one division
 			let x = pi_sr * f;
 			let x2 = x * x;
@@ -1140,5 +1141,10 @@ mod tests {
 	#[test]
 	fn presets_and_reset() {
 		awva_component::check::presets_and_reset::<super::Va>();
+	}
+
+	#[test]
+	fn low_rates_hold() {
+		awva_component::check::low_rates_hold(&super::awva_va_embedded);
 	}
 }
