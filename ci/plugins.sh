@@ -60,6 +60,16 @@ echo "::group::the plugin in Rust (rustfmt, clippy, its tests and awva-host's)"
   cargo fmt --all --check
   cargo clippy -p awva-host -p awva-plugin --all-targets --locked -j "$jobs" -- -D warnings
   cargo test -p awva-host -p awva-plugin --locked -j "$jobs"
+  # awva-host's examples, run as a stranger runs them (only the public API): a note to a WAV file;
+  # the effects, the reverb's tail louder with more of its mix
+  wav="$(mktemp -d)/note.wav"
+  out="$(cargo run -q -p awva-host --example render_note --locked -j "$jobs" -- "$wav")"
+  echo "$out"
+  grep -Eq "^wrote .*: 48000 frames, peak 0\.[1-9][0-9]*$" <<< "$out"
+  [ -s "$wav" ]
+  out="$(cargo run -q -p awva-host --example effects --locked -j "$jobs")"
+  echo "$out"
+  awk '/^defaults: tail rms/ { d = $4 + 0 } /^reverb mix 0.8: tail rms/ { m = $6 + 0 } END { exit !(d > 0 && m > 2 * d) }' <<< "$out"
 )
 echo "::endgroup::"
 echo "::group::the third-party licences (cargo about: every crate's licence known and accepted)"

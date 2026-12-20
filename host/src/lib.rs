@@ -22,6 +22,8 @@ pub mod paths;
 pub mod ring;
 
 pub use awva_component::abi;
+/// the MIDI 2.0 packets a host sends (note_on, note_off, poly_pressure, pitch_bend, ...), as UMP words
+pub use awva_component::midi::ump;
 pub use blocks::Blocks;
 pub use component::{Component, cstr, text};
 pub use instance::{InitError, Instance, View};
