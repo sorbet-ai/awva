@@ -18,6 +18,7 @@ fn main() {
 		PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("the manifest's folder")).join("../third_party/ioquay")
 	});
 	println!("cargo:rerun-if-env-changed=IOQ_DIR");
+	println!("cargo:rerun-if-env-changed=INCLUDE");
 	for p in ["CMakeLists.txt", "include", "src"] {
 		println!("cargo:rerun-if-changed={}", dir.join(p).display());
 	}
@@ -49,10 +50,15 @@ fn main() {
 	if testing {
 		header.push_str("#include \"ioquay_test.h\"\n");
 	}
+	let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
 	let bindings = bindgen::Builder::default()
 		.header_contents("ioquay_sys.h", &header)
 		.clang_arg(format!("-I{}", include.display()))
-		.clang_args(msvc_includes())
+		// (MSVC: not the include paths of the `clang` on the PATH, which may be another LLVM than the
+		// libclang loaded, Visual Studio's own on GitHub's runners: its compiler headers break the
+		// other's parse; libclang's own and MSVC's headers only)
+		.detect_include_paths(!msvc)
+		.clang_args(if msvc { msvc_includes() } else { Vec::new() })
 		.clang_arg("-DIOQ_STATIC")
 		.allowlist_function("ioq_.*")
 		.allowlist_type("ioq_.*")
@@ -70,15 +76,16 @@ fn main() {
 	bindings.write_to_file(&rs).unwrap_or_else(|e| panic!("{}: {e}", rs.display()));
 }
 
-/// MSVC: the C library's headers (the Windows SDK's, Visual Studio's) for libclang, where cc finds
-/// them for the compiler (INCLUDE); none when the environment has INCLUDE already (a developer
-/// prompt), which libclang reads itself
+/// MSVC: the C library's headers (the Windows SDK's, Visual Studio's) for libclang: none when the
+/// environment has INCLUDE (a developer prompt, CI's vcvars), which libclang reads itself; else
+/// where cc finds them for MSVC's cl.exe (its INCLUDE), whatever compiler CC names
 fn msvc_includes() -> Vec<String> {
-	if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
+	if std::env::var_os("INCLUDE").is_some() {
 		return Vec::new();
 	}
-	let tool = cc::Build::new().cargo_metadata(false).get_compiler();
-	let include = tool.get_envs().into_iter().find(|(k, _)| k.eq_ignore_ascii_case("INCLUDE")).map(|(_, v)| v);
+	let target = std::env::var("TARGET").expect("TARGET");
+	let Some(cl) = cc::windows_registry::find_tool(&target, "cl.exe") else { return Vec::new() };
+	let include = cl.get_envs().into_iter().find(|(k, _)| k.eq_ignore_ascii_case("INCLUDE")).map(|(_, v)| v);
 	include.map(|v| std::env::split_paths(v).map(|p| format!("-isystem{}", p.display())).collect()).unwrap_or_default()
 }
 
