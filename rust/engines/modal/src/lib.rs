@@ -41,6 +41,7 @@ use awva_component::conformance::{Conformance, PresetTuning, Tuning};
 use awva_component::dsp::{
 	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoteControls, ParamDesc, ParamKind, ParamText, input,
 	math::{self, clamp as clampr, fmax, fmin},
+	r48, step48,
 };
 use awva_component::engine::{Engine, EngineInfo, PresetInfo};
 use core::ffi::CStr;
@@ -351,6 +352,7 @@ pub struct Modal {
 	sig_ref: [f32; NMODES],
 	/// smoothed gyro tremolo depth
 	gyro: f32,
+	st: Steps,
 	trem_phase: f32,
 	lim_gain: f32,
 	peak_prev: f32,
@@ -459,8 +461,24 @@ fn strike_level(st: f32) -> f32 {
 }
 
 /// what a voice's block reads of the engine
+/// the smoothers' steps given at 48 kHz, per block, at this rate (step48)
+#[derive(Clone, Copy)]
+struct Steps {
+	/// the motor tremolo's depth (a note's), the gyro's attack and release (~0.5 s)
+	trem: f32,
+	gyro_up: f32,
+	gyro_down: f32,
+}
+
+impl Steps {
+	fn at(r48: f32) -> Steps {
+		Steps { trem: step48(0.1, r48), gyro_up: step48(0.05, r48), gyro_down: step48(0.0015, r48) }
+	}
+}
+
 struct Ctx<'a> {
 	q: &'a [f32; NUM_PARAMS],
+	st: Steps,
 	model: &'static Model,
 	inv_span: f32,
 	inv_lift: f32,
@@ -654,7 +672,7 @@ fn process_voice(
 	// vibraphone motor tremolo: pressing harder than a normal hold, or the gyro (shared phase)
 	if q[TREM] > 0.5 {
 		let dt = fmax(clampr((pres - q[TREMTHR]) * (1.0 / 0.3), 0.0, 1.0), e.gyro);
-		s.trem += 0.1 * (dt - s.trem);
+		s.trem += e.st.trem * (dt - s.trem);
 		if !(s.trem > 1e-4) {
 			s.trem = 0.0;
 		}
@@ -800,6 +818,7 @@ unsafe impl Engine for Modal {
 
 	fn init(&mut self, _stream: *mut (), _bulk: *mut (), sample_rate: i32, voices: usize) {
 		self.sr = sample_rate as f32;
+		self.st = Steps::at(r48(self.sr));
 		self.inv_sr = 1.0 / self.sr;
 		self.w_hz = 6.2831853 / self.sr;
 		self.gyro = 0.0;
@@ -844,7 +863,7 @@ unsafe impl Engine for Modal {
 		let sp = &self.g.motion.spin;
 		let rot = sp[0].abs() + sp[1].abs() + sp[2].abs();
 		let gt = fmin(1.5 * rot, 1.0);
-		self.gyro += (if gt > self.gyro { 0.05 } else { 0.0015 }) * (gt - self.gyro);
+		self.gyro += (if gt > self.gyro { self.st.gyro_up } else { self.st.gyro_down }) * (gt - self.gyro);
 		if !(self.gyro > 1e-4) {
 			self.gyro = 0.0;
 		}
@@ -861,6 +880,7 @@ unsafe impl Engine for Modal {
 			model: &MODELS[self.pr],
 			inv_span: self.inv_span,
 			inv_lift: self.inv_lift,
+			st: self.st,
 			inv_sr: self.inv_sr,
 			w_hz: self.w_hz,
 			sustain: self.g.sustain,
@@ -990,6 +1010,29 @@ mod tests {
 			for (k, d) in PARAMS.iter().enumerate() {
 				assert_eq!(p.param(d.name.to_bytes()).map(f32::to_bits), Some(FACTORY[i][k].to_bits()), "preset {i}, {:?}", d.name);
 			}
+		}
+	}
+
+	/// the gyro's depth follows in the same time at every rate (the per-block steps given at 48 kHz:
+	/// step48)
+	#[test]
+	fn the_gyro_follows_in_the_same_time_at_every_rate() {
+		let tau = |rate: i32| {
+			// SAFETY: plain data, zeroed is a value (the Engine contract)
+			let mut e: std::boxed::Box<Modal> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			e.init(core::ptr::null_mut(), core::ptr::null_mut(), rate, 1);
+			let mut g = INSTRUMENT_AT_REST;
+			g.motion.spin = [0.5, 0.0, 0.0]; // (a depth of 0.75)
+			let mut out = [0.0f32; BLOCK];
+			for _ in 0..6 {
+				e.process(&[NOTE_AT_REST], &g, &mut out);
+			}
+			-6.0 * BLOCK as f32 / rate as f32 / (1.0 - e.gyro / 0.75).ln()
+		};
+		let t48 = tau(48000);
+		for rate in [11025, 22050, 44100, 96000, 192000] {
+			let t = tau(rate);
+			assert!((t / t48 - 1.0).abs() < 0.02, "{rate} Hz: {t} s against {t48} s");
 		}
 	}
 }

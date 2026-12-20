@@ -73,10 +73,10 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use awva_component::dsp::{
-	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, NOTE_AT_REST, NoteControls, ParamDesc, ParamKind, ParamText, SvfCoef, glide_value,
-	input,
+	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, NOTE_AT_REST, NoteControls, ParamDesc, ParamKind, ParamText, SvfCoef, blocks48,
+	glide_value, input,
 	math::{self, clamp as clampr, fmax, fmin},
-	svf_from_g, svf_tick,
+	r48, step48, svf_from_g, svf_tick,
 };
 use awva_component::engine::{Engine, EngineInfo, PresetInfo};
 use core::ffi::CStr;
@@ -356,6 +356,13 @@ pub struct Accordion {
 	vc: [NoteControls; MAX_VOICES],
 	nvoices: usize,
 	preset: i32,
+	/// the parameters' glide (~55 ms) and the cassotto's, per block at this rate (step48); r48: a
+	/// glide's least step is a share of the range per block of 48 kHz
+	k_glide: f32,
+	k_cassotto: f32,
+	r48: f32,
+	/// a jump's fade, in blocks (FADE_BLOCKS at 48 kHz)
+	fade_blocks: i32,
 	sr: f32,
 	inv_sr: f32,
 	/// as set (presets, live edits)
@@ -543,9 +550,9 @@ impl Accordion {
 		}
 		// a jump of a semitone or more: the voice went to another key. Fade the old reeds out over a
 		// few blocks (their pallet closes), then start the new key's reeds.
-		// (fade FADE_BLOCKS + 1 .. 2 ramps the gain down to 0, at 1 the new reeds start)
+		// (fade fade_blocks + 1 .. 2 ramps the gain down to 0, at 1 the new reeds start)
 		if s.fade == 0 && (note_in - s.note).abs() >= 0.99 {
-			s.fade = FADE_BLOCKS + 1;
+			s.fade = self.fade_blocks + 1;
 		}
 		if s.fade == 1 {
 			s.fade = 0;
@@ -560,7 +567,7 @@ impl Accordion {
 		} else {
 			s.note = note_in;
 		}
-		let fg = if s.fade > 0 { (s.fade - 1) as f32 * (1.0 / FADE_BLOCKS as f32) } else { 1.0 };
+		let fg = if s.fade > 0 { (s.fade - 1) as f32 * (1.0 / self.fade_blocks as f32) } else { 1.0 };
 
 		// life (micro-randomness, never a vibrato): every note draws a start pitch offset (+-2 cents
 		// x life, settling in ~0.1 s), its speaking time (+-15%) and voicing brightness (+-10%);
@@ -862,6 +869,10 @@ unsafe impl Engine for Accordion {
 
 	fn init(&mut self, _stream: *mut (), _bulk: *mut (), sample_rate: i32, voices: usize) {
 		self.sr = sample_rate as f32;
+		self.r48 = r48(self.sr);
+		self.k_glide = step48(0.012, self.r48);
+		self.k_cassotto = step48(0.03, self.r48);
+		self.fade_blocks = blocks48(FADE_BLOCKS, self.r48);
 		self.inv_sr = 1.0 / self.sr;
 		self.nvoices = voices;
 		self.g = INSTRUMENT_AT_REST;
@@ -906,7 +917,7 @@ unsafe impl Engine for Accordion {
 		self.vc[..nv].copy_from_slice(&vc[..nv]);
 		// smooth the live parameters towards the written values (~55 ms; the glide arrives)
 		for ((ps, &pt), d) in self.ps.iter_mut().zip(&self.p).zip(&PARAMS) {
-			*ps = glide_value(*ps, pt, 0.012, d.max - d.min);
+			*ps = glide_value(*ps, pt, self.k_glide, (d.max - d.min) * self.r48);
 		}
 		// a rank switched off fades out, then stops
 		for r in R16..R16 + NRANK {
@@ -917,7 +928,7 @@ unsafe impl Engine for Accordion {
 		let sr = self.sr;
 		let dt = BLOCK as f32 * self.inv_sr;
 		self.bellows(dt);
-		self.casmix = glide_value(self.casmix, if self.ps[CASSOTTO] > 0.5 { 1.0 } else { 0.0 }, 0.03, 1.0); // (it arrives)
+		self.casmix = glide_value(self.casmix, if self.ps[CASSOTTO] > 0.5 { 1.0 } else { 0.0 }, self.k_cassotto, self.r48); // (it arrives)
 
 		self.bus = [[0.0; BLOCK]; NBUS];
 		let nv = self.nvoices;
@@ -1070,6 +1081,32 @@ mod tests {
 			for (k, d) in PARAMS.iter().enumerate() {
 				assert_eq!(p.param(d.name.to_bytes()).map(f32::to_bits), Some(FACTORY[i][k].to_bits()), "preset {i}, {:?}", d.name);
 			}
+		}
+	}
+
+	/// a live edit glides in the same time at every rate (the per-block steps given at 48 kHz: step48)
+	#[test]
+	fn a_live_edit_glides_in_the_same_time_at_every_rate() {
+		// a continuous parameter, a quarter of its range away
+		let i = PARAMS.iter().position(|d| d.kind == ParamKind::Continuous).unwrap();
+		let tau = |rate: i32| {
+			// SAFETY: plain data, zeroed is a value (the Engine contract); the regions
+			let mut e: std::boxed::Box<Accordion> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			e.init(core::ptr::null_mut(), core::ptr::null_mut(), rate, 1);
+			let d = &PARAMS[i];
+			let a = e.p[i];
+			let b = if a < 0.5 * (d.min + d.max) { a + 0.25 * (d.max - d.min) } else { a - 0.25 * (d.max - d.min) };
+			assert!(e.set_param(i, b));
+			let mut out = [0.0f32; BLOCK];
+			for _ in 0..6 {
+				e.process(&[NOTE_AT_REST], &INSTRUMENT_AT_REST, &mut out);
+			}
+			-6.0 * BLOCK as f32 / rate as f32 / ((b - e.ps[i]) / (b - a)).ln()
+		};
+		let t48 = tau(48000);
+		for rate in [11025, 22050, 44100, 96000, 192000] {
+			let t = tau(rate);
+			assert!((t / t48 - 1.0).abs() < 0.02, "{rate} Hz: {t} s against {t48} s");
 		}
 	}
 }

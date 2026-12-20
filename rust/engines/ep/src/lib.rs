@@ -60,9 +60,9 @@
 use awva_component::conformance::{Conformance, PresetTuning, Tuning};
 use awva_component::dsp::{
 	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoteControls, ParamDesc, ParamKind, ParamText, SvfCoef,
-	glide_value, input,
+	blocks48, glide_value, input,
 	math::{self, clamp as clampr, fmax},
-	svf_from_g, svf_tick,
+	r48, step48, svf_from_g, svf_tick,
 };
 use awva_component::engine::{Engine, EngineInfo, Heroes, PresetInfo};
 use core::ffi::CStr;
@@ -163,9 +163,9 @@ const F_HI1: f32 = 19000.0;
 const STRIKE_THR: f32 = 0.15;
 /// below this key pressure the damper starts to touch
 const DAMP_PRES: f32 = 0.06;
-/// strike fires at the pressure_rate peak, at most 2 blocks later
+/// strike fires at the pressure_rate peak, at most 2 blocks (of 48 kHz) later
 const ARM_BLOCKS: i32 = 2;
-/// fade-out of a voice taken over by a new key (2 ms)
+/// fade-out of a voice taken over by a new key (2 ms: blocks of 48 kHz)
 const FADE_BLOCKS: i32 = 3;
 /// softest note (a very slow press still sounds)
 const VEL_MIN: f32 = 0.06;
@@ -355,6 +355,7 @@ pub struct Ep {
 	vc: [NoteControls; MAX_VOICES],
 	nvoices: usize,
 	preset: i32,
+	st: Steps,
 	p: [f32; NUM_PARAMS],
 	sr: f32,
 	inv_sr: f32,
@@ -610,8 +611,41 @@ fn mix_expr<const DARK: bool>(s: &mut VoiceState, out: &[f32; BLOCK], mix: &mut 
 }
 
 /// what a voice's block reads of the engine
+/// the smoothers' steps given at 48 kHz, per block, at this rate (step48)
+#[derive(Clone, Copy)]
+struct Steps {
+	/// a note's timbre and pressure, its damper
+	timbre: f32,
+	pressure: f32,
+	damper: f32,
+	/// the wobble's depth, the frequency ratios' glide (~30 ms); r48: a glide's least step is a
+	/// share of the range per block of 48 kHz
+	wobble: f32,
+	ratios: f32,
+	r48: f32,
+	/// blocks: a strike's arming window, a taken voice's fade (ARM_BLOCKS, FADE_BLOCKS at 48 kHz)
+	arm: i32,
+	fade: i32,
+}
+
+impl Steps {
+	fn at(r48: f32) -> Steps {
+		Steps {
+			timbre: step48(0.08, r48),
+			pressure: step48(0.05, r48),
+			damper: step48(0.1, r48),
+			wobble: step48(0.2, r48),
+			ratios: step48(0.02, r48),
+			r48,
+			arm: blocks48(ARM_BLOCKS, r48),
+			fade: blocks48(FADE_BLOCKS, r48),
+		}
+	}
+}
+
 struct Ctx<'a> {
 	p: &'a [f32; NUM_PARAMS],
+	st: Steps,
 	xon: bool,
 	block_dt: f32,
 	inv_sr: f32,
@@ -638,7 +672,7 @@ fn process_voice(s: &mut VoiceState, c: &NoteControls, e: &Ctx, out: &mut [f32; 
 	s.held_prev = held as i32;
 	let mut fire = false;
 	if keydown {
-		s.arm = ARM_BLOCKS;
+		s.arm = e.st.arm;
 		s.vpk = vp;
 		s.rearm = 0;
 		s.ppk = pres;
@@ -658,7 +692,7 @@ fn process_voice(s: &mut VoiceState, c: &NoteControls, e: &Ctx, out: &mut [f32; 
 				s.arm = 0;
 			}
 		} else if s.rearm != 0 && vp > STRIKE_THR {
-			s.arm = ARM_BLOCKS;
+			s.arm = e.st.arm;
 			s.vpk = vp;
 			s.rearm = 0;
 			s.ppk = pres;
@@ -672,17 +706,17 @@ fn process_voice(s: &mut VoiceState, c: &NoteControls, e: &Ctx, out: &mut [f32; 
 		s.rearm = 1;
 	}
 
-	// --- new key on a sounding voice: fade the old note out over FADE_BLOCKS (2 ms) with its old
+	// --- new key on a sounding voice: fade the old note out over its fade (2 ms) with its old
 	// pitch, then start fresh; a strike arriving meanwhile waits for the end of the fade ----------
 	if jump && s.active != 0 && s.fade == 0 {
-		s.fade = FADE_BLOCKS;
+		s.fade = e.st.fade;
 	}
 	if s.fade > 0 {
 		let pk = last_pick(s);
 		let h = s.xact != 0 && s.hk[0] != 0.0;
 		render_any(s, &pk, &pk, out, h);
-		let j = FADE_BLOCKS - s.fade;
-		let r = 1.0 / (FADE_BLOCKS * BLOCK as i32) as f32;
+		let j = e.st.fade - s.fade;
+		let r = 1.0 / (e.st.fade * BLOCK as i32) as f32;
 		if s.xact != 0 && (s.tg != 1.0 || s.bg != 0.0) {
 			// the old note keeps its expression as it was
 			for (n, o) in out.iter_mut().enumerate() {
@@ -721,8 +755,8 @@ fn process_voice(s: &mut VoiceState, c: &NoteControls, e: &Ctx, out: &mut [f32; 
 		s.ps = pres;
 		s.mph = 0.0;
 	}
-	s.ty += 0.08 * (by - s.ty);
-	s.ps += 0.05 * (pres - s.ps);
+	s.ty += e.st.timbre * (by - s.ty);
+	s.ps += e.st.pressure * (pres - s.ps);
 	let dn = note - 60.0;
 	// expression while holding: its amount, 0 at a light hold (EXPR_P0) .. 1 at full pressure; the
 	// note's own vibrato (sine) and tremolo (a dip from full level, 1 - cos) both go with its square
@@ -830,7 +864,7 @@ fn process_voice(s: &mut VoiceState, c: &NoteControls, e: &Ctx, out: &mut [f32; 
 	let lift = clampr((e.sustain - 0.2) * (1.0 / 0.6), 0.0, 1.0);
 	// damper: fully on when released, starts touching below DAMP_PRES (a slow lift damps gradually)
 	let dtarget = (1.0 - lift) * (1.0 - lift) * clampr(1.0 - pres * (1.0 / DAMP_PRES), 0.0, 1.0);
-	s.damp += 0.1 * (dtarget - s.damp);
+	s.damp += e.st.damper * (dtarget - s.damp);
 	if !(s.damp > 1e-6) {
 		s.damp = 0.0;
 	}
@@ -1047,6 +1081,7 @@ unsafe impl Engine for Ep {
 	fn init(&mut self, _stream: *mut (), _bulk: *mut (), sample_rate: i32, voices: usize) {
 		self.sr = sample_rate as f32;
 		self.inv_sr = 1.0 / self.sr;
+		self.st = Steps::at(r48(self.sr));
 		self.w_hz = 6.2831853 / self.sr;
 		self.block_dt = BLOCK as f32 / self.sr;
 		self.b1 = 0.0;
@@ -1111,17 +1146,18 @@ unsafe impl Engine for Ep {
 			self.wph2 -= 1.0;
 		}
 		let wt = wd * (0.8 * sin_turn(self.wph1) + 0.2 * sin_turn(self.wph2));
-		self.wob += 0.2 * (wt - self.wob); // smooth, so depth changes never jump the pitch
+		self.wob += self.st.wobble * (wt - self.wob); // smooth, so depth changes never jump the pitch
 		if !(self.wob.abs() < 2.0) {
 			self.wob = 0.0;
 		}
 		// ~30 ms glide of the frequency-ratio parameters; it arrives (glide_value, over the ranges
 		// ratio_targets clamps them to)
 		let (tb, to, tbr, ttr) = ratio_targets(&self.p);
-		self.sm_beat = glide_value(self.sm_beat, tb, 0.02, 1.0);
-		self.sm_boct = glide_value(self.sm_boct, to, 0.02, 50.0 / 1200.0);
-		self.sm_bratio = glide_value(self.sm_bratio, tbr, 0.02, 30.0 - 1.5);
-		self.sm_tratio = glide_value(self.sm_tratio, ttr, 0.02, 40.0 - 2.0);
+		let (k, r) = (self.st.ratios, self.st.r48);
+		self.sm_beat = glide_value(self.sm_beat, tb, k, r);
+		self.sm_boct = glide_value(self.sm_boct, to, k, 50.0 / 1200.0 * r);
+		self.sm_bratio = glide_value(self.sm_bratio, tbr, k, (30.0 - 1.5) * r);
+		self.sm_tratio = glide_value(self.sm_tratio, ttr, k, (40.0 - 2.0) * r);
 
 		self.xon = (self.p[SWELL] > 0.0 || self.p[PVIB] > 0.0 || self.p[PTREM] > 0.0 || self.p[BRIGHT] > 0.0) as i32;
 		self.mix = [0.0; BLOCK];
@@ -1129,6 +1165,7 @@ unsafe impl Engine for Ep {
 			p: &self.p,
 			xon: self.xon != 0,
 			block_dt: self.block_dt,
+			st: self.st,
 			inv_sr: self.inv_sr,
 			w_hz: self.w_hz,
 			wob: self.wob,
@@ -1252,6 +1289,29 @@ mod tests {
 			for (k, d) in PARAMS.iter().enumerate() {
 				assert_eq!(p.param(d.name.to_bytes()).map(f32::to_bits), Some(FACTORY[i][k].to_bits()), "preset {i}, {:?}", d.name);
 			}
+		}
+	}
+
+	/// a frequency ratio's edit glides in the same time at every rate (the per-block steps given at
+	/// 48 kHz: step48)
+	#[test]
+	fn a_ratio_glides_in_the_same_time_at_every_rate() {
+		let tau = |rate: i32| {
+			// SAFETY: plain data, zeroed is a value (the Engine contract)
+			let mut e: std::boxed::Box<Ep> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			e.init(core::ptr::null_mut(), core::ptr::null_mut(), rate, 1);
+			let (a, b) = (e.sm_bratio, if e.sm_bratio < 9.0 { 15.0 } else { 3.0 }); // (bratio: 2 .. 16)
+			assert!(e.set_param(BRATIO, b));
+			let mut out = [0.0f32; BLOCK];
+			for _ in 0..6 {
+				e.process(&[NOTE_AT_REST], &INSTRUMENT_AT_REST, &mut out);
+			}
+			-6.0 * BLOCK as f32 / rate as f32 / ((b - e.sm_bratio) / (b - a)).ln()
+		};
+		let t48 = tau(48000);
+		for rate in [11025, 22050, 44100, 96000, 192000] {
+			let t = tau(rate);
+			assert!((t / t48 - 1.0).abs() < 0.02, "{rate} Hz: {t} s against {t48} s");
 		}
 	}
 }

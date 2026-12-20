@@ -60,10 +60,10 @@
 
 use awva_component::conformance::{Conformance, RateTolerance};
 use awva_component::dsp::{
-	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoteControls, NoteGlide, ParamDesc, ParamKind, ParamText,
-	SvfCoef, glide_value, input,
+	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoiseStep, NoteControls, NoteGlide, ParamDesc, ParamKind,
+	ParamText, SvfCoef, decay48, glide_value, input,
 	math::{self, clamp as clampr, fmax, fmin},
-	svf_from_g, svf_tick,
+	r48, step48, svf_from_g, svf_tick,
 };
 use awva_component::engine::{Engine, EngineInfo, Heroes, PresetInfo};
 use core::ffi::CStr;
@@ -518,6 +518,7 @@ pub struct Wind {
 	corr_sr: f32,
 	/// breath smoothing coefficient (per block)
 	kp: f32,
+	st: Steps,
 	/// 1 / (1 - speak)
 	inv_1mp0: f32,
 	/// 1 / speak
@@ -807,6 +808,46 @@ fn run_voice<const KIND: i32, const FAST: bool>(
 }
 
 /// what a voice's block reads of the engine
+/// the smoothers' steps given at 48 kHz, per block unless said, at this rate (step48)
+#[derive(Clone, Copy)]
+struct Steps {
+	/// the parameters' glide (~50 ms); r48: a glide's least step is a share of the range per block
+	/// of 48 kHz
+	glide: f32,
+	r48: f32,
+	/// timbre (~20 ms), the tongue's decay (~16 ms), the growl's onset
+	timbre: f32,
+	tongue: f32,
+	growl: f32,
+	/// the growl's wandering rate and depth (~0.15-0.25 s)
+	growl_rate: NoiseStep,
+	growl_depth: NoiseStep,
+	/// the shake envelope's attack and release
+	shake_up: f32,
+	shake_down: f32,
+	/// per sample: the jet's DC blocker in the bore (a pole), the output's (~10 Hz)
+	jet_dc: f32,
+	dc: f32,
+}
+
+impl Steps {
+	fn at(r48: f32) -> Steps {
+		Steps {
+			glide: step48(0.012, r48),
+			r48,
+			timbre: step48(0.03, r48),
+			tongue: decay48(0.94, r48),
+			growl: step48(0.05, r48),
+			growl_rate: NoiseStep::at(0.0027, 14.0, r48),
+			growl_depth: NoiseStep::at(0.0045, 11.0, r48),
+			shake_up: step48(0.2, r48),
+			shake_down: step48(0.02, r48),
+			jet_dc: decay48(0.995, r48),
+			dc: decay48(0.99871, r48),
+		}
+	}
+}
+
 struct Ctx<'a> {
 	q: &'a [f32; NPARAMS],
 	sr: f32,
@@ -816,6 +857,7 @@ struct Ctx<'a> {
 	glide_n: i32,
 	corr_sr: f32,
 	kp: f32,
+	st: Steps,
 	inv_1mp0: f32,
 	inv_p0: f32,
 	p_low: f32,
@@ -910,15 +952,15 @@ fn process_voice(
 		s.ps = 0.0;
 	}
 	let ps = s.ps;
-	s.ty += 0.03 * (clampr(c.timbre, -1.0, 1.0) - s.ty);
+	s.ty += e.st.timbre * (clampr(c.timbre, -1.0, 1.0) - s.ty);
 	let ty = s.ty;
-	s.tongue = fmax(s.tongue * 0.94, vplev); // ~16 ms
+	s.tongue = fmax(s.tongue * e.st.tongue, vplev); // ~16 ms
 	if s.tongue < 1e-6 {
 		s.tongue = 0.0;
 	}
 	let tg = s.tongue;
 	let gr_t = clampr((ps - q[GROWL_FROM]) * 3.0, 0.0, 1.0) + e.shake;
-	s.growl += 0.05 * (fmin(gr_t, 1.2) - s.growl);
+	s.growl += e.st.growl * (fmin(gr_t, 1.2) - s.growl);
 	if s.growl < 1e-6 {
 		s.growl = 0.0;
 	}
@@ -945,7 +987,7 @@ fn process_voice(
 		fc = fmin(fmax(fc, 3.0 * f0), 7.0 * f0);
 		let cp = math::exp2(-fc * (6.2831853 * 1.442695) * isr);
 		b.cbs = 1.0 - cp;
-		b.gs = 0.995; // DC blocker pole
+		b.gs = e.st.jet_dc; // DC blocker pole
 		// phase delays at f0: one-pole lowpass (lag) and DC blocker (lead)
 		let t_lp = atan_pos(cp * sw / (1.0 - cp * cw)) * p_2pi;
 		let ph_dc = atan2_r(sw, 1.0 - cw) - atan2_r(b.gs * sw, 1.0 - b.gs * cw);
@@ -1038,8 +1080,10 @@ fn process_voice(
 			gr = gr.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
 			gr as i32 as f32 * (1.0 / 2147483648.0)
 		};
-		s.gn = clampr(s.gn + 0.0027 * (14.0 * nz() - s.gn), -1.0, 1.0);
-		s.gd = clampr(s.gd + 0.0045 * (11.0 * nz() - s.gd), -1.0, 1.0);
+		e.st.growl_rate.tick(&mut s.gn, nz());
+		s.gn = clampr(s.gn, -1.0, 1.0);
+		e.st.growl_depth.tick(&mut s.gd, nz());
+		s.gd = clampr(s.gd, -1.0, 1.0);
 		s.gb *= 1.0 - 6.5 * bdt;
 		s.gph += 15.0 * (1.0 + 0.3 * s.gn) * s.gcr * bdt;
 		if s.gph >= 1.0 {
@@ -1189,6 +1233,7 @@ unsafe impl Engine for Wind {
 		self.inv_sr = 1.0 / self.sr;
 		self.glide_n = NoteGlide::blocks_for(GLIDE_S, self.sr, BLOCK as i32);
 		self.corr_sr = self.sr / 48000.0; // (exactly 1 at 48 kHz)
+		self.st = Steps::at(r48(self.sr));
 		self.nvoices = voices;
 		self.g = INSTRUMENT_AT_REST;
 		self.shake = 0.0;
@@ -1236,7 +1281,7 @@ unsafe impl Engine for Wind {
 		// edits then glide the pitch of a held note by a few cents instead of stepping it; the glide
 		// arrives, params.h glide_param)
 		for ((ps, &pt), d) in self.ps.iter_mut().zip(&self.p).zip(&PARAMS) {
-			*ps = glide_value(*ps, pt, 0.012, d.max - d.min);
+			*ps = glide_value(*ps, pt, self.st.glide, (d.max - d.min) * self.st.r48);
 		}
 		let sr = self.sr;
 		{
@@ -1247,7 +1292,7 @@ unsafe impl Engine for Wind {
 		}
 		self.p_low = (sr * (1.0 / 440.0)) * math::exp2((69.0 - self.low_note) * (1.0 / 12.0));
 		let sh = clampr((self.g.motion.accel_g - 1.15) * 0.8, 0.0, 1.0);
-		self.shake += (if sh > self.shake { 0.2 } else { 0.02 }) * (sh - self.shake);
+		self.shake += (if sh > self.shake { self.st.shake_up } else { self.st.shake_down }) * (sh - self.shake);
 		if self.shake.is_nan() {
 			self.shake = 0.0;
 		}
@@ -1265,6 +1310,7 @@ unsafe impl Engine for Wind {
 			glide_n: self.glide_n,
 			corr_sr: self.corr_sr,
 			kp: self.kp,
+			st: self.st,
 			inv_1mp0: self.inv_1mp0,
 			inv_p0: self.inv_p0,
 			p_low: self.p_low,
@@ -1292,7 +1338,7 @@ unsafe impl Engine for Wind {
 		let (mut hp, mut lpo, mut a1, mut a2, mut b1, mut b2) =
 			(self.hp_s, self.lp_s, self.f1s.ic1, self.f1s.ic2, self.f2s.ic1, self.f2s.ic2);
 		let (mut n1, mut n2) = (self.nbs.ic1, self.nbs.ic2);
-		let (mut s1, mut xp) = (self.dc1, self.dcx);
+		let (mut s1, mut xp, dc) = (self.dc1, self.dcx, self.st.dc);
 		for ((o, &m), &nm) in output.iter_mut().zip(&self.mix).zip(&self.nmix) {
 			let x = if m.abs() < 1e4 { m } else { 0.0 }; // also catches NaN
 			hp += chp * (x - hp);
@@ -1304,7 +1350,7 @@ unsafe impl Engine for Wind {
 			let (u1, _) = svf_tick(nb, &mut n1, &mut n2, &cn);
 			let y = lpo + g1 * v1 + g2 * w1 + cn.k * u1;
 			// DC blocker (~10 Hz) and soft limit above 4 (asymptote 8)
-			s1 = 0.99871 * s1 + y - xp;
+			s1 = dc * s1 + y - xp;
 			xp = y;
 			let a = s1.abs();
 			let lim = if a > 4.0 { 4.0 + (a - 4.0) / (1.0 + 0.25 * (a - 4.0)) } else { a };
@@ -1412,5 +1458,31 @@ mod tests {
 	#[test]
 	fn init_writes_memory() {
 		awva_component::check::init_writes_memory(&awva_wind_embedded);
+	}
+
+	/// the output's DC blocker has the same corner (~10 Hz) at every rate (the per-sample and
+	/// per-block steps given at 48 kHz: step48)
+	#[test]
+	fn the_dc_blocker_has_its_corner_at_every_rate() {
+		let corner = |rate: i32| {
+			// SAFETY: plain data, zeroed is a value (the Engine contract); the bulk region
+			let mut e: std::boxed::Box<Wind> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			e.init(core::ptr::null_mut(), &mut *bulk, rate, 1);
+			e.dc1 = 1.0; // (a step held in the blocker: it decays at its pole)
+			let mut out = [0.0f32; BLOCK];
+			let blocks = 8;
+			for _ in 0..blocks {
+				e.process(&[NOTE_AT_REST], &INSTRUMENT_AT_REST, &mut out);
+			}
+			let n = (blocks * BLOCK) as f32;
+			-e.dc1.ln() * rate as f32 / n / (2.0 * core::f32::consts::PI)
+		};
+		let f48 = corner(48000);
+		assert!((f48 - 9.9).abs() < 0.1, "{f48}");
+		for rate in [11025, 22050, 44100, 96000, 192000] {
+			let f = corner(rate);
+			assert!((f / f48 - 1.0).abs() < 0.02, "{rate} Hz: {f} Hz against {f48} Hz");
+		}
 	}
 }

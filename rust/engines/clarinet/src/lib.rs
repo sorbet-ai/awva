@@ -62,10 +62,10 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use awva_component::dsp::{
-	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoteControls, NoteGlide, ParamDesc, ParamKind, ParamText,
-	SvfCoef, input,
+	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoiseStep, NoteControls, NoteGlide, ParamDesc, ParamKind,
+	ParamText, SvfCoef, input,
 	math::{self, fmax as rmax, fmin as rmin},
-	svf_from_g, svf_pade, svf_tick,
+	r48, step48, svf_from_g, svf_pade, svf_tick,
 };
 use awva_component::engine::{Engine, EngineInfo, PresetInfo};
 use core::ffi::CStr;
@@ -457,13 +457,7 @@ pub struct Clarinet {
 	ctrl_dt: f32,
 	/// a slur's fingering change, in blocks (GLIDE_S)
 	glide_n: i32,
-	/// 48 kHz / the rate: a per-sample or per-block rate made for 48 kHz, scaled (exactly 1 there)
-	r48: f32,
-	/// the breath fluctuations' per-block rates and their noise scales (any rate)
-	kj: f32,
-	kd: f32,
-	sj: f32,
-	sd: f32,
+	st: Steps,
 	low_note: f32,
 	lv_c: SvfCoef,
 	ty_c: SvfCoef,
@@ -712,6 +706,36 @@ fn gamma_in(b: &Bore, db: f32) -> Cx {
 }
 
 /// what a voice's block reads of the engine
+/// the smoothers' steps given at 48 kHz, per block unless said, at the model's rate (step48)
+#[derive(Clone, Copy)]
+struct Steps {
+	/// the parameters' glide (~13 ms), the tone holes' moves, the level's follower
+	glide: f32,
+	hole: f32,
+	level: f32,
+	/// the breath's life (blocks of 32 at 48 kHz): a fast flutter and a slow wander, each about unit
+	/// variance
+	jitter: NoiseStep,
+	drift: NoiseStep,
+	/// per sample: the reed motion's high-pass, the mean flow (the breath noise's share)
+	xhp: f32,
+	um: f32,
+}
+
+impl Steps {
+	fn at(r48: f32) -> Steps {
+		Steps {
+			glide: step48(0.05, r48),
+			hole: step48(0.2, r48),
+			level: step48(0.05, r48),
+			jitter: NoiseStep::at(0.15, 4.5, r48),
+			drift: NoiseStep::at(0.004, 40.0, r48),
+			xhp: step48(0.004, r48),
+			um: step48(0.002, r48),
+		}
+	}
+}
+
 struct Ctx<'a> {
 	p: &'a [f32; NPARAMS],
 	sr: f32,
@@ -719,11 +743,7 @@ struct Ctx<'a> {
 	pi_sr: f32,
 	ctrl_dt: f32,
 	glide_n: i32,
-	r48: f32,
-	kj: f32,
-	kd: f32,
-	sj: f32,
-	sd: f32,
+	st: Steps,
 	low: f32,
 	lv_c: SvfCoef,
 	ty_c: SvfCoef,
@@ -821,9 +841,9 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 	let (_, tmb) = svf_tick(by, &mut s.ty1, &mut s.ty2, &e.ty_c);
 	let tmb = clampr(tmb, -1.0, 1.0);
 	// the breath's life: a fast flutter and a slow wander (each about unit variance)
-	s.jn += e.kj * (4.5 * e.sj * block_noise(&mut s.rng) - s.jn);
+	e.st.jitter.tick(&mut s.jn, block_noise(&mut s.rng));
 	s.jn = clampr(s.jn, -4.0, 4.0);
-	s.dr += e.kd * (40.0 * e.sd * block_noise(&mut s.rng) - s.dr);
+	e.st.drift.tick(&mut s.dr, block_noise(&mut s.rng));
 	s.dr = clampr(s.dr, -4.0, 4.0);
 	let wob = 1.0 + clampr(pp[WANDER], 0.0, 0.2) * (0.4 * s.jn + 0.8 * s.dr);
 
@@ -1031,8 +1051,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 	let (mut x1, mut x2, mut pe, mut q, mut aprev, mut l1, mut l2, mut lsv, mut rprev) =
 		(s.x1, s.x2, s.pe, s.q, s.aprev, s.l1, s.l2, s.ls, s.rprev);
 	let (mut gam, mut pk, mut tcl, mut um, mut nl) = (s.gam, s.pk, s.tcl - BLOCK as f32, s.um, s.nl);
-	// (time constants made at 48 kHz)
-	let (k_xhp, k_um) = (0.004 * e.r48, 0.002 * e.r48);
+	let (k_xhp, k_um) = (e.st.xhp, e.st.um);
 	let bmod = clampr(pp[BREATH_MOD], 0.0, 1.0);
 	let a_nhp = rmin(2.0 * PI * clampr(pp[BREATH_HP], 0.0, 0.25 * e.sr) * e.dt, 1.0);
 	let k_pk = 1.0 - 0.5 * fnote * e.dt; // (the peak held over about two periods)
@@ -1166,7 +1185,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 		s.spk_t = if s.gt < 0.5 || !periodic { 0.0 } else { clampr((pk / rmax(gam, 0.05) - SPK_LO) * (1.0 / (SPK_HI - SPK_LO)), 0.0, 1.0) };
 	}
 	s.dbp = s.db;
-	s.hole += rmin(0.2 * e.r48, 1.0) * (s.hole_t - s.hole);
+	s.hole += e.st.hole * (s.hole_t - s.hole);
 	s.xlp = xlp;
 	s.xhp = xhp;
 	s.xprev = xprev;
@@ -1190,7 +1209,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 	for (m, o) in bf.mix.iter_mut().zip(bf.vout.iter()) {
 		*m += *o;
 	}
-	s.level += 0.05 * (peak - s.level);
+	s.level += e.st.level * (peak - s.level);
 	// idle once released and faded out; the state is kept
 	if !held && vplev <= 0.0 && s.bgate < 1e-4 && s.amp < 1e-5 && s.acc < 1e-4 && peak < 1e-5 {
 		s.active = 0;
@@ -1216,7 +1235,7 @@ impl Clarinet {
 	/// one block of the model at its rate (os x the host's)
 	fn process_block(&mut self, output: &mut [f32; BLOCK]) {
 		// smooth the parameters towards the set values (live edits glide in ~13 ms instead of stepping)
-		let k = rmin(0.05 * self.r48, 1.0);
+		let k = self.st.glide;
 		for (ps, &pt) in self.ps.iter_mut().zip(&self.p) {
 			let d = pt - *ps;
 			// (the snap is relative: a large value's last steps would be below its float resolution)
@@ -1231,11 +1250,7 @@ impl Clarinet {
 			pi_sr: self.pi_sr,
 			ctrl_dt: self.ctrl_dt,
 			glide_n: self.glide_n,
-			r48: self.r48,
-			kj: self.kj,
-			kd: self.kd,
-			sj: self.sj,
-			sd: self.sd,
+			st: self.st,
 			low: self.low_note,
 			lv_c: self.lv_c,
 			ty_c: self.ty_c,
@@ -1320,14 +1335,8 @@ unsafe impl Engine for Clarinet {
 		self.dt = 1.0 / sr;
 		self.pi_sr = PI / sr;
 		self.ctrl_dt = CTRL as f32 / sr;
-		self.r48 = 48000.0 / sr;
 		self.glide_n = NoteGlide::blocks_for(GLIDE_S, sr, BLOCK as i32);
-		// the fluctuations were made at 48 kHz (blocks of 32): the same bandwidth and variance at any
-		// rate (a one-pole's variance is a / (2 - a) of its input's)
-		self.kj = rmin(0.15 * self.r48, 1.0);
-		self.kd = rmin(0.004 * self.r48, 1.0);
-		self.sj = math::sqrt((0.15 * (2.0 - self.kj)) / (self.kj * (2.0 - 0.15)));
-		self.sd = math::sqrt((0.004 * (2.0 - self.kd)) / (self.kd * (2.0 - 0.004)));
+		self.st = Steps::at(r48(sr));
 		self.ty_c = svf_from_g(math::tan0(self.pi_sr * BLOCK as f32 * 12.0), 0.5);
 		self.t1 = 0.0;
 		self.t2 = 0.0;
@@ -1486,5 +1495,32 @@ mod tests {
 	#[test]
 	fn init_writes_memory() {
 		awva_component::check::init_writes_memory(&awva_clarinet_embedded);
+	}
+
+	/// a live edit glides in the same time at every rate (the per-block steps given at 48 kHz: step48)
+	#[test]
+	fn a_live_edit_glides_in_the_same_time_at_every_rate() {
+		// a continuous parameter, a quarter of its range away
+		let i = PARAMS.iter().position(|d| d.kind == ParamKind::Continuous).unwrap();
+		let tau = |rate: i32| {
+			// SAFETY: plain data, zeroed is a value (the Engine contract); the regions
+			let mut e: std::boxed::Box<Clarinet> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			e.init(core::ptr::null_mut(), &mut *bulk, rate, 1);
+			let d = &PARAMS[i];
+			let a = e.p[i];
+			let b = if a < 0.5 * (d.min + d.max) { a + 0.25 * (d.max - d.min) } else { a - 0.25 * (d.max - d.min) };
+			assert!(e.set_param(i, b));
+			let mut out = [0.0f32; BLOCK];
+			for _ in 0..6 {
+				e.process(&[NOTE_AT_REST], &INSTRUMENT_AT_REST, &mut out);
+			}
+			-6.0 * BLOCK as f32 / rate as f32 / ((b - e.ps[i]) / (b - a)).ln()
+		};
+		let t48 = tau(48000);
+		for rate in [11025, 22050, 44100, 96000, 192000] {
+			let t = tau(rate);
+			assert!((t / t48 - 1.0).abs() < 0.02, "{rate} Hz: {t} s against {t48} s");
+		}
 	}
 }

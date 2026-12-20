@@ -36,9 +36,10 @@
 
 use awva_component::conformance::{Conformance, RateTolerance};
 use awva_component::dsp::{
-	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoteControls, ParamDesc, ParamKind, ParamText, SvfCoef, input,
+	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoiseStep, NoteControls, ParamDesc, ParamKind, ParamText,
+	SvfCoef, input,
 	math::{self, fmax, fmin},
-	svf_from_g, svf_tick,
+	r48, step48, svf_from_g, svf_tick,
 };
 use awva_component::engine::{Engine, EngineInfo, Heroes, PresetInfo};
 use core::ffi::CStr;
@@ -388,6 +389,7 @@ pub struct Va {
 	ctrl_dt: f32,
 	block_dt: f32,
 	sr: f32,
+	st: Steps,
 	vib_inc: f32,
 	pwm_inc: f32,
 	lv_c: SvfCoef,
@@ -453,6 +455,24 @@ fn unit(r: u32) -> f32 {
 	r as i32 as f32 * 4.656613e-10
 }
 
+/// the smoothers' steps given at 48 kHz, per block, at this rate (step48)
+#[derive(Clone, Copy)]
+struct Steps {
+	/// the parameters' glide (~13 ms)
+	glide: f32,
+	/// the motion envelopes
+	shake: f32,
+	gyro: f32,
+	/// the analog drift's noise (~0.5 Hz)
+	drift: NoiseStep,
+}
+
+impl Steps {
+	fn at(r48: f32) -> Steps {
+		Steps { glide: step48(0.05, r48), shake: step48(0.03, r48), gyro: step48(0.01, r48), drift: NoiseStep::at(0.002, 1.0, r48) }
+	}
+}
+
 /// what a voice's block reads of the engine
 struct Ctx<'a> {
 	p: &'a [f32; NPARAMS],
@@ -460,6 +480,7 @@ struct Ctx<'a> {
 	lv_c: SvfCoef,
 	block_dt: f32,
 	ctrl_dt: f32,
+	st: Steps,
 	vib_inc: f32,
 	pwm_inc: f32,
 	shake: f32,
@@ -552,8 +573,8 @@ fn process_voice(s: &mut VoiceState, c: &NoteControls, e: &Ctx, b: &mut Bufs) {
 	for (k, dk) in drift.iter_mut().enumerate() {
 		s.rng = lcg(s.rng);
 		let wn = unit(s.rng);
-		s.dr1[k] += 0.002 * (wn - s.dr1[k]);
-		s.dr2[k] += 0.002 * (s.dr1[k] - s.dr2[k]);
+		e.st.drift.tick(&mut s.dr1[k], wn);
+		s.dr2[k] += e.st.drift.k * (s.dr1[k] - s.dr2[k]);
 		*dk = fmin(fmax(75.0 * s.dr2[k], -2.5), 2.5);
 	}
 
@@ -832,11 +853,11 @@ impl Va {
 		// shaking -> vibrato depth: peak hold with ~0.4 s decay, then smoothed so the depth never jumps
 		let sh = fmin(fmax(self.g.motion.accel_g - 1.1, 0.0), 1.0);
 		self.shake_pk = fmax(sh, self.shake_pk * (1.0 - self.block_dt * 2.5));
-		self.shake += 0.03 * (self.shake_pk - self.shake);
+		self.shake += self.st.shake * (self.shake_pk - self.shake);
 		// gyro rotation -> chorus (detune) depth
 		let sp = &self.g.motion.spin;
 		let r = fmin(fmax(fmax(sp[0].abs(), sp[1].abs()), sp[2].abs()), 1.0);
-		self.gyro += 0.01 * (r - self.gyro);
+		self.gyro += self.st.gyro * (r - self.gyro);
 	}
 }
 
@@ -885,6 +906,7 @@ unsafe impl Engine for Va {
 		self.ph_scale = 4294967296.0 / sr;
 		self.ctrl_dt = CTRL as f32 / sr;
 		self.block_dt = BLOCK as f32 / sr;
+		self.st = Steps::at(r48(sr));
 		self.ty_c = svf_from_g(math::tan0(self.pi_sr * BLOCK as f32 * 12.0), 0.5); // 12 Hz
 		self.shake_pk = 0.0;
 		self.shake = 0.0;
@@ -937,10 +959,11 @@ unsafe impl Engine for Va {
 		self.vc[..nv].copy_from_slice(&vc[..nv]);
 		// smooth the parameters towards the set values (live edits glide in ~13 ms instead of stepping;
 		// without edits ps == p exactly)
+		let k = self.st.glide;
 		for (ps, &pt) in self.ps.iter_mut().zip(&self.p) {
 			let d = pt - *ps;
 			// (the snap is relative: a large value's last steps would be below its float resolution)
-			*ps = if d.abs() <= 1e-5 * fmax(pt.abs(), 1.0) { pt } else { *ps + 0.05 * d };
+			*ps = if d.abs() <= 1e-5 * fmax(pt.abs(), 1.0) { pt } else { *ps + k * d };
 		}
 		self.process_global();
 		self.mix = [0.0; BLOCK];
@@ -950,6 +973,7 @@ unsafe impl Engine for Va {
 			lv_c: self.lv_c,
 			block_dt: self.block_dt,
 			ctrl_dt: self.ctrl_dt,
+			st: self.st,
 			vib_inc: self.vib_inc,
 			pwm_inc: self.pwm_inc,
 			shake: self.shake,
@@ -1051,6 +1075,31 @@ mod tests {
 			for (k, d) in PARAMS.iter().enumerate() {
 				assert_eq!(p.param(d.name.to_bytes()).map(f32::to_bits), Some(FACTORY[i][k].to_bits()), "preset {i}, {:?}", d.name);
 			}
+		}
+	}
+
+	/// a live edit glides in the same time at every rate (the per-block steps given at 48 kHz: step48)
+	#[test]
+	fn a_live_edit_glides_in_the_same_time_at_every_rate() {
+		// the glide's time constant, from 6 blocks of it
+		let tau = |rate: i32| {
+			// SAFETY: plain data, zeroed is a value (the Engine contract)
+			let mut e: std::boxed::Box<Va> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			e.init(core::ptr::null_mut(), core::ptr::null_mut(), rate, 1);
+			let (a, b) = (e.p[CUT_BASE], e.p[CUT_BASE] + 20.0);
+			assert!(e.set_param(CUT_BASE, b));
+			let mut out = [0.0f32; BLOCK];
+			for _ in 0..6 {
+				e.process(&[NOTE_AT_REST], &INSTRUMENT_AT_REST, &mut out);
+			}
+			let left = (b - e.ps[CUT_BASE]) / (b - a);
+			-6.0 * BLOCK as f32 / rate as f32 / left.ln()
+		};
+		let t48 = tau(48000);
+		assert!((t48 - 0.0133).abs() < 0.001, "{t48}");
+		for rate in [11025, 22050, 44100, 96000, 192000] {
+			let t = tau(rate);
+			assert!((t / t48 - 1.0).abs() < 0.02, "{rate} Hz: {t} s against {t48} s");
 		}
 	}
 }

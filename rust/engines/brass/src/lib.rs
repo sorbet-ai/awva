@@ -76,9 +76,10 @@
 
 use awva_component::conformance::{Conformance, RateTolerance};
 use awva_component::dsp::{
-	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoteControls, ParamDesc, ParamKind, ParamText, SvfCoef, input,
+	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoiseStep, NoteControls, ParamDesc, ParamKind, ParamText,
+	SvfCoef, input,
 	math::{self, fmax, fmin},
-	svf_from_g, svf_pade, svf_tick,
+	r48, step48, svf_from_g, svf_pade, svf_tick,
 };
 use awva_component::engine::{Engine, EngineInfo, Heroes, PresetInfo};
 use core::ffi::CStr;
@@ -485,6 +486,7 @@ pub struct Brass {
 	ph_scale: f32,
 	ctrl_dt: f32,
 	block_dt: f32,
+	st: Steps,
 	lv_c: SvfCoef,
 	ty_c: SvfCoef,
 	/// global shake envelope
@@ -627,6 +629,31 @@ fn block_noise(r: &mut u32) -> f32 {
 	*r as i32 as f32 * 4.656613e-10 // uniform -1..1
 }
 
+/// the smoothers' steps given at 48 kHz, per block, at this rate (step48)
+#[derive(Clone, Copy)]
+struct Steps {
+	/// the parameters' glide (~13 ms)
+	glide: f32,
+	/// the shake envelope
+	shake: f32,
+	/// the lips' noises: jitter (~35 Hz), blat buzz (wide band), drift (~0.7 Hz, spread ~1)
+	jitter: NoiseStep,
+	blat: NoiseStep,
+	drift: NoiseStep,
+}
+
+impl Steps {
+	fn at(r48: f32) -> Steps {
+		Steps {
+			glide: step48(0.05, r48),
+			shake: step48(0.03, r48),
+			jitter: NoiseStep::at(0.15, 6.0, r48),
+			blat: NoiseStep::at(0.6, 1.7, r48),
+			drift: NoiseStep::at(0.003, 45.0, r48),
+		}
+	}
+}
+
 /// what a voice's block reads of the engine
 struct Ctx<'a> {
 	p: &'a [f32; NPARAMS],
@@ -637,6 +664,7 @@ struct Ctx<'a> {
 	ph_scale: f32,
 	ctrl_dt: f32,
 	block_dt: f32,
+	st: Steps,
 	shake: f32,
 	sustain: f32,
 }
@@ -941,10 +969,10 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 	let y = fmin(fmax(y, -1.0), 1.0);
 
 	// lip life: jitter (~35 Hz noise) and blat buzz (wide band, only during the accent)
-	s.jn += 0.15 * (6.0 * block_noise(&mut s.rng) - s.jn);
-	s.bn += 0.6 * (1.7 * block_noise(&mut s.rng) - s.bn);
+	e.st.jitter.tick(&mut s.jn, block_noise(&mut s.rng));
+	e.st.blat.tick(&mut s.bn, block_noise(&mut s.rng));
 	s.jn = fmin(fmax(s.jn, -4.0), 4.0);
-	s.dr += 0.003 * (45.0 * block_noise(&mut s.rng) - s.dr); // ~0.7 Hz, std ~1
+	e.st.drift.tick(&mut s.dr, block_noise(&mut s.rng));
 	s.dr = fmin(fmax(s.dr, -4.0), 4.0);
 	s.bn = fmin(fmax(s.bn, -3.0), 3.0);
 	// delayed automatic vibrato
@@ -984,7 +1012,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 	let f0 = fmin(note_freq(nlip), fmax_);
 	let inc1 = (f0 * e.ph_scale) as u32 | 1;
 	if pair_on {
-		s.jn2 += 0.15 * (6.0 * block_noise(&mut s.rng) - s.jn2);
+		e.st.jitter.tick(&mut s.jn2, block_noise(&mut s.rng));
 		s.jn2 = fmin(fmax(s.jn2, -4.0), 4.0);
 	}
 	let n2 = nloop - 0.8 * pp[SCOOP] * s.sc + 0.01 * pp[JITTER] * s.jn2 + pp[BLAT] * acc0 * acc0 * s.bn + half_det;
@@ -1313,7 +1341,7 @@ impl Brass {
 		// shaking -> flutter depth: peak hold with ~0.4 s decay, then smoothed
 		let sh = fmin(fmax(self.g.motion.accel_g - 1.1, 0.0), 1.0);
 		self.shake_pk = fmax(sh, self.shake_pk * (1.0 - self.block_dt * 2.5));
-		self.shake += 0.03 * (self.shake_pk - self.shake);
+		self.shake += self.st.shake * (self.shake_pk - self.shake);
 	}
 }
 
@@ -1363,6 +1391,7 @@ unsafe impl Engine for Brass {
 		self.ph_scale = 4294967296.0 / sr;
 		self.ctrl_dt = CTRL as f32 / sr;
 		self.block_dt = BLOCK as f32 / sr;
+		self.st = Steps::at(r48(sr));
 		self.ty_c = svf_from_g(math::tan0(self.pi_sr * BLOCK as f32 * 12.0), 0.5); // 12 Hz
 		self.shake_pk = 0.0;
 		self.shake = 0.0;
@@ -1413,10 +1442,11 @@ unsafe impl Engine for Brass {
 		let nv = self.nvoices.min(vc.len());
 		self.vc[..nv].copy_from_slice(&vc[..nv]);
 		// smooth the parameters towards the set values (live edits glide in ~13 ms instead of stepping)
+		let k = self.st.glide;
 		for (ps, &pt) in self.ps.iter_mut().zip(&self.p) {
 			let d = pt - *ps;
 			// (the snap is relative: a large value's last steps would be below its float resolution)
-			*ps = if d.abs() <= 1e-5 * fmax(pt.abs(), 1.0) { pt } else { *ps + 0.05 * d };
+			*ps = if d.abs() <= 1e-5 * fmax(pt.abs(), 1.0) { pt } else { *ps + k * d };
 		}
 		self.process_global();
 		self.mix = [0.0; BLOCK];
@@ -1429,6 +1459,7 @@ unsafe impl Engine for Brass {
 			ph_scale: self.ph_scale,
 			ctrl_dt: self.ctrl_dt,
 			block_dt: self.block_dt,
+			st: self.st,
 			shake: self.shake,
 			sustain: self.g.sustain,
 		};
@@ -1636,6 +1667,30 @@ mod tests {
 			assert!(roots > 0, "{rate} Hz, preset {preset}, growl {growl}: no roots seen");
 			assert_eq!(bad, 0, "{rate} Hz, preset {preset}, growl {growl} {rough}: the first bad root {first}");
 			assert_eq!(nonfinite, 0, "{rate} Hz, preset {preset}, growl {growl} {rough}");
+		}
+	}
+
+	/// the shake's envelope follows in the same time at every rate (the per-block steps given at
+	/// 48 kHz: step48)
+	#[test]
+	fn the_shake_follows_in_the_same_time_at_every_rate() {
+		let tau = |rate: i32| {
+			// SAFETY: plain data, zeroed is a value (the Engine contract); the bore's bulk region
+			let mut e: std::boxed::Box<Brass> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			e.init(core::ptr::null_mut(), &mut *bulk, rate, 1);
+			let mut g = INSTRUMENT_AT_REST;
+			g.motion.accel_g = 3.0; // (a full shake: its peak held at 1)
+			let mut out = [0.0f32; BLOCK];
+			for _ in 0..6 {
+				e.process(&[NOTE_AT_REST], &g, &mut out);
+			}
+			-6.0 * BLOCK as f32 / rate as f32 / (1.0 - e.shake).ln()
+		};
+		let t48 = tau(48000);
+		for rate in [11025, 22050, 44100, 96000, 192000] {
+			let t = tau(rate);
+			assert!((t / t48 - 1.0).abs() < 0.02, "{rate} Hz: {t} s against {t48} s");
 		}
 	}
 }

@@ -50,9 +50,10 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use awva_component::dsp::{
-	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoteControls, ParamDesc, ParamKind, ParamText, glide_value,
-	input,
+	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoteControls, ParamDesc, ParamKind, ParamText, decay48,
+	glide_value, input,
 	math::{self, clamp as clampf, fmax, fmin},
+	r48, step48,
 };
 use awva_component::engine::{Engine, EngineInfo, Heroes, PresetInfo};
 use core::ffi::CStr;
@@ -435,6 +436,7 @@ pub struct Bowed {
 	stream: *mut StreamMemory,
 	bulk: *mut BulkMemory,
 	sr: f32,
+	st: Steps,
 	inv_sr: f32,
 	c_period: f32,
 	two_pi_sr: f32,
@@ -561,8 +563,48 @@ fn put<const FAST: bool, const N: usize>(buf: &mut [f32; N], fast: i32, slot: u3
 }
 
 /// what a voice's block reads of the engine
+/// the smoothers' steps given at 48 kHz, per block, at this rate (step48)
+#[derive(Clone, Copy)]
+struct Steps {
+	/// the parameters' glide (~20 ms; the string's shape ~150 ms); r48: a glide's least step is a
+	/// share of the range per block of 48 kHz
+	glide: f32,
+	glide_slow: f32,
+	r48: f32,
+	/// the bow's pressure, the position and corner following it (~40 ms), the lift's decay, the
+	/// timbre, the body's note, the DC reflection (~60 ms)
+	pressure: f32,
+	pressure_slow: f32,
+	lift: f32,
+	timbre: f32,
+	body: f32,
+	dc: f32,
+	/// the section's level, the shake
+	ensemble: f32,
+	shake: f32,
+}
+
+impl Steps {
+	fn at(r48: f32) -> Steps {
+		Steps {
+			glide: step48(0.03, r48),
+			glide_slow: step48(0.006, r48),
+			r48,
+			pressure: step48(0.3, r48),
+			pressure_slow: step48(0.025, r48),
+			lift: decay48(0.95, r48),
+			timbre: step48(0.15, r48),
+			body: step48(0.005, r48),
+			dc: step48(0.016, r48),
+			ensemble: step48(0.2, r48),
+			shake: step48(0.3, r48),
+		}
+	}
+}
+
 struct Ctx<'a> {
 	p: &'a [f32; NPARAMS],
+	st: Steps,
 	block_dt: f32,
 	c_period: f32,
 	two_pi_sr: f32,
@@ -824,13 +866,13 @@ fn process_voice(
 	if bow_onset {
 		s.p = pres;
 	}
-	s.p += 0.3 * (pres - s.p);
+	s.p += e.st.pressure * (pres - s.p);
 	// the bow position and the corner rounding follow the pressure slowly (~40 ms): they move the
 	// delay taps, and a fast press would shake the string's motion right at the start
 	if bow_onset {
 		s.ps = fmin(pres + 0.4 * fmax(vp, 0.0), 1.0);
 	}
-	s.ps += 0.025 * (fmin(s.p, 1.0) - s.ps);
+	s.ps += e.st.pressure_slow * (fmin(s.p, 1.0) - s.ps);
 	if pres <= 0.0 && s.p < 1e-4 {
 		s.p = 0.0;
 	}
@@ -843,12 +885,12 @@ fn process_voice(
 		s.acc = fmax(s.acc * exp2_fast(-1.442695 * e.block_dt / fmax(p[ACC_TIME], 0.002)), vin / (vin + 0.4));
 	}
 	let lift_now = fmax(-vp - 0.04, 0.0);
-	s.lift = if pres > 0.0 { fmax(s.lift * 0.95, lift_now) } else { fmax(s.lift, lift_now) };
-	s.by += 0.15 * (clampf(c.timbre, -1.0, 1.0) - s.by);
+	s.lift = if pres > 0.0 { fmax(s.lift * e.st.lift, lift_now) } else { fmax(s.lift, lift_now) };
+	s.by += e.st.timbre * (clampf(c.timbre, -1.0, 1.0) - s.by);
 	if jump {
 		s.note_body = note0;
 	}
-	s.note_body += 0.005 * (note0 - s.note_body); // slow: vibrato doesn't move the body
+	s.note_body += e.st.body * (note0 - s.note_body); // slow: vibrato doesn't move the body
 
 	// automatic vibrato, fading in after vib_delay
 	s.vib_ph += clampf(p[VIB_HZ], 0.0, 12.0) * e.block_dt;
@@ -1102,7 +1144,7 @@ fn process_voice(
 	let (cmin, clo, chi) = ((0.8 * l) as i32, (0.93 * l) as i32, (1.08 * l) as i32 + 1);
 	// DC reflection -0.999: (almost) rigid. Released, the leftover DC drains faster (for the
 	// gating); slewed over ~60 ms so bow bouncing doesn't click
-	s.dcr += 0.016 * ((if pres > 0.0 { 0.999 } else { 0.5 }) - s.dcr);
+	s.dcr += e.st.dc * ((if pres > 0.0 { 0.999 } else { 0.5 }) - s.dcr);
 	let dcg = gl - s.dcr;
 	// dynamics: the output gain follows the pressure (bowed) and holds after a release
 	let gtarget = if pizz {
@@ -1242,7 +1284,7 @@ impl Bowed {
 		let p = &self.ps;
 		let target = clampf(p[ENS], 0.0, 1.5);
 		let lvl0 = self.e_lvl;
-		self.e_lvl += 0.2 * (target - self.e_lvl);
+		self.e_lvl += self.st.ensemble * (target - self.e_lvl);
 		let mut w = self.ew;
 		if lvl0 < 1e-4 && target <= 0.0 {
 			// solo: keep the delay line filled, nothing else
@@ -1320,6 +1362,7 @@ unsafe impl Engine for Bowed {
 		self.sr = sample_rate as f32;
 		self.inv_sr = 1.0 / self.sr;
 		self.block_dt = BLOCK as f32 / self.sr;
+		self.st = Steps::at(r48(self.sr));
 		self.c_period = self.sr / 8.1757989156;
 		self.two_pi_sr = 6.2831853 / self.sr;
 		self.pi_sr = 3.14159265 / self.sr;
@@ -1374,13 +1417,13 @@ unsafe impl Engine for Bowed {
 		// move slower (~150 ms). A glide arrives (params.h glide_param); pizz switches.
 		for (i, ((ps, &pt), d)) in self.ps.iter_mut().zip(&self.p).zip(&PARAMS).enumerate() {
 			let slow = i == FORCE_LO || i == FORCE_HI || i == POS || i == BRIGHT || i == BODY_SIZE;
-			*ps = glide_value(*ps, pt, if slow { 0.006 } else { 0.03 }, d.max - d.min);
+			*ps = glide_value(*ps, pt, if slow { self.st.glide_slow } else { self.st.glide }, (d.max - d.min) * self.st.r48);
 		}
 		self.ps[PIZZ] = if self.p[PIZZ] >= 0.5 { 1.0 } else { 0.0 };
 		*output = [0.0; BLOCK];
 		// shaking the instrument moves the bow: speed modulation, strong shakes reverse it (tremolo)
 		let acc_abs = clampf(self.g.motion.accel_g, 0.0, 4.0);
-		self.shake += 0.3 * (acc_abs - self.shake);
+		self.shake += self.st.shake * (acc_abs - self.shake);
 		if bad(self.shake, 10.0) {
 			self.shake = 1.0;
 		}
@@ -1392,6 +1435,7 @@ unsafe impl Engine for Bowed {
 		self.seed_budget = SEED_BUDGET;
 		let ctx = Ctx {
 			p: &self.ps,
+			st: self.st,
 			block_dt: self.block_dt,
 			c_period: self.c_period,
 			two_pi_sr: self.two_pi_sr,
@@ -1508,5 +1552,31 @@ mod tests {
 	#[test]
 	fn init_writes_memory() {
 		awva_component::check::init_writes_memory(&awva_bowed_embedded);
+	}
+
+	/// the shake follows in the same time at every rate (the per-block steps given at 48 kHz:
+	/// step48)
+	#[test]
+	fn the_shake_follows_in_the_same_time_at_every_rate() {
+		let tau = |rate: i32| {
+			// SAFETY: plain data, zeroed is a value (the Engine contract); the regions
+			let mut e: std::boxed::Box<Bowed> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			let mut stream: std::boxed::Box<StreamMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			e.init(&mut *stream, &mut *bulk, rate, 1);
+			let mut g = INSTRUMENT_AT_REST;
+			g.motion.accel_g = 3.0;
+			let mut out = [0.0f32; BLOCK];
+			let s0 = e.shake;
+			for _ in 0..3 {
+				e.process(&[NOTE_AT_REST], &g, &mut out);
+			}
+			-3.0 * BLOCK as f32 / rate as f32 / ((3.0 - e.shake) / (3.0 - s0)).ln()
+		};
+		let t48 = tau(48000);
+		for rate in [11025, 22050, 44100, 96000, 192000] {
+			let t = tau(rate);
+			assert!((t / t48 - 1.0).abs() < 0.02, "{rate} Hz: {t} s against {t48} s");
+		}
 	}
 }

@@ -70,7 +70,8 @@ pub fn write_param(d: &ParamDesc, p: &mut f32, value: f32) -> bool {
 pub const GLIDE_STEP: f32 = 1e-3;
 
 /// One block of a value's glide from a towards t (params.h glide_value): the fraction k of the
-/// way, at least GLIDE_STEP of the range, onto t once that reaches it.
+/// way, at least GLIDE_STEP of the range, onto t once that reaches it. (A glide given at 48 kHz,
+/// at another rate: k by step48, the range times r48, so its least step is the same speed.)
 #[inline]
 pub fn glide_value(a: f32, t: f32, k: f32, range: f32) -> f32 {
 	if t.is_nan() {

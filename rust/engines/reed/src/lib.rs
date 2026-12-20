@@ -53,8 +53,8 @@
 
 use awva_component::conformance::{Conformance, RateTolerance};
 use awva_component::dsp::{
-	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoteControls, ParamDesc, ParamKind, SvfCoef, input, math,
-	svf_from_g, svf_tick,
+	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoiseStep, NoteControls, ParamDesc, ParamKind, SvfCoef,
+	decay48, input, math, r48, step48, svf_from_g, svf_tick,
 };
 use awva_component::engine::{Engine, EngineInfo};
 
@@ -287,6 +287,7 @@ pub struct Reed {
 	/// the host's (init)
 	bulk: *mut BulkMemory,
 	sr: f32,
+	st: Steps,
 	/// smoothed shake amount from accel_g
 	shake: f32,
 	/// live parameters: the pressure where the growl sets in (full ~0.33 above), micro-randomness
@@ -300,8 +301,45 @@ pub struct Reed {
 }
 
 /// what a voice's block reads of the engine
+/// the smoothers' steps given at 48 kHz, per block unless said, at this rate (step48)
+#[derive(Clone, Copy)]
+struct Steps {
+	/// pressure (~2.5 ms), timbre (~20 ms), the tongue's decay (~25 ms), the growl's onset
+	pressure: f32,
+	timbre: f32,
+	tongue: f32,
+	growl: f32,
+	/// the shake envelope's attack and release
+	shake_up: f32,
+	shake_down: f32,
+	/// per sample: the breath noise's band (white -> 2 x one-pole lowpass at ~3 kHz, minus a
+	/// lowpass at ~500 Hz), the growl's slow noise, the output's DC blocker (~10 Hz)
+	noise: NoiseStep,
+	noise_lo: f32,
+	growl_noise: NoiseStep,
+	dc: f32,
+}
+
+impl Steps {
+	fn at(r48: f32) -> Steps {
+		Steps {
+			pressure: step48(0.25, r48),
+			timbre: step48(0.03, r48),
+			tongue: decay48(0.96, r48),
+			growl: step48(0.05, r48),
+			shake_up: step48(0.2, r48),
+			shake_down: step48(0.02, r48),
+			noise: NoiseStep::at(0.32, 1.0, r48),
+			noise_lo: step48(0.064, r48),
+			growl_noise: NoiseStep::at(0.01, 1.0, r48),
+			dc: decay48(0.99871, r48),
+		}
+	}
+}
+
 struct Shared {
 	sr: f32,
+	st: Steps,
 	life: f32,
 	growl_from: f32,
 	shake: f32,
@@ -403,13 +441,13 @@ fn process_voice(
 
 	// ---- block-rate controls
 	let sr = e.sr;
-	s.pres_s += 0.25 * (pres - s.pres_s); // ~2.5 ms
+	s.pres_s += e.st.pressure * (pres - s.pres_s); // ~2.5 ms
 	if s.pres_s < 1e-6 {
 		s.pres_s = 0.0; // no denormals in the decays
 	}
 	let ps = s.pres_s;
-	s.by_s += 0.03 * (clampr(c.timbre, -1.0, 1.0) - s.by_s); // ~20 ms
-	s.tongue = fmax(s.tongue * 0.96, vplev); // ~25 ms decay
+	s.by_s += e.st.timbre * (clampr(c.timbre, -1.0, 1.0) - s.by_s); // ~20 ms
+	s.tongue = fmax(s.tongue * e.st.tongue, vplev); // ~25 ms decay
 	if s.tongue < 1e-6 {
 		s.tongue = 0.0;
 	}
@@ -489,7 +527,7 @@ fn process_voice(
 	}
 	// growl: pushed hard, or shaking
 	let gr_t = clampr((ps - e.growl_from) * 3.0, 0.0, 1.0) + e.shake;
-	s.growl += 0.05 * (fmin(gr_t, 1.2) - s.growl);
+	s.growl += e.st.growl * (fmin(gr_t, 1.2) - s.growl);
 	if s.growl < 1e-6 {
 		s.growl = 0.0;
 	}
@@ -517,6 +555,7 @@ fn process_voice(
 	let (mut pr1, mut pr2) = (s.pr1, s.pr2);
 	let (mut lp, mut lp2, mut ls, mut x1, mut x2, mut pm1, mut gm1) = (s.lp, s.lp2, s.ls, s.x1, s.x2, s.pm1, s.gm1);
 	let (mut n1, mut n1b, mut n2, mut gn) = (s.n1, s.n1b, s.n2, s.gn);
+	let (nk, nk_lo, gnk) = (e.st.noise, e.st.noise_lo, e.st.growl_noise);
 	let (mut d1, mut d2, mut gam, mut og) = (d1s, d2s, gam0, outg0);
 	let mut peak = 0.0f32;
 	for o in mix.iter_mut() {
@@ -527,15 +566,15 @@ fn process_voice(
 		// noise: white -> band 500 Hz .. 3 kHz
 		rng = lcg(rng);
 		let wn = unit(rng);
-		n1 += 0.32 * (wn - n1); // 2 x one-pole lowpass at ~3 kHz
-		n1b += 0.32 * (n1 - n1b);
-		n2 += 0.064 * (n1b - n2); // minus a lowpass at ~500 Hz
+		nk.tick(&mut n1, wn); // 2 x one-pole lowpass at ~3 kHz
+		n1b += nk.k * (n1 - n1b);
+		n2 += nk_lo * (n1b - n2); // minus a lowpass at ~500 Hz
 		let nz = n1b - n2;
 		// growl modulator: parabolic sine (the hum) plus a little slow noise
 		gph = gph.wrapping_add(ginc);
 		let gs_ = unit(gph);
 		let gsin = 4.0 * gs_ * (1.0 - gs_.abs());
-		gn += 0.01 * (wn - gn);
+		gnk.tick(&mut gn, wn);
 		let gmod = gsin + 2.0 * gn;
 		let gamn = gam * (1.0 + namt * nz + gdep * gmod);
 
@@ -679,6 +718,7 @@ unsafe impl Engine for Reed {
 	fn init(&mut self, _stream: *mut (), bulk: *mut BulkMemory, sample_rate: i32, voices: usize) {
 		self.bulk = bulk;
 		self.sr = sample_rate as f32;
+		self.st = Steps::at(r48(self.sr));
 		self.nvoices = voices;
 		self.g = INSTRUMENT_AT_REST;
 		self.shake = 0.0;
@@ -713,12 +753,12 @@ unsafe impl Engine for Reed {
 		self.vc[..nv].copy_from_slice(&vc[..nv]);
 		// shake: accelerometer magnitude above rest, smoothed per block
 		let sh = clampr((self.g.motion.accel_g - 1.15) * 0.8, 0.0, 1.0);
-		self.shake += (if sh > self.shake { 0.2 } else { 0.02 }) * (sh - self.shake);
+		self.shake += (if sh > self.shake { self.st.shake_up } else { self.st.shake_down }) * (sh - self.shake);
 		if self.shake.is_nan() {
 			self.shake = 0.0;
 		}
 		self.mix = [0.0; BLOCK];
-		let e = Shared { sr: self.sr, life: self.life, growl_from: self.growl_from, shake: self.shake };
+		let e = Shared { sr: self.sr, st: self.st, life: self.life, growl_from: self.growl_from, shake: self.shake };
 		// SAFETY: the host's bulk region (init)
 		let b = unsafe { &mut *self.bulk };
 		let nv = self.nvoices;
@@ -728,10 +768,10 @@ unsafe impl Engine for Reed {
 			process_voice(s, c, &e, v, main, tube, &mut self.mix);
 		}
 		// master: DC blocker (~10 Hz) and a soft safety limiter
-		let (mut s1, mut xp) = (self.dc1, self.dcx);
+		let (mut s1, mut xp, dc) = (self.dc1, self.dcx, self.st.dc);
 		for (o, &m) in output.iter_mut().zip(&self.mix) {
 			let x = if m.abs() < 1e4 { m } else { 0.0 }; // also catches NaN
-			s1 = 0.99871 * s1 + x - xp;
+			s1 = dc * s1 + x - xp;
 			xp = x;
 			// soft limit above 4 (asymptote 8), then a hard safety clamp
 			let a = s1.abs();
@@ -800,8 +840,37 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 
 #[cfg(test)]
 mod tests {
+	extern crate std;
+	use super::*;
+
 	#[test]
 	fn init_writes_memory() {
-		awva_component::check::init_writes_memory(&super::awva_reed_embedded);
+		awva_component::check::init_writes_memory(&awva_reed_embedded);
+	}
+
+	/// the output's DC blocker has the same corner (~10 Hz) at every rate (the per-sample and
+	/// per-block steps given at 48 kHz: step48)
+	#[test]
+	fn the_dc_blocker_has_its_corner_at_every_rate() {
+		let corner = |rate: i32| {
+			// SAFETY: plain data, zeroed is a value (the Engine contract); the bulk region
+			let mut e: std::boxed::Box<Reed> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			e.init(core::ptr::null_mut(), &mut *bulk, rate, 1);
+			e.dc1 = 1.0; // (a step held in the blocker: it decays at its pole)
+			let mut out = [0.0f32; BLOCK];
+			let blocks = 8;
+			for _ in 0..blocks {
+				e.process(&[NOTE_AT_REST], &INSTRUMENT_AT_REST, &mut out);
+			}
+			let n = (blocks * BLOCK) as f32;
+			-e.dc1.ln() * rate as f32 / n / (2.0 * core::f32::consts::PI)
+		};
+		let f48 = corner(48000);
+		assert!((f48 - 9.9).abs() < 0.1, "{f48}");
+		for rate in [11025, 22050, 44100, 96000, 192000] {
+			let f = corner(rate);
+			assert!((f / f48 - 1.0).abs() < 0.02, "{rate} Hz: {f} Hz against {f48} Hz");
+		}
 	}
 }
