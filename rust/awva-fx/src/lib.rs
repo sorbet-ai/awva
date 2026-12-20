@@ -30,7 +30,8 @@
 //! audio). A (re)started chorus/delay/reverb fades its input in, so its wet path never starts with
 //! a jump. Parameter writes are clamped and smoothed per block (~20 ms) and ramped per sample;
 //! delay times glide with a slew limit or crossfade, so writes at any rate never click, blow up or
-//! produce NaN. All feedback paths are passive (allpasses, one-pole filters, gains < 1) or soft
+//! produce NaN. The first block after init or reset takes the values as they are (nothing has
+//! played yet to glide from), so a host's values written before it sound from the first sample. All feedback paths are passive (allpasses, one-pole filters, gains < 1) or soft
 //! limited; a per-block guard resets everything if a non-finite value ever appears.
 //! Defaults: chorus 0.25 (a touch of width) and a light plate (mix 0.15, 2 s); unity level.
 //! A parameter's name is a short code for programs and files ("phfb", "chens"); its words for
@@ -464,7 +465,7 @@ pub(crate) struct Core {
 	on_trem: bool,
 	on_delay: bool,
 	on_reverb: bool,
-	on_half: bool,
+	fresh: bool, // nothing played since init or reset: the next block takes the values as they are
 	clr_dl: i32, // background clear cursors (-1: clean)
 	clr_pd: i32,
 	clr_rv: i32,
@@ -592,12 +593,7 @@ impl Core {
 	fn stage_drive(&mut self) {
 		let r = 1.0 / BLOCK as f32;
 		if self.on_drive {
-			let d = self.s[P_DRIVE];
-			let w1 = fmin(d * 5.0, 1.0); // fade in the saturated path
-			let k1 = 0.2 * exp2(3.3 * d); // knee (|u| = 1.5) at x = 7.5 .. 0.76
-			let b1 = 0.3 * d; // asymmetry: even harmonics
-			let yb1 = b1 - 0.14814815 * b1 * b1 * b1;
-			let mk1 = (1.0 + 0.3 * d) / k1; // makeup
+			let [k1, mk1, b1, yb1, w1] = drive_shape(self.s[P_DRIVE]);
 			let (mut k, mut mk, mut b, mut yb, mut w) = (self.dr_k, self.dr_mk, self.dr_b, self.dr_yb, self.dr_w);
 			let (dk, dmk, db, dyb, dw) = ((k1 - k) * r, (mk1 - mk) * r, (b1 - b) * r, (yb1 - yb) * r, (w1 - w) * r);
 			let (mut dcx, mut dcy) = (self.dr_dcx, self.dr_dcy);
@@ -1251,7 +1247,6 @@ impl Core {
 		self.on_trem = false;
 		self.on_delay = false;
 		self.on_reverb = false;
-		self.on_half = false;
 		self.clr_dl = -1;
 		self.clr_pd = -1;
 		self.clr_rv = -1;
@@ -1274,10 +1269,8 @@ impl Core {
 
 	// a stage is turned on: start from a clean state at the current parameter values (no ramps)
 	fn start_drive(&mut self) {
-		self.dr_k = 0.2;
-		self.dr_mk = 5.0;
-		self.dr_b = 0.0;
-		self.dr_yb = 0.0;
+		// (the shape at the value now, the saturated path faded in from 0: silence stays silence)
+		[self.dr_k, self.dr_mk, self.dr_b, self.dr_yb, _] = drive_shape(self.s[P_DRIVE]);
 		self.dr_w = 0.0;
 		self.dr_dcx = 0.0;
 		self.dr_dcy = 0.0;
@@ -1357,13 +1350,16 @@ impl Core {
 	}
 
 	// the smoothed parameters toward the live values (stored by the write rule: in range, no NaN)
+	// (the first block after init or reset: no glide, nothing has played to glide from)
 	fn update_controls(&mut self, values: &Values) {
 		let byp = values.get(P_BYPASS) >= 0.5;
 		let a = self.smooth_a;
+		let fresh = self.fresh;
+		self.fresh = false;
 		for (i, pi) in INFO.iter().enumerate() {
 			let v = values.get(i);
 			let t = if byp && pi.off != NO_OFF { pi.off } else { v };
-			let s0 = self.s[i];
+			let s0 = if fresh { t } else { self.s[i] };
 			self.sp[i] = s0;
 			// (at its target already: t, as the glide and its snap give it, signed zeros too)
 			let s = if pi.smooth && t != s0 {
@@ -1399,7 +1395,7 @@ impl Core {
 		if tr && !self.on_trem {
 			self.start_trem();
 		}
-		if (dl || rv) && !self.on_half {
+		if (dl || rv) && !(self.on_delay || self.on_reverb) {
 			self.start_half();
 		}
 		if dl && !self.on_delay {
@@ -1422,7 +1418,6 @@ impl Core {
 		self.on_trem = tr;
 		self.on_delay = dl;
 		self.on_reverb = rv;
-		self.on_half = dl || rv;
 	}
 
 	// the rate's constants and the reverb's geometry; every stage stopped, the memory cleared
@@ -1480,7 +1475,7 @@ impl Core {
 		if self.on_trem {
 			self.stage_trem();
 		}
-		if self.on_half {
+		if self.on_delay || self.on_reverb {
 			self.stage_half();
 		}
 		if !self.stage_out(out_l, out_r) {
@@ -1495,15 +1490,11 @@ impl Core {
 		self.clear_step();
 	}
 
-	// from silence, every stage stopped, the smoothed parameters at their defaults; the stages the
-	// defaults run started
+	// from silence, every stage stopped: the next block starts the ones its values run, at those
+	// values
 	fn restart(&mut self, sample_rate: i32) {
 		self.start(sample_rate);
-		for (i, pi) in INFO.iter().enumerate() {
-			self.s[i] = pi.d.def;
-			self.sp[i] = pi.d.def;
-		}
-		self.update_stages();
+		self.fresh = true;
 	}
 }
 
@@ -1530,7 +1521,7 @@ impl Fx {
 		fx.core.restart(sample_rate);
 	}
 
-	/// back to silence, the parameters kept (they glide from their defaults again)
+	/// back to silence, the parameters kept
 	pub fn reset(&mut self) {
 		self.core.restart(self.core.rate);
 	}
@@ -1650,6 +1641,15 @@ struct Ramps {
 	dfin: f32,
 	k: [f32; 7],
 	dk: [f32; 7],
+}
+
+/// the drive's shape at amount d: the knee's gain k (|u| = 1.5 at x = 7.5 .. 0.76), its makeup,
+/// the asymmetry b (even harmonics), the output of the asymmetry at x = 0 (taken off: no DC), and
+/// the saturated path's share (faded in)
+fn drive_shape(d: f32) -> [f32; 5] {
+	let k = 0.2 * exp2(3.3 * d);
+	let b = 0.3 * d;
+	[k, (1.0 + 0.3 * d) / k, b, b - 0.14814815 * b * b * b, fmin(d * 5.0, 1.0)]
 }
 
 fn limiter_gain(peak: f32) -> f32 {

@@ -25,7 +25,8 @@
  *   awva_fx_process(hot, in, l, r)     one block (l and r distinct; in may be either of them)
  *   awva_fx_set_param(hot, i, v)       a write by the one rule (NaN ignored, clamped, rounded unless
  *                                      continuous): 1 written, 0 not (NaN, no parameter i); every
- *                                      write is smoothed (~20 ms) by process
+ *                                      write is smoothed (~20 ms) by process, except before the
+ *                                      first block after init or reset: that block starts at them
  *   awva_fx_param(hot, i)              parameter i's value (0 for no parameter i)
  */
 #ifndef AWVA_FX_H_

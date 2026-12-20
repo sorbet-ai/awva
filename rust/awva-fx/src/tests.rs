@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
-//! The effects' checks: the port's renders (bit for bit the C++ fx.h it replaced), and the effect
+//! The effects' checks: the renders pinned (first the C++ fx.h's, bit for bit), and the effect
 //! contract (the parameters and their writes; random writes over loud noise and silence stay
 //! finite and bounded; silence in, silence out; reset keeps the parameters; instances are
 //! deterministic and independent).
@@ -132,40 +132,41 @@ fn fuzz(f: &mut Fx, _: usize, r: &mut Rng) {
 	}
 }
 
-/// the renders of the C++ fx.h this crate replaced (awva 1adc682, dsp/include/awva/fx.h through
-/// its adapter's x4 and x0.25, gcc -O2 -ffp-contract=off on x86-64): the same scenarios, the same
-/// hashes. Rust never contracts a multiply-add, so the board's renders are these too.
+/// the renders pinned: first those of the C++ fx.h this crate replaced (awva 1adc682,
+/// dsp/include/awva/fx.h through its adapter's x4 and x0.25, gcc -O2 -ffp-contract=off on x86-64),
+/// bit for bit; since then moved only by fixes that change the sound, each with its size in its
+/// commit. Rust never contracts a multiply-add, so the board's renders are these too.
 #[test]
-fn renders_are_the_cpp_fx_bit_for_bit() {
+fn renders_are_pinned() {
 	let scen: [(&str, u64, &dyn Fn() -> u64); 10] = [
 		("defaults", 0x4738b430d58e45b1, &|| run(&mut Owned::new(48000), 1200, 1, 0.5, |_, _, _| {}).0),
-		("all_on", 0xd3c63281a9bcb8d1, &|| {
+		("all_on", 0x4ef8723da9392e08, &|| {
 			let mut f = Owned::new(48000);
 			all_on(&mut f);
 			run(&mut f, 1200, 2, 0.9, |_, _, _| {}).0
 		}),
-		("fuzz", 0xe05eda3aaa9ffcae, &|| run(&mut Owned::new(48000), 3000, 3, 1.0, fuzz).0),
-		("rate_11025", 0x48eeb5a52c846e7f, &|| {
+		("fuzz", 0xb081ef332b7ba448, &|| run(&mut Owned::new(48000), 3000, 3, 1.0, fuzz).0),
+		("rate_11025", 0x894c32cfd9b6b5e9, &|| {
 			let mut f = Owned::new(11025);
 			all_on(&mut f);
 			run(&mut f, 400, 4, 0.5, |_, _, _| {}).0
 		}),
-		("rate_44100", 0x981d1d40eed2cba4, &|| {
+		("rate_44100", 0x1c03c50d2f9c59a0, &|| {
 			let mut f = Owned::new(44100);
 			all_on(&mut f);
 			run(&mut f, 400, 5, 0.5, |_, _, _| {}).0
 		}),
-		("rate_96000", 0x3f10ff1e7ee65ba0, &|| {
+		("rate_96000", 0xb8fadc34d9653e5f, &|| {
 			let mut f = Owned::new(96000);
 			all_on(&mut f);
 			run(&mut f, 400, 6, 0.5, |_, _, _| {}).0
 		}),
-		("rate_192000", 0xcbff31214dc27ece, &|| {
+		("rate_192000", 0x2ac100d4849e6ad1, &|| {
 			let mut f = Owned::new(192000);
 			all_on(&mut f);
 			run(&mut f, 400, 7, 0.5, |_, _, _| {}).0
 		}),
-		("delay_jumps", 0xfb72cfaecd915b1a, &|| {
+		("delay_jumps", 0x47ee89f83d9c3b3f, &|| {
 			let mut f = Owned::new(48000);
 			f.set_param(idx("dlmix"), 0.5);
 			f.set_param(idx("dlfb"), 0.8);
@@ -186,7 +187,7 @@ fn renders_are_the_cpp_fx_bit_for_bit() {
 			})
 			.0
 		}),
-		("bypass_reset", 0x395e56fc14b2259a, &|| {
+		("bypass_reset", 0x326f3f96b394d70c, &|| {
 			let mut f = Owned::new(48000);
 			all_on(&mut f);
 			run(&mut f, 1500, 9, 0.6, |f, b, _| {
@@ -210,7 +211,7 @@ fn renders_are_the_cpp_fx_bit_for_bit() {
 			})
 			.0
 		}),
-		("loud", 0x8670bf8edbbd74bc, &|| {
+		("loud", 0x0e85ab98880eaf5a, &|| {
 			let mut f = Owned::new(48000);
 			for (n, v) in [("drive", 1.0), ("level", 2.0), ("dlmix", 1.0), ("dlfb", 0.95), ("rvmix", 1.0), ("rvdecay", 15.0)] {
 				f.set_param(idx(n), v);
@@ -222,7 +223,7 @@ fn renders_are_the_cpp_fx_bit_for_bit() {
 	for (name, want, render) in scen {
 		let got = render();
 		if got != want {
-			wrong.push(std::format!("{name}: {got:#018x}, the C++ {want:#018x}"));
+			wrong.push(std::format!("{name}: {got:#018x}, pinned {want:#018x}"));
 		}
 	}
 	assert!(wrong.is_empty(), "{wrong:#?}");
@@ -409,4 +410,30 @@ fn the_c_abi_any_contents_any_thread_reads_in_place() {
 	}
 	stop.store(true, core::sync::atomic::Ordering::Relaxed);
 	assert!(reader.join().expect("the reader") > 0);
+}
+
+/// values written before the first block after init or reset take effect at once (nothing has
+/// played to glide from): a level of 0.25 is a quarter from the first sample, not a glide from 1
+#[test]
+fn values_written_before_the_first_block_take_effect_at_once() {
+	let (mut a, mut b) = (Owned::new(48000), Owned::new(48000));
+	for f in [&mut a, &mut b] {
+		f.set_param(idx("rvmix"), 0.0);
+		f.set_param(idx("chmix"), 0.0);
+	}
+	a.set_param(idx("level"), 0.25);
+	let mut r = Rng(21);
+	for k in 0..400 {
+		if k == 200 {
+			a.reset();
+			b.reset();
+		}
+		let input: [f32; BLOCK] = core::array::from_fn(|_| 0.5 * (2.0 * r.next() - 1.0));
+		let (mut la, mut ra, mut lb, mut rb) = ([0.0; BLOCK], [0.0; BLOCK], [0.0; BLOCK], [0.0; BLOCK]);
+		a.process(&input, &mut la, &mut ra);
+		b.process(&input, &mut lb, &mut rb);
+		for n in 0..BLOCK {
+			assert!(la[n] == 0.25 * lb[n] && ra[n] == 0.25 * rb[n], "block {k}, frame {n}: {} against {}", la[n], 0.25 * lb[n]);
+		}
+	}
 }
