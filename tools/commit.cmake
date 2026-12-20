@@ -8,8 +8,10 @@
 #       <version>  what the components report (nsc_desc.version) and packages are stamped with:
 #                  AWVA_VERSION when the build gives it (-DAWVA_VERSION=..., e.g. a container that
 #                  can't read the .git), else git describe --always --dirty, else "unknown"
-#   cmake -P tools/commit.cmake       prints "commit <commit>" and "reflog <HEAD's reflog>"
-#                                     (app/core/build.rs: the app's pin, built again after a commit)
+#   cmake -P tools/commit.cmake       prints "commit <commit>", "version <version>" and "reflog
+#                                     <HEAD's reflog>" (app/core/build.rs: the app's pin;
+#                                     rust/awva-component/build.rs: the components' version under
+#                                     plain cargo; both built again after a commit)
 set(AWVA_ROOT_DIR "${CMAKE_CURRENT_LIST_DIR}/.." CACHE INTERNAL "awva's checkout (tools/commit.cmake)")
 cmake_path(NORMAL_PATH AWVA_ROOT_DIR)
 
@@ -48,5 +50,6 @@ if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
   awva_commit(c v)
   _awva_git(log rev-parse --path-format=absolute --git-path logs/HEAD)
   execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "commit ${c}")
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "version ${v}")
   execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "reflog ${log}")
 endif()

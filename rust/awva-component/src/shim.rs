@@ -18,13 +18,10 @@ pub const MAX_RATE: i32 = 192_000;
 /// the most parameters an engine has (awva/preset.h MAX_PARAMS); "output" is one more
 pub const MAX_PARAMS: usize = 96;
 
-/// the version the components report (nsc_desc.version): AWVA_VERSION when the build gives it
-/// (git describe of awva, as the C++ components' NSC_VERSION), else "unknown"
+/// the version the components report (nsc_desc.version): tools/commit.cmake's (build.rs), the
+/// same under plain cargo as under CMake and as the C++ components' NSC_VERSION
 pub const VERSION: &CStr = {
-	const S: &str = match option_env!("AWVA_VERSION") {
-		Some(v) => v,
-		None => "unknown",
-	};
+	const S: &str = env!("AWVA_VERSION");
 	const B: [u8; S.len() + 1] = {
 		let mut b = [0u8; S.len() + 1];
 		let s = S.as_bytes();
@@ -946,6 +943,23 @@ mod tests {
 			} else {
 				assert_eq!(fourth, 0.5 * f32::MIN_POSITIVE);
 			}
+		}
+	}
+
+	/// a component built by plain cargo reports tools/commit.cmake's version, as the CMake build's
+	/// (git describe of awva's checkout; "unknown" only where git can't read it)
+	#[test]
+	fn the_version_is_awvas_git_describe_under_plain_cargo_too() {
+		if std::env::var_os("AWVA_VERSION").is_some() {
+			return; // (a version given: the build's)
+		}
+		let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+		let git = std::process::Command::new("git").arg("-C").arg(&root).args(["describe", "--always"]).output();
+		let described = git.ok().filter(|o| o.status.success() && root.join(".git").exists());
+		let v = VERSION.to_str().unwrap();
+		match described {
+			Some(o) => assert_eq!(v.trim_end_matches("-dirty"), std::string::String::from_utf8_lossy(&o.stdout).trim()),
+			None => assert_eq!(v, "unknown"),
 		}
 	}
 }
