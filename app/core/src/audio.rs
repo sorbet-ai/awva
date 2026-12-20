@@ -261,7 +261,8 @@ pub fn system_devices() -> Vec<ioq::ioq_device> {
 	v
 }
 
-/// what the device thread works with: the callback and its buffers (boxed: ioquay holds its address)
+/// what the device thread works with: the callback and its buffers (on the heap: ioquay holds its
+/// address)
 struct Ctx {
 	cb: Arc<dyn AudioCallback>,
 	l: Vec<f32>,
@@ -340,7 +341,9 @@ pub struct AudioOut {
 	pub config: AudioConfig,
 	fake: bool,
 	s: *mut ioq::ioq_stream,
-	ctx: Option<Box<Ctx>>,
+	/// the stream's Ctx (a raw pointer, never a Box: the device thread's reference to it must stay
+	/// valid while the AudioOut moves; null when no stream is open)
+	ctx: *mut Ctx,
 	failed: Option<AudioState>,
 	opened: Opened,
 	glitch_seq: u32,
@@ -348,7 +351,8 @@ pub struct AudioOut {
 	recoveries_base: u32,
 }
 
-// SAFETY: the stream handle is used from the UI thread only; ioquay's calls on it are thread-safe
+// SAFETY: the stream handle and the Ctx pointer are used from the UI thread only (the device thread
+// reaches the Ctx through the stream alone); ioquay's calls on a stream are thread-safe
 unsafe impl Send for AudioOut {}
 
 impl Drop for AudioOut {
@@ -373,7 +377,7 @@ impl AudioOut {
 			config: AudioConfig::default(),
 			fake: false,
 			s: std::ptr::null_mut(),
-			ctx: None,
+			ctx: std::ptr::null_mut(),
 			failed: None,
 			opened: Opened { missing: false, name: String::new() },
 			glitch_seq: 0,
@@ -458,9 +462,15 @@ impl AudioOut {
 		}
 		self.opened = Opened { missing, name };
 		self.glitch_seq = 0;
-		let mut ctx =
-			Box::new(Ctx { cb, l: vec![0.0; MAX_FRAMES], r: vec![0.0; MAX_FRAMES], tl: vec![0.0; MAX_FRAMES], tr: vec![0.0; MAX_FRAMES] });
-		let callbacks = ioq::ioq_callbacks { fn_: Some(fill), post: Some(post), packet: None, user: (&mut *ctx as *mut Ctx).cast() };
+		// (the device thread's from here on, through this pointer alone: freed once the stream is closed)
+		self.ctx = Box::into_raw(Box::new(Ctx {
+			cb,
+			l: vec![0.0; MAX_FRAMES],
+			r: vec![0.0; MAX_FRAMES],
+			tl: vec![0.0; MAX_FRAMES],
+			tr: vec![0.0; MAX_FRAMES],
+		}));
+		let callbacks = ioq::ioq_callbacks { fn_: Some(fill), post: Some(post), packet: None, user: self.ctx.cast() };
 		// SAFETY: the config and callbacks are valid; ctx outlives the stream (closed in stop())
 		#[cfg(feature = "testing")]
 		let s = unsafe { ioq::ioq_test_stream_open(&c, &callbacks, &test) };
@@ -468,8 +478,8 @@ impl AudioOut {
 		#[cfg(not(feature = "testing"))]
 		let s = unsafe { ioq::ioq_stream_open(&c, &callbacks) };
 		self.s = s;
-		self.ctx = Some(ctx);
 		if self.s.is_null() {
+			self.stop();
 			return false;
 		}
 		// (the events from now on)
@@ -518,17 +528,19 @@ impl AudioOut {
 	}
 
 	pub fn stop(&mut self) {
-		if self.s.is_null() {
-			self.ctx = None;
-			return;
+		if !self.s.is_null() {
+			let st = self.status();
+			self.glitches_base += st.glitches;
+			self.recoveries_base += st.recoveries;
+			// SAFETY: our open stream; it calls back no more once closed
+			unsafe { ioq::ioq_stream_close(self.s) };
+			self.s = std::ptr::null_mut();
 		}
-		let st = self.status();
-		self.glitches_base += st.glitches;
-		self.recoveries_base += st.recoveries;
-		// SAFETY: our open stream; it calls back no more once closed
-		unsafe { ioq::ioq_stream_close(self.s) };
-		self.s = std::ptr::null_mut();
-		self.ctx = None;
+		if !self.ctx.is_null() {
+			// SAFETY: open()'s Box::into_raw; no stream calls back with it any more
+			drop(unsafe { Box::from_raw(self.ctx) });
+			self.ctx = std::ptr::null_mut();
+		}
 	}
 
 	fn status(&self) -> ioq::ioq_stream_status {
