@@ -15,7 +15,8 @@ use core::ffi::{CStr, c_char, c_void};
 /// the sample rates a component takes: from its engine's min_rate to MAX_RATE (shim.h)
 pub const MIN_RATE: i32 = 11025;
 pub const MAX_RATE: i32 = 192_000;
-pub use crate::published::MAX_PARAMS;
+/// the most parameters an engine has (awva/preset.h MAX_PARAMS); "output" is one more
+pub const MAX_PARAMS: usize = 96;
 
 /// the version the components report (nsc_desc.version): AWVA_VERSION when the build gives it
 /// (git describe of awva, as the C++ components' NSC_VERSION), else "unknown"
@@ -132,12 +133,13 @@ pub type FullMidi = crate::midi::timed::TimedMidi<1024, 64, { 2 * 1024 + 64 }, 5
 #[cfg(feature = "pc")]
 pub type PackageMidi = crate::midi::timed::TimedMidi<256, 16, { 2 * 256 + 16 }, 256>;
 
-/// The hot region: the component's state (shim.h State). Two parts, never one reference over
-/// both: what the audio thread's calls own (`*mut` state), and what any thread reads (`const`
-/// state: published.rs), which those calls publish after each change.
+/// The hot region: the component's state (shim.h: Pub, then Own). Two parts, never one reference
+/// over both: what the audio thread's calls own (`*mut` state), and what any thread reads (`const`
+/// state: published.rs, N values: the engine's parameters, then "output"), which those calls
+/// publish after each change.
 #[repr(C)]
-pub struct State<E, M> {
-	published: Published,
+pub struct State<E, M, const N: usize> {
+	published: Published<N>,
 	own: Own<E, M>,
 }
 
@@ -156,15 +158,25 @@ struct Own<E, M> {
 	/// frames rendered by process()
 	frame: u64,
 	sample_rate: i32,
-	/// the parameters after init(): what a preset that lacks one gives it
-	defaults: [f32; MAX_PARAMS],
 	keep_denormals: i32,
 	engine: E,
 }
 
-impl<E: Engine, M: Midi> State<E, M> {
+impl<E: Engine, M: Midi, const N: usize> State<E, M, N> {
 	const NP: usize = E::PARAMS.len();
+	/// the parameters' declared defaults, their values after init(): what a preset that lacks one
+	/// gives it
+	const DEFAULTS: [f32; N] = {
+		let mut d = [OUTPUT.def; N];
+		let mut i = 0;
+		while i < E::PARAMS.len() {
+			d[i] = E::PARAMS[i].def;
+			i += 1;
+		}
+		d
+	};
 	const CHECKS: () = {
+		assert!(N == E::PARAMS.len() + 1, "N: the engine's parameters, then output");
 		assert!(E::PARAMS.len() <= MAX_PARAMS, "at most MAX_PARAMS parameters");
 		assert!(core::mem::align_of::<Self>() <= 64, "the regions are 64-byte aligned");
 		assert!(E::INFO.max_voices >= 1 && E::INFO.max_voices <= 16, "16 voices at most");
@@ -181,8 +193,8 @@ impl<E: Engine, M: Midi> State<E, M> {
 /// # Safety
 /// p is the hot region init() set up (or zero-filled memory, before init()); the audio thread's.
 #[inline(always)]
-unsafe fn parts<'a, E, M>(p: *mut c_void) -> (&'a mut Own<E, M>, &'a Published) {
-	let p = p as *mut State<E, M>;
+unsafe fn parts<'a, E, M, const N: usize>(p: *mut c_void) -> (&'a mut Own<E, M>, &'a Published<N>) {
+	let p = p as *mut State<E, M, N>;
 	unsafe { (&mut (*p).own, &(*p).published) } // (places through the pointer: no reference to the whole)
 }
 /// A read, from any thread: the published part only
@@ -190,13 +202,13 @@ unsafe fn parts<'a, E, M>(p: *mut c_void) -> (&'a mut Own<E, M>, &'a Published) 
 /// # Safety
 /// p is an instance's hot region (init() done).
 #[inline(always)]
-unsafe fn published<'a, E, M>(p: *const c_void) -> &'a Published {
-	unsafe { &(*(p as *const State<E, M>)).published }
+unsafe fn published<'a, E, M, const N: usize>(p: *const c_void) -> &'a Published<N> {
+	unsafe { &(*(p as *const State<E, M, N>)).published }
 }
 
 /// every value and the preset as the engine has them now, and the heroes (None: none
 /// from a file), as one change
-fn publish_sound<E: Engine, M>(s: &Own<E, M>, p: &Published, heroes: Option<&[u8]>) {
+fn publish_sound<E: Engine, M, const N: usize>(s: &Own<E, M>, p: &Published<N>, heroes: Option<&[u8]>) {
 	let w = p.write();
 	for i in 0..E::PARAMS.len() {
 		w.value(i, s.engine.param(i));
@@ -303,8 +315,12 @@ const fn region<T>() -> u32 {
 }
 
 /// the descriptor (shim.h make_desc)
-pub const fn desc<E: Engine, M: Midi>(params: &'static [NscParam], presets: &'static [NscPreset], uid: &'static CStr) -> NscDesc {
-	let () = State::<E, M>::CHECKS;
+pub const fn desc<E: Engine, M: Midi, const N: usize>(
+	params: &'static [NscParam],
+	presets: &'static [NscPreset],
+	uid: &'static CStr,
+) -> NscDesc {
+	let () = State::<E, M, N>::CHECKS;
 	let i = &E::INFO;
 	NscDesc {
 		magic: NSC_MAGIC,
@@ -327,7 +343,7 @@ pub const fn desc<E: Engine, M: Midi>(params: &'static [NscParam], presets: &'st
 		tail_seconds: i.tail_seconds,
 		min_rate: i.min_rate,
 		max_rate: MAX_RATE,
-		hot_bytes: region::<State<E, M>>(),
+		hot_bytes: region::<State<E, M, N>>(),
 		stream_bytes: region::<E::Stream>(),
 		bulk_bytes: region::<E::Bulk>(),
 		num_params: params.len() as i32,
@@ -343,25 +359,25 @@ pub const fn desc<E: Engine, M: Midi>(params: &'static [NscParam], presets: &'st
 }
 
 /// the component (shim.h component_)
-pub const fn component<E: Engine, M: Midi>(desc: &'static NscDesc) -> NscComponent {
+pub const fn component<E: Engine, M: Midi, const N: usize>(desc: &'static NscDesc) -> NscComponent {
 	NscComponent {
 		desc,
-		init: init::<E, M>,
-		reset: reset::<E, M>,
-		mode: mode::<E, M>,
-		process: process::<E, M>,
-		process_voices: process_voices::<E, M>,
-		active_voices: active_voices::<E, M>,
-		ended: ended::<E, M>,
-		voices: voices::<E, M>,
-		preset: preset::<E, M>,
-		set_preset: set_preset::<E, M>,
-		param: param_value::<E, M>,
-		set_param: set_param::<E, M>,
+		init: init::<E, M, N>,
+		reset: reset::<E, M, N>,
+		mode: mode::<E, M, N>,
+		process: process::<E, M, N>,
+		process_voices: process_voices::<E, M, N>,
+		active_voices: active_voices::<E, M, N>,
+		ended: ended::<E, M, N>,
+		voices: voices::<E, M, N>,
+		preset: preset::<E, M, N>,
+		set_preset: set_preset::<E, M, N>,
+		param: param_value::<E, M, N>,
+		set_param: set_param::<E, M, N>,
 		param_index: param_index::<E>,
-		load_preset: load_preset::<E, M>,
-		save_preset: save_preset::<E, M>,
-		load_values: load_values::<E, M>,
+		load_preset: load_preset::<E, M, N>,
+		save_preset: save_preset::<E, M, N>,
+		load_values: load_values::<E, M, N>,
 	}
 }
 
@@ -372,7 +388,8 @@ macro_rules! nsc_tables {
 	($E:ty, $id:literal) => {
 		pub mod nsc_tables {
 			use super::*;
-			const NP: usize = <$E as $crate::engine::Engine>::PARAMS.len() + 1;
+			/// the values: the engine's parameters, then output
+			pub const NP: usize = <$E as $crate::engine::Engine>::PARAMS.len() + 1;
 			const NPR: usize = {
 				let n = <$E as $crate::engine::Engine>::PRESETS.len();
 				if n > 0 { n } else { 1 }
@@ -397,8 +414,9 @@ macro_rules! nsc_component {
 		#[allow(non_upper_case_globals)]
 		#[unsafe(no_mangle)]
 		pub static $sym: $crate::abi::NscComponent = {
-			static DESC: $crate::abi::NscDesc = $crate::shim::desc::<$E, $M>(&nsc_tables::PARAMS, &nsc_tables::PRESETS, nsc_tables::UID);
-			$crate::shim::component::<$E, $M>(&DESC)
+			static DESC: $crate::abi::NscDesc =
+				$crate::shim::desc::<$E, $M, { nsc_tables::NP }>(&nsc_tables::PARAMS, &nsc_tables::PRESETS, nsc_tables::UID);
+			$crate::shim::component::<$E, $M, { nsc_tables::NP }>(&DESC)
 		};
 	};
 }
@@ -407,7 +425,12 @@ macro_rules! nsc_component {
 
 /// 0; -1: a configuration it can't run (a rate, a control rate or a voice count out of range:
 /// nothing done)
-unsafe extern "C" fn init<E: Engine, M: Midi>(state: *mut c_void, stream: *mut c_void, bulk: *mut c_void, c: *const NscConfig) -> i32 {
+unsafe extern "C" fn init<E: Engine, M: Midi, const N: usize>(
+	state: *mut c_void,
+	stream: *mut c_void,
+	bulk: *mut c_void,
+	c: *const NscConfig,
+) -> i32 {
 	if c.is_null() {
 		return -1;
 	}
@@ -417,7 +440,7 @@ unsafe extern "C" fn init<E: Engine, M: Midi>(state: *mut c_void, stream: *mut c
 		return -1;
 	}
 	// in place: the region is zero-filled (or this component's state); every field written
-	let (s, p) = unsafe { parts::<E, M>(state) };
+	let (s, p) = unsafe { parts::<E, M, N>(state) };
 	s.midi.init(sr, hz, nv, E::INFO.mono);
 	s.buf = [0.0; BLOCK];
 	s.pos = BLOCK as i32;
@@ -425,17 +448,13 @@ unsafe extern "C" fn init<E: Engine, M: Midi>(state: *mut c_void, stream: *mut c
 	s.g = INSTRUMENT_AT_REST;
 	s.frame = 0;
 	s.sample_rate = sr;
-	s.defaults = [0.0; MAX_PARAMS];
 	s.keep_denormals = 0;
 	// the engine from zeros, as the C++ shim value-initializes it
 	unsafe { core::ptr::write_bytes(&mut s.engine as *mut E, 0, 1) };
 	s.engine.init(stream as *mut E::Stream, bulk as *mut E::Bulk, sr, nv as usize);
-	for i in 0..State::<E, M>::NP {
-		s.defaults[i] = s.engine.param(i);
-	}
 	publish_sound(s, p, None);
 	let w = p.write();
-	w.value(State::<E, M>::NP, 1.0); // (output)
+	w.value(State::<E, M, N>::NP, 1.0); // (output)
 	w.voices(nv);
 	drop(w);
 	p.set_active(s.engine.active_voices());
@@ -443,8 +462,8 @@ unsafe extern "C" fn init<E: Engine, M: Midi>(state: *mut c_void, stream: *mut c
 }
 
 /// silence, the parameters and the preset kept; the notes' ids end
-unsafe extern "C" fn reset<E: Engine, M: Midi>(state: *mut c_void) {
-	let (s, p) = unsafe { parts::<E, M>(state) };
+unsafe extern "C" fn reset<E: Engine, M: Midi, const N: usize>(state: *mut c_void) {
+	let (s, p) = unsafe { parts::<E, M, N>(state) };
 	s.midi.reset(); // (afresh, mono kept; the notes' ids end: ended() hands them out)
 	s.g = INSTRUMENT_AT_REST;
 	s.frame = 0;
@@ -454,8 +473,8 @@ unsafe extern "C" fn reset<E: Engine, M: Midi>(state: *mut c_void) {
 	p.set_active(s.engine.active_voices());
 }
 
-unsafe extern "C" fn mode<E: Engine, M: Midi>(state: *mut c_void, which: i32, value: i32) -> i32 {
-	let (s, _) = unsafe { parts::<E, M>(state) };
+unsafe extern "C" fn mode<E: Engine, M: Midi, const N: usize>(state: *mut c_void, which: i32, value: i32) -> i32 {
+	let (s, _) = unsafe { parts::<E, M, N>(state) };
 	if which == NSC_MODE_MONO {
 		if M::EMBEDDED {
 			return 0;
@@ -505,7 +524,13 @@ fn render<E: Engine>(e: &mut E, vc: &[NoteControls], g: &InstrumentControls, out
 }
 
 /// frames of output: the events at their frames, the engine's blocks rendered as they are due
-unsafe extern "C" fn process<E: Engine, M: Midi>(state: *mut c_void, frames: i32, ev: *const NscEvent, n: i32, out: *const *mut f32) {
+unsafe extern "C" fn process<E: Engine, M: Midi, const N: usize>(
+	state: *mut c_void,
+	frames: i32,
+	ev: *const NscEvent,
+	n: i32,
+	out: *const *mut f32,
+) {
 	let frames = frames.max(0) as usize;
 	// (no frames: the output isn't touched, its pointers may be anything)
 	let out0: &mut [f32] = if frames > 0 { unsafe { core::slice::from_raw_parts_mut(*out, frames) } } else { &mut [] };
@@ -514,9 +539,9 @@ unsafe extern "C" fn process<E: Engine, M: Midi>(state: *mut c_void, frames: i32
 		out0.fill(0.0);
 		return;
 	}
-	let (s, p) = unsafe { parts::<E, M>(state) };
+	let (s, p) = unsafe { parts::<E, M, N>(state) };
 	let _fp = fp_mode(s.keep_denormals);
-	let output = p.value(State::<E, M>::NP);
+	let output = p.value(State::<E, M, N>::NP);
 	let events: &[NscEvent] = if n > 0 && !ev.is_null() { unsafe { core::slice::from_raw_parts(ev, n as usize) } } else { &[] };
 	for e in events {
 		// (a late event, before this call: at its own frame, whose step hasn't run yet)
@@ -547,65 +572,65 @@ unsafe extern "C" fn process<E: Engine, M: Midi>(state: *mut c_void, frames: i32
 }
 
 /// one block of the host's own voices (an embedded host's way in)
-unsafe extern "C" fn process_voices<E: Engine, M: Midi>(
+unsafe extern "C" fn process_voices<E: Engine, M: Midi, const N: usize>(
 	state: *mut c_void,
 	vc: *const NscVoice,
 	g: *const NscGlobals,
 	out: *const *mut f32,
 ) {
-	let (s, p) = unsafe { parts::<E, M>(state) };
+	let (s, p) = unsafe { parts::<E, M, N>(state) };
 	let _fp = fp_mode(s.keep_denormals);
 	let vc = unsafe { core::slice::from_raw_parts(vc, s.engine.voices()) };
 	let out0 = unsafe { &mut *(*out as *mut [f32; BLOCK]) };
 	render(&mut s.engine, vc, unsafe { &*g }, out0);
-	level(p.value(State::<E, M>::NP), out0);
+	level(p.value(State::<E, M, N>::NP), out0);
 	p.set_active(s.engine.active_voices());
 }
 
 // The reads (const state, any thread): the published part (published.rs)
 
-unsafe extern "C" fn active_voices<E: Engine, M: Midi>(state: *const c_void) -> i32 {
-	unsafe { published::<E, M>(state) }.active()
+unsafe extern "C" fn active_voices<E: Engine, M: Midi, const N: usize>(state: *const c_void) -> i32 {
+	unsafe { published::<E, M, N>(state) }.active()
 }
 
 /// the host's note ids of the notes that ended
-unsafe extern "C" fn ended<E: Engine, M: Midi>(state: *mut c_void, ids: *mut i32, max: i32) -> i32 {
+unsafe extern "C" fn ended<E: Engine, M: Midi, const N: usize>(state: *mut c_void, ids: *mut i32, max: i32) -> i32 {
 	if M::EMBEDDED || max <= 0 || ids.is_null() {
 		return 0;
 	}
-	let (s, _) = unsafe { parts::<E, M>(state) };
+	let (s, _) = unsafe { parts::<E, M, N>(state) };
 	let tail = (E::INFO.tail_seconds as f64 * s.sample_rate as f64) as u64;
 	let idle = s.engine.active_voices() == 0;
 	let ids = unsafe { core::slice::from_raw_parts_mut(ids, max as usize) };
 	s.midi.ended(ids, tail, idle)
 }
 
-unsafe extern "C" fn voices<E: Engine, M: Midi>(state: *const c_void) -> i32 {
-	unsafe { published::<E, M>(state) }.voices()
+unsafe extern "C" fn voices<E: Engine, M: Midi, const N: usize>(state: *const c_void) -> i32 {
+	unsafe { published::<E, M, N>(state) }.voices()
 }
 
-unsafe extern "C" fn preset<E: Engine, M: Midi>(state: *const c_void) -> i32 {
-	unsafe { published::<E, M>(state) }.preset()
+unsafe extern "C" fn preset<E: Engine, M: Midi, const N: usize>(state: *const c_void) -> i32 {
+	unsafe { published::<E, M, N>(state) }.preset()
 }
 
-unsafe extern "C" fn set_preset<E: Engine, M: Midi>(state: *mut c_void, i: i32) {
-	let (s, p) = unsafe { parts::<E, M>(state) };
+unsafe extern "C" fn set_preset<E: Engine, M: Midi, const N: usize>(state: *mut c_void, i: i32) {
+	let (s, p) = unsafe { parts::<E, M, N>(state) };
 	s.engine.set_preset(i);
 	publish_sound(s, p, None); // (a factory preset's heroes are its own)
 }
 
 /// parameter i's value (the engine's, then output; 0 for no such index)
-unsafe extern "C" fn param_value<E: Engine, M: Midi>(state: *const c_void, i: i32) -> f32 {
+unsafe extern "C" fn param_value<E: Engine, M: Midi, const N: usize>(state: *const c_void, i: i32) -> f32 {
 	match usize::try_from(i) {
-		Ok(i) if i <= State::<E, M>::NP => unsafe { published::<E, M>(state) }.value(i),
+		Ok(i) if i <= State::<E, M, N>::NP => unsafe { published::<E, M, N>(state) }.value(i),
 		_ => 0.0,
 	}
 }
 
 /// the write rule (params.h write_param): NaN ignored, clamped, steps rounded
-unsafe extern "C" fn set_param<E: Engine, M: Midi>(state: *mut c_void, i: i32, v: f32) -> i32 {
-	let (s, p) = unsafe { parts::<E, M>(state) };
-	let np = State::<E, M>::NP;
+unsafe extern "C" fn set_param<E: Engine, M: Midi, const N: usize>(state: *mut c_void, i: i32, v: f32) -> i32 {
+	let (s, p) = unsafe { parts::<E, M, N>(state) };
+	let np = State::<E, M, N>::NP;
 	let Ok(i) = usize::try_from(i) else { return 0 };
 	if i > np || v.is_nan() {
 		return 0;
@@ -631,16 +656,15 @@ unsafe extern "C" fn param_index<E: Engine>(id: u32) -> i32 {
 }
 
 /// every engine parameter's value at once, as a preset gives them (preset.h resolve's rule)
-unsafe extern "C" fn load_values<E: Engine, M: Midi>(state: *mut c_void, values: *const f32, count: i32) -> i32 {
-	let (s, p) = unsafe { parts::<E, M>(state) };
-	let np = State::<E, M>::NP;
+unsafe extern "C" fn load_values<E: Engine, M: Midi, const N: usize>(state: *mut c_void, values: *const f32, count: i32) -> i32 {
+	let (s, p) = unsafe { parts::<E, M, N>(state) };
+	let np = State::<E, M, N>::NP;
 	if values.is_null() || count != np as i32 {
 		return 0;
 	}
 	let values = unsafe { core::slice::from_raw_parts(values, np) };
-	let mut v = [0.0f32; MAX_PARAMS];
+	let mut v = State::<E, M, N>::DEFAULTS;
 	for i in 0..np {
-		v[i] = s.defaults[i];
 		if !values[i].is_nan() {
 			let _ = write_param(&E::PARAMS[i], &mut v[i], values[i]);
 		}
@@ -654,7 +678,7 @@ const EMBEDDED_NO_PRESETS: &CStr = c"no preset files in an embedded component (l
 
 /// a preset by name (awva/preset.h resolve); refused with nothing changed when it isn't one
 #[allow(clippy::extra_unused_type_parameters)] // (E: the PC's preset files)
-unsafe extern "C" fn load_preset<E: Engine, M: Midi>(
+unsafe extern "C" fn load_preset<E: Engine, M: Midi, const N: usize>(
 	state: *mut c_void,
 	json: *const c_char,
 	length: u32,
@@ -666,10 +690,10 @@ unsafe extern "C" fn load_preset<E: Engine, M: Midi>(
 	} else {
 		#[cfg(feature = "pc")]
 		{
-			let (s, p) = unsafe { parts::<E, M>(state) };
+			let (s, p) = unsafe { parts::<E, M, N>(state) };
 			let text: Option<&[u8]> =
 				if json.is_null() { None } else { Some(unsafe { core::slice::from_raw_parts(json as *const u8, length as usize) }) };
-			pc_presets::load::<E, M>(s, p, text, &mut r);
+			pc_presets::load::<E, M, N>(s, p, text, &mut r);
 		}
 	}
 	#[cfg(not(feature = "pc"))]
@@ -682,16 +706,21 @@ unsafe extern "C" fn load_preset<E: Engine, M: Midi>(
 
 /// the current values as a preset (awva-preset/1 JSON), its length; 0 if it didn't fit
 #[allow(clippy::extra_unused_type_parameters)] // (E: the PC's preset files)
-unsafe extern "C" fn save_preset<E: Engine, M: Midi>(state: *const c_void, title: *const c_char, out: *mut c_char, capacity: u32) -> u32 {
+unsafe extern "C" fn save_preset<E: Engine, M: Midi, const N: usize>(
+	state: *const c_void,
+	title: *const c_char,
+	out: *mut c_char,
+	capacity: u32,
+) -> u32 {
 	if M::EMBEDDED || out.is_null() || capacity == 0 {
 		return 0;
 	}
 	#[cfg(feature = "pc")]
 	{
-		let p = unsafe { published::<E, M>(state) };
+		let p = unsafe { published::<E, M, N>(state) };
 		let title = if title.is_null() { c"" } else { unsafe { CStr::from_ptr(title) } };
 		let out = unsafe { core::slice::from_raw_parts_mut(out as *mut u8, capacity as usize) };
-		pc_presets::save::<E>(p, title, out)
+		pc_presets::save::<E, N>(p, title, out)
 	}
 	#[cfg(not(feature = "pc"))]
 	{
@@ -706,8 +735,13 @@ mod pc_presets {
 	use crate::engine::heroes_of;
 	use crate::preset::{self, Error, Preset, Resolved};
 
-	pub(super) fn load<E: Engine, M: Midi>(s: &mut Own<E, M>, pb: &Published, json: Option<&[u8]>, r: &mut NscPresetReport) {
-		let np = State::<E, M>::NP;
+	pub(super) fn load<E: Engine, M: Midi, const N: usize>(
+		s: &mut Own<E, M>,
+		pb: &Published<N>,
+		json: Option<&[u8]>,
+		r: &mut NscPresetReport,
+	) {
+		let np = State::<E, M, N>::NP;
 		let mut p = Preset::new();
 		let err = match json {
 			Some(j) => preset::read(j, &mut p),
@@ -717,9 +751,10 @@ mod pc_presets {
 			r.error = preset::error_name(err).as_ptr();
 			return;
 		}
-		let mut values = [0.0f32; MAX_PARAMS];
+		let mut values = [0.0f32; N];
 		let mut res = Resolved::new();
-		preset::resolve(&p, E::INFO.name.to_bytes(), preset_hash::<E>(), E::PARAMS, &s.defaults[..np], &mut values[..np], &mut res);
+		let defaults = &State::<E, M, N>::DEFAULTS[..np];
+		preset::resolve(&p, E::INFO.name.to_bytes(), preset_hash::<E>(), E::PARAMS, defaults, &mut values[..np], &mut res);
 		if res.refused {
 			r.error = c"another engine's preset".as_ptr();
 			return;
@@ -752,8 +787,8 @@ mod pc_presets {
 	}
 
 	/// the published sound (one moment of it) as a preset file
-	pub(super) fn save<E: Engine>(pb: &Published, title: &CStr, out: &mut [u8]) -> u32 {
-		let now = pb.snapshot(E::PARAMS.len());
+	pub(super) fn save<E: Engine, const N: usize>(pb: &Published<N>, title: &CStr, out: &mut [u8]) -> u32 {
+		let now = pb.snapshot();
 		let mut p = Preset::new();
 		p.engine.set(E::INFO.name.to_bytes());
 		p.version.set(VERSION.to_bytes());
@@ -777,5 +812,140 @@ mod pc_presets {
 			p.add_param(d.name.to_bytes(), v);
 		}
 		preset::write(&p, out) as u32
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	extern crate std;
+	use super::*;
+	use crate::engine::EngineInfo;
+	use awva_dsp::{ParamKind, ParamText};
+
+	/// an engine of two parameters and one number of state, halved each block (its output)
+	struct Tiny {
+		p: [f32; 2],
+		x: f32,
+	}
+	const TEXT: ParamText = ParamText { label: c"x", hover: c"x", icon: c"level" };
+	// SAFETY: plain numbers: zeroed memory is a value
+	unsafe impl Engine for Tiny {
+		const INFO: EngineInfo = EngineInfo {
+			name: c"tiny",
+			title: None,
+			short_name: c"tiny",
+			summary: c"a test engine",
+			inputs: 0,
+			max_voices: 1,
+			tail_seconds: 0.0,
+			cost: 1.0,
+			led: 0x102030,
+			mono: MonoFamily::Glide,
+			heroes: [None; 8],
+			min_rate: MIN_RATE,
+		};
+		const PARAMS: &'static [ParamDesc] = &[
+			ParamDesc { name: c"a", group: c"g", min: 0.0, max: 1.0, kind: ParamKind::Continuous, def: 0.25, text: TEXT },
+			ParamDesc { name: c"b", group: c"g", min: 0.0, max: 1.0, kind: ParamKind::Continuous, def: 0.5, text: TEXT },
+		];
+		type Stream = ();
+		type Bulk = ();
+		fn init(&mut self, _: *mut (), _: *mut (), _: i32, _: usize) {
+			self.p = [0.25, 0.5];
+			self.x = 32.0 * f32::MIN_POSITIVE;
+		}
+		fn reset(&mut self) {}
+		fn process(&mut self, _: &[NoteControls], _: &InstrumentControls, out: &mut [f32; BLOCK]) {
+			self.x *= 0.5;
+			out.fill(self.x);
+		}
+		fn active_voices(&self) -> i32 {
+			0
+		}
+		fn voices(&self) -> usize {
+			1
+		}
+		fn param(&self, i: usize) -> f32 {
+			self.p[i]
+		}
+		fn param_mut(&mut self, i: usize) -> &mut f32 {
+			&mut self.p[i]
+		}
+	}
+	crate::nsc_tables!(Tiny, "tiny");
+	crate::nsc_component!(Tiny, awva_tiny_embedded, NoMidi);
+
+	#[repr(C, align(64))]
+	struct Hot([u8; 4096]);
+
+	fn init(hot: &mut Hot, rate: i32) {
+		let c = NscConfig { sample_rate: rate, control_hz: 0, voices: 1 };
+		let none = core::ptr::null_mut();
+		assert_eq!(unsafe { (awva_tiny_embedded.init)(hot.0.as_mut_ptr() as *mut c_void, none, none, &c) }, 0);
+	}
+
+	#[test]
+	fn the_hot_region_holds_the_engines_parameters_not_the_most_an_engine_may_have() {
+		let d = unsafe { &*awva_tiny_embedded.desc };
+		// the engine, the block, the controls and the counters, and 3 published values (2 and output)
+		let own = core::mem::size_of::<Own<Tiny, NoMidi>>();
+		assert!((d.hot_bytes as usize) <= own + 64, "hot_bytes {} for an engine of 2 parameters (its own part {own})", d.hot_bytes);
+	}
+
+	#[test]
+	fn init_again_keeps_the_published_count_going_forward_and_a_missing_value_is_its_default() {
+		let mut hot = std::boxed::Box::new(Hot([0; 4096]));
+		init(&mut hot, 48000);
+		let state = hot.0.as_mut_ptr() as *mut c_void;
+		assert_eq!(unsafe { (awva_tiny_embedded.set_param)(state, 0, 1.0) }, 1);
+		let count = |hot: &Hot| u32::from_ne_bytes(hot.0[..4].try_into().unwrap());
+		let before = count(&hot);
+		init(&mut hot, 44100);
+		assert!(count(&hot) > before && count(&hot).is_multiple_of(2));
+		let state = hot.0.as_mut_ptr() as *mut c_void;
+		assert_eq!(unsafe { (awva_tiny_embedded.param)(state, 0) }, 0.25);
+		assert_eq!(unsafe { (awva_tiny_embedded.load_values)(state, [1.0, f32::NAN].as_ptr(), 2) }, 1);
+		assert_eq!(unsafe { (awva_tiny_embedded.param)(state, 1) }, 0.5); // (NaN: the default)
+		assert_eq!(unsafe { (awva_tiny_embedded.param)(state, 0) }, 1.0);
+	}
+
+	/// The subnormal flush (denormals.rs) is two asm blocks around the engine's own code, which
+	/// stdarch calls undefined (the compiler may move float operations across them). Kept, by the
+	/// argument in denormals.rs; this pins what the build does: the engine's arithmetic inside a
+	/// call is flushed, NSC_MODE_KEEP_DENORMALS's is not, and the host's mode is back after each.
+	#[test]
+	#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+	fn the_engines_arithmetic_in_a_call_is_flushed_and_the_hosts_mode_is_back_after() {
+		let host_ieee = || core::hint::black_box(f32::MIN_POSITIVE) * core::hint::black_box(0.5f32) > 0.0;
+		for keep in [0, 1] {
+			let mut hot = std::boxed::Box::new(Hot([0; 4096]));
+			init(&mut hot, 48000);
+			let state = hot.0.as_mut_ptr() as *mut c_void;
+			assert_eq!(unsafe { (awva_tiny_embedded.mode)(state, NSC_MODE_KEEP_DENORMALS, keep) }, 1);
+			let vc = [awva_dsp::NOTE_AT_REST; 1];
+			let mut out = [1.0f32; BLOCK];
+			let mut block = || {
+				let outs = [out.as_mut_ptr()];
+				unsafe {
+					(awva_tiny_embedded.process_voices)(
+						state,
+						vc.as_ptr() as *const NscVoice,
+						&INSTRUMENT_AT_REST as *const _ as *const NscGlobals,
+						outs.as_ptr(),
+					)
+				};
+				assert!(host_ieee(), "the host's mode after the call");
+				out[0] // (the engine's x, then OUTPUT_SCALE: x / 4)
+			};
+			assert_eq!(block(), 4.0 * f32::MIN_POSITIVE);
+			assert_eq!(block(), 2.0 * f32::MIN_POSITIVE);
+			assert_eq!(block(), f32::MIN_POSITIVE);
+			let fourth = block(); // (half the smallest normal: a subnormal, or 0 flushed)
+			if keep == 0 {
+				assert_eq!(fourth, 0.0);
+			} else {
+				assert_eq!(fourth, 0.5 * f32::MIN_POSITIVE);
+			}
+		}
 	}
 }

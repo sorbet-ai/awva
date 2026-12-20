@@ -3,6 +3,23 @@
 //! Subnormals flushed to zero for a scope (component/include/nsc/no_denormals.h): on x86-64 the
 //! MXCSR's FTZ and DAZ, on AArch64 the FPCR's FZ; the host's mode restored when the scope ends.
 //! 32-bit Arm keeps its mode (the board's arithmetic is what it is).
+//!
+//! A deviation, kept on purpose: stdarch calls a change of the mode around Rust code undefined (the
+//! compiler assumes the default mode, and may move float operations across the two asm blocks).
+//! What that can change here, and why it is kept:
+//! - The asm blocks aren't `nomem`/`pure`: no load or store moves across them. Every float the
+//!   engine computes starts from a load of its state (the host's region, behind a raw pointer)
+//!   after the first block, and ends in a store (the state, the host's output) before the second,
+//!   so only arithmetic on constants can run outside the scope, folded or hoisted in the default
+//!   mode. That differs from the flushed mode only where a result is subnormal (|x| < 2^-126), a
+//!   value no one hears.
+//! - The alternative, every engine flushing its own decaying states, is a change to every engine
+//!   and its tails' samples (the components are bit for bit the engines linked in), for no audible
+//!   difference; the C++ components (no_denormals.h) do the same as here.
+//!
+//! The build's behaviour is pinned by the tests: shim.rs `the_engines_arithmetic_in_a_call_is_
+//! flushed_and_the_hosts_mode_is_back_after` (a call's arithmetic flushed, kept in
+//! NSC_MODE_KEEP_DENORMALS, the host's mode back after), and the golden renders' hashes.
 
 pub struct ScopedNoDenormals {
 	#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]

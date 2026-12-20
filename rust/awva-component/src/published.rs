@@ -11,16 +11,14 @@ use crate::abi::NSC_MAX_HEROES;
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use core::sync::atomic::{AtomicI32, AtomicU8, AtomicU32, fence};
 
-/// the most parameters an engine has (awva/preset.h MAX_PARAMS); "output" is one more
-pub const MAX_PARAMS: usize = 96;
-
-/// The published part of the hot region (zeroed memory is a valid one: init() writes it all)
+/// The published part of the hot region, of N values (the engine's parameters, then "output");
+/// zeroed memory is a valid one: init() writes it all
 #[repr(C)]
-pub struct Published {
+pub struct Published<const N: usize> {
 	/// even: settled; odd: the audio thread is writing
 	seq: AtomicU32,
 	/// the parameters' values (f32 bits), the engine's, then "output"
-	values: [AtomicU32; MAX_PARAMS + 1],
+	values: [AtomicU32; N],
 	/// the factory preset (-1: none)
 	preset: AtomicI32,
 	voices: AtomicI32,
@@ -32,8 +30,8 @@ pub struct Published {
 }
 
 /// One moment of what save_preset() writes
-pub struct Snapshot {
-	pub values: [f32; MAX_PARAMS + 1],
+pub struct Snapshot<const N: usize> {
+	pub values: [f32; N],
 	pub preset: i32,
 	/// None: no heroes from a file
 	pub heroes: Option<([u8; NSC_MAX_HEROES], usize)>,
@@ -41,9 +39,9 @@ pub struct Snapshot {
 
 /// The audio thread writing (Published::write): the readers of a snapshot see every change made
 /// through it, or none
-pub struct Writing<'a>(&'a Published);
+pub struct Writing<'a, const N: usize>(&'a Published<N>);
 
-impl Writing<'_> {
+impl<const N: usize> Writing<'_, N> {
 	pub fn value(&self, i: usize, v: f32) {
 		self.0.values[i].store(v.to_bits(), Relaxed);
 	}
@@ -67,16 +65,16 @@ impl Writing<'_> {
 	}
 }
 
-impl Drop for Writing<'_> {
+impl<const N: usize> Drop for Writing<'_, N> {
 	fn drop(&mut self) {
 		let s = self.0.seq.load(Relaxed);
 		self.0.seq.store(s.wrapping_add(1), Release); // (even: settled)
 	}
 }
 
-impl Published {
+impl<const N: usize> Published<N> {
 	/// the audio thread's change (its only writer): Writing's stores, then settled when it drops
-	pub fn write(&self) -> Writing<'_> {
+	pub fn write(&self) -> Writing<'_, N> {
 		let s = self.seq.load(Relaxed);
 		self.seq.store(s.wrapping_add(1), Relaxed); // (odd: being written)
 		fence(Release); // (a reader that sees a store below sees the odd count too)
@@ -99,14 +97,14 @@ impl Published {
 	pub fn active(&self) -> i32 {
 		self.active.load(Relaxed)
 	}
-	/// the first n values, the preset and the heroes, all of one moment (read again while the audio
-	/// thread was writing)
-	pub fn snapshot(&self, n: usize) -> Snapshot {
+	/// every value, the preset and the heroes, all of one moment (read again while the audio thread
+	/// was writing: a wait only as long as the audio thread's change in progress)
+	pub fn snapshot(&self) -> Snapshot<N> {
 		loop {
 			let s0 = self.seq.load(Acquire);
 			if s0 & 1 == 0 {
-				let mut values = [0.0; MAX_PARAMS + 1];
-				for (v, a) in values.iter_mut().zip(&self.values[..n]) {
+				let mut values = [0.0; N];
+				for (v, a) in values.iter_mut().zip(&self.values) {
 					*v = f32::from_bits(a.load(Relaxed));
 				}
 				let preset = self.preset.load(Relaxed);
@@ -132,7 +130,9 @@ mod tests {
 	use super::*;
 	use std::sync::atomic::AtomicBool;
 
-	fn zeroed() -> std::boxed::Box<Published> {
+	const N: usize = 97;
+
+	fn zeroed() -> std::boxed::Box<Published<N>> {
 		// SAFETY: atomics of integers: zero is a value
 		std::boxed::Box::new(unsafe { core::mem::zeroed() })
 	}
@@ -143,7 +143,7 @@ mod tests {
 		// two sounds: every value, the preset and the heroes differ
 		let sound = |k: u32| {
 			let w = p.write();
-			for i in 0..MAX_PARAMS {
+			for i in 0..N {
 				w.value(i, (k % 2) as f32 + i as f32);
 			}
 			w.preset((k % 2) as i32);
@@ -170,14 +170,14 @@ mod tests {
 			});
 			let _stop = Stop(&stop);
 			for _ in 0..5_000 {
-				let s = p.snapshot(MAX_PARAMS);
+				let s = p.snapshot();
 				let a = s.values[0];
 				assert!(a == 0.0 || a == 1.0);
-				for (i, &v) in s.values[..MAX_PARAMS].iter().enumerate() {
+				for (i, &v) in s.values.iter().enumerate() {
 					assert_eq!(v, a + i as f32, "value {i} of another moment");
 				}
 				assert_eq!(s.preset, a as i32);
-				assert_eq!(s.heroes.map(|(h, n)| (h[..n].to_vec())), (a == 1.0).then(|| std::vec![1, 2, 3]));
+				assert_eq!(s.heroes.map(|(h, n)| h[..n].to_vec()), (a == 1.0).then(|| std::vec![1, 2, 3]));
 			}
 		});
 	}
