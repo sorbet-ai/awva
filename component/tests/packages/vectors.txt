@@ -18,6 +18,9 @@ package	33_sections.awvapkg	bad section table
 package	size.awvapkg	package size 1064, header says 1068
 package	table_crc.awvapkg	section table crc
 package	overlap.awvapkg	bad section 1
+package	duplicate.awvapkg	bad section 2
+package	manifest_second.awvapkg	bad section 0
+package	kind.awvapkg	bad section 3
 package	hot.awvapkg	ok
 module	hot.awvapkg	board	hot 25 KB > 24 KB
 module	hot.awvapkg	pc	no section

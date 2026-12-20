@@ -166,6 +166,22 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
 	b[PACKAGE_HEADER + SECTION + 36..PACKAGE_HEADER + SECTION + 40].copy_from_slice(&first_end.to_le_bytes());
 	reseal_table(&mut b);
 	v.push(("overlap.awvapkg", b));
+	// the table's other rules: two sections of one kind and tag (the PC's image under the board's
+	// tag), the manifest not first, a kind no host knows
+	let entry = |i: usize| PACKAGE_HEADER + i * SECTION;
+	let mut b = good.clone();
+	b.copy_within(entry(1) + 4..entry(1) + 36, entry(2) + 4);
+	reseal_table(&mut b);
+	v.push(("duplicate.awvapkg", b));
+	let mut b = good.clone();
+	b[entry(0)..entry(0) + 4].copy_from_slice(&KIND_PRESET.to_le_bytes());
+	b[entry(3)..entry(3) + 4].copy_from_slice(&KIND_MANIFEST.to_le_bytes());
+	reseal_table(&mut b);
+	v.push(("manifest_second.awvapkg", b));
+	let mut b = good.clone();
+	b[entry(3)..entry(3) + 4].copy_from_slice(&4u32.to_le_bytes());
+	reseal_table(&mut b);
+	v.push(("kind.awvapkg", b));
 	// the module headers a board refuses
 	v.push(("hot.awvapkg", with(&|h| h.hot_bytes = 25 * 1024, &relocs)));
 	v.push(("stack_unmeasured.awvapkg", with(&|h| h.stack_bytes = 0, &relocs)));

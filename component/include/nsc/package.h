@@ -9,7 +9,8 @@
 //
 // A package, little-endian, every offset from the start of the file:
 //   package header (64 B)  'NSCP', format, the ABI, the schema hash, the section table's place
-//   section table          n x 48 B: kind, tag, offset, size, crc32; offsets ascending, no overlap
+//   section table          n x 48 B: kind, tag, offset, size, crc32; offsets ascending, no overlap,
+//                          no two sections of one kind and tag
 //   sections               kind 1 the manifest (JSON, the first), kind 2 an image (tag: its target),
 //                          kind 3 a preset file (tag: its name; awva-preset/1)
 // An image section is a module header (256 B), then the relocation list (reloc_count uint32
@@ -135,11 +136,21 @@ inline bool check_package(const uint8_t* p, size_t have, uint32_t total, Reason&
 	const size_t table_end = sizeof(PackageHeader) + h.n_sections * sizeof(Section);
 	if (have < table_end) return why.s("not a package (short)"), false;
 	if (crc32(0, p + sizeof(PackageHeader), h.n_sections * sizeof(Section)) != h.table_crc) return why.s("section table crc"), false;
+	// each section: a known kind, the manifest first and only there, no two of one kind and tag,
+	// its tag terminated, its bytes 4-byte aligned, after the one before and inside the file
 	uint32_t at = static_cast<uint32_t>(table_end);
 	for (uint32_t i = 0; i < h.n_sections; i++) {
 		Section s;
 		memcpy(&s, p + sizeof(PackageHeader) + i * sizeof(Section), sizeof s);
-		if (!terminated(s.tag, sizeof s.tag) || s.offset < at || s.offset % 4 || s.size > h.file_size || s.offset > h.file_size - s.size)
+		const bool known = s.kind >= KIND_MANIFEST && s.kind <= KIND_PRESET && (s.kind == KIND_MANIFEST) == (i == 0);
+		bool twice = false;
+		for (uint32_t j = 0; j < i; j++) {
+			Section o;
+			memcpy(&o, p + sizeof(PackageHeader) + j * sizeof(Section), sizeof o);
+			twice = twice || (o.kind == s.kind && strncmp(o.tag, s.tag, sizeof s.tag) == 0);
+		}
+		if (!known || twice || !terminated(s.tag, sizeof s.tag) || s.offset < at || s.offset % 4 || s.size > h.file_size ||
+		    s.offset > h.file_size - s.size)
 			return why.s("bad section ").u(i), false;
 		at = s.offset + s.size;
 	}

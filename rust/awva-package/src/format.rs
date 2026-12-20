@@ -8,7 +8,8 @@
 //!
 //! A package, little-endian, every offset from the start of the file:
 //!   package header (64 B)  'NSCP', format, the ABI, the schema hash, the section table's place
-//!   section table          n x 48 B: kind, tag, offset, size, crc32; offsets ascending, no overlap
+//!   section table          n x 48 B: kind, tag, offset, size, crc32; offsets ascending, no overlap,
+//!                          no two sections of one kind and tag
 //!   sections               kind 1 the manifest (JSON, the first), kind 2 an image (tag: its target),
 //!                          kind 3 a preset file (tag: its name; awva-preset/1)
 //! An image section is a module header (256 B), then the relocation list (reloc_count words: the
@@ -310,10 +311,22 @@ pub fn check_package(p: &[u8], total: u32) -> Result<(), String> {
 	if crc32(0, &p[PACKAGE_HEADER..table_end]) != h.table_crc {
 		return Err("section table crc".into());
 	}
+	// each section: a known kind, the manifest first and only there, no two of one kind and tag,
+	// its tag terminated, its bytes 4-byte aligned, after the one before and inside the file
+	let entry = |i: u32| Section::read(&p[PACKAGE_HEADER + i as usize * SECTION..]);
 	let mut at = table_end as u32;
 	for i in 0..h.n_sections {
-		let s = Section::read(&p[PACKAGE_HEADER + i as usize * SECTION..]);
-		if !s.tag.contains(&0) || s.offset < at || !s.offset.is_multiple_of(4) || s.size > h.file_size || s.offset > h.file_size - s.size {
+		let s = entry(i);
+		let known = (KIND_MANIFEST..=KIND_PRESET).contains(&s.kind) && (s.kind == KIND_MANIFEST) == (i == 0);
+		let twice = (0..i).map(entry).any(|o| o.kind == s.kind && field(&o.tag) == field(&s.tag));
+		if !known
+			|| twice
+			|| !s.tag.contains(&0)
+			|| s.offset < at
+			|| !s.offset.is_multiple_of(4)
+			|| s.size > h.file_size
+			|| s.offset > h.file_size - s.size
+		{
 			return Err(format!("bad section {i}"));
 		}
 		at = s.offset + s.size;
@@ -632,6 +645,25 @@ mod tests {
 		let mut bad = p.clone();
 		bad[61] ^= 1;
 		assert_eq!(check_package(&bad, bad.len() as u32), Err("package header crc".into()));
+	}
+
+	#[test]
+	fn a_table_has_the_manifest_first_and_once_known_kinds_and_no_two_sections_alike() {
+		let ok = |secs: &[(u32, &str, &[u8])]| {
+			let p = write_package(8, 0, secs).expect("written");
+			check_package(&p, p.len() as u32)
+		};
+		assert_eq!(
+			ok(&[(KIND_MANIFEST, "manifest", b"{}"), (KIND_PRESET, "a", b"1"), (KIND_PRESET, "b", b"2"), (KIND_IMAGE, "a", b"3")]),
+			Ok(())
+		);
+		assert_eq!(
+			ok(&[(KIND_MANIFEST, "manifest", b"{}"), (KIND_PRESET, "a", b"1"), (KIND_PRESET, "a", b"2")]),
+			Err("bad section 2".into())
+		);
+		assert_eq!(ok(&[(KIND_PRESET, "a", b"1"), (KIND_MANIFEST, "manifest", b"{}")]), Err("bad section 0".into()));
+		assert_eq!(ok(&[(KIND_MANIFEST, "manifest", b"{}"), (KIND_MANIFEST, "more", b"{}")]), Err("bad section 1".into()));
+		assert_eq!(ok(&[(KIND_MANIFEST, "manifest", b"{}"), (4, "x", b"1")]), Err("bad section 1".into()));
 	}
 
 	#[test]

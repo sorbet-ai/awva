@@ -805,6 +805,9 @@ pub fn package(a: &PackageArgs) -> Res<String> {
 	}
 	presets.extend(a.preset.iter().cloned());
 	presets.sort();
+	if let Some(w) = presets.windows(2).find(|w| w[0].0 == w[1].0) {
+		return Err(format!("two presets {}: {} and {}", w[0].0, w[0].1.display(), w[1].1.display()));
+	}
 	let mut texts = Vec::new();
 	let mut p = Box::new(Preset::new());
 	for (stem, f) in &presets {
@@ -927,6 +930,12 @@ mod tests {
 			preset,
 		};
 		package(&a)
+	}
+
+	#[test]
+	fn two_presets_of_one_name_are_refused() {
+		let ok = r#"{"format": "awva-preset/1", "engine": {"id": "x"}}"#;
+		assert!(presets_package("preset-twice", &[("01-a", ok), ("01-a", ok)]).is_err());
 	}
 
 	#[test]
