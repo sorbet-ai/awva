@@ -4,10 +4,11 @@
 #
 # Runs every job of .github/workflows/ci.yml on the commit checked out here, before a push: the
 # same ci/<job>.sh scripts GitHub runs, each job in a clean clone of the commit of its own, all at
-# once (ci/local_lib.sh: the run's folders, the slots, the Mac; any number of runs at once).
+# once (ci/local_lib.sh: the run's folders, the slots, the Mac, the machine's queue; any number of
+# runs at once).
 #   Linux jobs     in Docker on this machine (ci/linux.Dockerfile: the ubuntu-22.04 runner's OS
 #                  and tool versions; ci/plugins-linux.Dockerfile: the ubuntu-24.04 runner's with
-#                  what the plugins job installs), each on 4 CPUs of its own (--cpuset-cpus)
+#                  what the plugins job installs), each on its lane's 4 CPUs (--cpuset-cpus)
 #   Windows jobs   on this machine, when it is Windows (Git Bash, as on the runner)
 #   macOS jobs     on this machine when it is a Mac, else on the Mac named by `git config ci.mac`
 # The plugins jobs (plugins-*: ci/plugins.sh) and the app's (app-*: ci/app.sh) run as on GitHub:
@@ -19,10 +20,12 @@
 # the credentials from fnox (the profile `git config ci.fnox-profile`, default "signing"; the Mac's
 # jobs get them on ssh's stdin, read by `read`, never on a command line or in a file); the other jobs
 # run unsigned.
-# Usage: ci/local.sh [--fresh] [<job>...]
+# Usage: ci/local.sh [--fresh] [--affected [<base>] | <job>...]
 #   jobs: format test-ubuntu sanitizers rust test-windows test-macos plugins-linux plugins-windows
 #         plugins-macos app-linux app-windows app-macos (default: all of them; the plugins and app
 #         jobs when ci/changes.sh says so)
+#   --affected: the jobs whose inputs the commit changes since <base> (default: main's upstream;
+#         the plugins and app jobs: ci/changes.sh <base>), for iterating; a full run before a push
 # Exit status: 0 when every job passed.
 set -euo pipefail
 # shellcheck source=ci/local_lib.sh
@@ -33,6 +36,19 @@ if [ "$(cd "$(dirname "$0")/.." && ci/changes.sh 2> /dev/null)" = plugins=true ]
   default="$default plugins-linux plugins-windows plugins-macos app-linux app-windows app-macos"
 fi
 keep="/build /plugins/build /plugins/deps /target"
+light="format"
+# shellcheck disable=SC2329 # run by ci_affected
+ci_changed() { # <job> <base>: the commit changes what the job builds, checks or runs since <base>
+  local base=(ci/lib.sh ci/common.sh)
+  case "$1" in
+  format) ci_diff "$2" dsp sdk component examples tools/harness/harness_util.h .clang-format tools/format.sh ci/format.sh "${base[@]}" ci/common.pin ci/local_lib.sh ;;
+  rust) ci_diff "$2" rust presets component rust-toolchain.toml ci/rust.sh ci/linux.Dockerfile "${base[@]}" ;;
+  plugins-* | app-*) [ "$(ci/changes.sh "$2" 2> /dev/null)" = plugins=true ] ;;
+  *) # test-*, sanitizers: the SDK, the engines, the component, the examples, the docs it checks
+    ci_diff "$2" . ':!plugins' ':!app' ':!host' ':!Cargo.toml' ':!Cargo.lock' ':!ci' ':!.github' ||
+      ci_diff "$2" ci/test.sh ci/sanitizers.sh ci/linux.Dockerfile "${base[@]}" ;;
+  esac
+}
 signing="${SIGNING:-false}"
 unset SIGNING
 ci_init "$all" "$default" "$@"
@@ -76,23 +92,23 @@ build_image() { # <image> <Dockerfile>
   git show "$commit:ci/$2" | docker build -t "$1" - > "$logs/image-${1%%:*}.log" 2>&1 || true
 }
 # shellcheck disable=SC2329 # run by ci_job
-linux_job() { # <script> <cpus> <image> [docker run options...]: the script in the image, on the slot (here)
-  local script="$1" cpus="$2" img="$3" user=()
-  shift 3
+linux_job() { # <script> <image> [docker run options...]: the script in the image, on the slot (here), on the lane's CPUs
+  local script="$1" img="$2" user=()
+  shift 2
   docker image inspect "$img" > /dev/null 2>&1 ||
     { echo "the image $img did not build: see $logs/image-${img%%:*}.log" >&2; return 1; }
   [ "$os" != linux ] || user=(--user "$(id -u):$(id -g)" -e HOME=/tmp)
-  MSYS_NO_PATHCONV=1 docker run --rm --cpuset-cpus="$cpus" -e JOBS -e CI=true \
+  MSYS_NO_PATHCONV=1 docker run --rm ${CI_CPUS:+--cpuset-cpus="$CI_CPUS"} -e JOBS -e CI=true \
     "${user[@]+"${user[@]}"}" "$@" -v "$(pwd -W 2> /dev/null || pwd):/src" -w /src "$img" "$script"
 }
 
 if ci_wants format || ci_wants test-ubuntu || ci_wants sanitizers || ci_wants rust; then
   (
     build_image "$image" linux.Dockerfile
-    ci_job format linux linux_job ci/format.sh 0-3 "$image" &
-    ci_job test-ubuntu linux linux_job ci/test.sh 4-7 "$image" &
-    ci_job sanitizers linux linux_job ci/sanitizers.sh 8-11 "$image" &
-    ci_job rust linux linux_job ci/rust.sh 16-19 "$image" &
+    ci_job format linux linux_job ci/format.sh "$image" &
+    ci_job test-ubuntu linux linux_job ci/test.sh "$image" &
+    ci_job sanitizers linux linux_job ci/sanitizers.sh "$image" &
+    ci_job rust linux linux_job ci/rust.sh "$image" &
     wait
   ) &
 fi
@@ -101,8 +117,8 @@ if ci_wants plugins-linux || ci_wants app-linux; then
     build_image "$plugins_image" plugins-linux.Dockerfile
     # (the downloads kept between runs in volumes: cargo's registry and git checkouts)
     cargo_volumes=(-v "$name-ci-cargo:/opt/cargo/registry" -v "$name-ci-cargo-git:/opt/cargo/git")
-    ci_job plugins-linux linux linux_job ci/plugins.sh 12-15 "$plugins_image" "${cargo_volumes[@]}" &
-    ci_job app-linux linux linux_job ci/app.sh 20-23 "$plugins_image" "${cargo_volumes[@]}" &
+    ci_job plugins-linux linux linux_job ci/plugins.sh "$plugins_image" "${cargo_volumes[@]}" &
+    ci_job app-linux linux linux_job ci/app.sh "$plugins_image" "${cargo_volumes[@]}" &
     wait
   ) &
 fi
