@@ -20,6 +20,7 @@ use clap_sys::process::{CLAP_PROCESS_SLEEP, clap_process, clap_process_status};
 use clap_sys::version::CLAP_VERSION;
 
 use awva_host::Component;
+use awva_host::abi::NscComponent;
 
 use crate::Entry;
 
@@ -409,4 +410,38 @@ fn a_value_the_editor_set_gives_way_to_the_hosts_next() {
 	assert!(a.out.contains(&Out::Value { id, v: 0.75 }), "told to the host");
 	p.process(256, &[Ev::Param { t: 0, id, v: 0.25 }]);
 	assert_eq!(p.value(id), 0.25, "the host's own");
+}
+
+/// va's component, refusing every configuration (no voices)
+fn refusing() -> &'static NscComponent {
+	let va = &awva_va::awva_va_full;
+	// SAFETY: va's descriptor, constant data
+	let mut d = unsafe { *va.desc };
+	d.max_voices = 0;
+	Box::leak(Box::new(NscComponent {
+		desc: Box::leak(Box::new(d)),
+		init: va.init,
+		reset: va.reset,
+		mode: va.mode,
+		process: va.process,
+		process_voices: va.process_voices,
+		active_voices: va.active_voices,
+		ended: va.ended,
+		voices: va.voices,
+		preset: va.preset,
+		set_preset: va.set_preset,
+		param: va.param,
+		set_param: va.set_param,
+		param_index: va.param_index,
+		load_preset: va.load_preset,
+		save_preset: va.save_preset,
+		load_values: va.load_values,
+	}))
+}
+static REFUSING: EntryDescriptor = clack_plugin::clack_entry!(Entry, |_| Entry::new(refusing()));
+
+#[test]
+fn a_component_that_refuses_init_makes_no_plugin() {
+	// (finding host-14) nothing of an instance never initialized is reachable
+	assert!(Plug::of(&REFUSING).is_none());
 }

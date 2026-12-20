@@ -144,7 +144,7 @@ impl PluginFactoryImpl for Factory {
 		Some(PluginInstance::new::<AwvaPlugin>(
 			host,
 			&self.descriptor,
-			move |host| Ok(plugin::Shared::new(host, c)),
+			move |host| plugin::Shared::new(host, c).map_err(|e| PluginError::Error(Box::new(e))),
 			|host, shared| Ok(plugin::MainThread::new(host, shared)),
 		))
 	}

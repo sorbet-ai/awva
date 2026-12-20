@@ -37,8 +37,7 @@ struct ShotHost {
 
 impl ShotHost {
 	fn new(c: Component, theme: &str) -> ShotHost {
-		let inst = Instance::new(c);
-		inst.init(48000, 10);
+		let mut inst = Instance::new(c, 48000, 10).expect("the engine at 48 kHz");
 		if c.desc().num_presets > 2 {
 			inst.set_preset(2);
 		}
@@ -48,7 +47,7 @@ impl ShotHost {
 
 impl Host for ShotHost {
 	fn component(&self) -> Component {
-		self.inst.c
+		self.inst.c()
 	}
 	fn preset(&self) -> i32 {
 		self.inst.preset()

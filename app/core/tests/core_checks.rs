@@ -140,9 +140,7 @@ fn the_mpe_setup_reaches_a_new_engine() {
 		let mut p = Player::default();
 		assert!(p.prepare(48000));
 		p.safety.set_now_db(0.0);
-		let (mut a, mut b) = (Instance::new(c), Instance::new(c));
-		a.init(48000);
-		b.init(48000);
+		let (a, b) = (Instance::new(c, 48000).expect("48 kHz"), Instance::new(c, 48000).expect("48 kHz"));
 		let mut k = 0;
 		if switch_first {
 			// the setup goes to engine a, then the switch to b
@@ -205,8 +203,7 @@ fn a_burst_is_spread_over_the_steps() {
 		let mut p = Player::default();
 		assert!(p.prepare(48000));
 		p.safety.set_now_db(0.0);
-		let mut inst = Instance::new(c);
-		inst.init(48000);
+		let inst = Instance::new(c, 48000).expect("48 kHz");
 		let mut spread = StepSpread::default();
 		spread.reset(inst.frame());
 		p.inst = Some(inst);
@@ -289,8 +286,7 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 	// a preset of va, written by the component itself; and va's factory preset 0 as its file (as a
 	// package's image carries its presets/<id> files)
 	let c = engine("va");
-	let mut inst = Instance::new(c);
-	inst.init(48000);
+	let mut inst = Instance::new(c, 48000).expect("48 kHz");
 	inst.set_param(0, c.params()[0].min);
 	let preset = String::from_utf8(inst.save_preset("Package Sound")).expect("text");
 	inst.set_preset(0);

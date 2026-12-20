@@ -9,7 +9,7 @@
 //!   fx.rs          the master effects after the engine (awva-fx, the board's): their parameters,
 //!                  the values a host keeps, the effect the audio thread runs
 //!   param.rs       a parameter as people see it: its label, its value as text, where its ribbon starts
-//!   ring.rs        a single-producer single-consumer ring between two threads, nothing allocated
+//!   ring.rs        a single-producer single-consumer ring between two threads (its two ends), nothing allocated
 //!   paths.rs       awva's folder of the user's (the app's settings and packages, the editor's theme)
 //!   design/        the hosts' look: the design tokens and the parameters' icons (generated)
 pub mod blocks;
@@ -24,5 +24,5 @@ pub mod ring;
 pub use awva_component::abi;
 pub use blocks::Blocks;
 pub use component::{Component, cstr, text};
-pub use instance::{Instance, View};
-pub use ring::Ring;
+pub use instance::{InitError, Instance, View};
+pub use ring::{Consumer, Producer};

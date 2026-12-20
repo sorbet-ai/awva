@@ -283,13 +283,10 @@ fn add_presets(e: &mut Engine, files: &[(String, Vec<u8>)]) {
 	let mut factory: Option<Instance> = None;
 	for (tag, text) in files {
 		if scratch.is_none() {
-			let s = Instance::new(c);
-			if !s.init(48000, MAX_VOICES.min(c.desc().max_voices)) {
-				return;
-			}
+			let Ok(s) = Instance::new(c, 48000, MAX_VOICES.min(c.desc().max_voices)) else { return };
 			scratch = Some(s);
 		}
-		let s = scratch.as_ref().expect("made above");
+		let s = scratch.as_mut().expect("made above");
 		if let Err(why) = s.load_preset(text) {
 			e.refused.push(format!("{tag}: {why}"));
 			continue;
@@ -311,13 +308,10 @@ fn add_presets(e: &mut Engine, files: &[(String, Vec<u8>)]) {
 				continue;
 			}
 			if factory.is_none() {
-				let f = Instance::new(c);
-				if !f.init(48000, MAX_VOICES.min(c.desc().max_voices)) {
-					break;
-				}
+				let Ok(f) = Instance::new(c, 48000, MAX_VOICES.min(c.desc().max_voices)) else { break };
 				factory = Some(f);
 			}
-			let f = factory.as_ref().expect("made above");
+			let f = factory.as_mut().expect("made above");
 			f.set_preset(q.factory);
 			listed = f.values() == s.values();
 			if listed {

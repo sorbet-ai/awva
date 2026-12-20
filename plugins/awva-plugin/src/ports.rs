@@ -169,9 +169,11 @@ impl PluginMainThreadParams for MainThread<'_> {
 		strtod(t)
 	}
 	fn flush(&self, input: &InputEvents, output: &mut OutputEvents) {
-		// (inactive: the main thread)
-		let _ = self.shared.gui_drain(output);
-		let _ = crate::audio::params_in(self.shared, input);
+		// (inactive: the main thread, which has what plays)
+		if let Some(live) = self.shared.home().as_mut() {
+			let _ = self.shared.gui_drain(live, output);
+			let _ = crate::audio::params_in(self.shared, &mut live.inst, input);
+		}
 	}
 }
 

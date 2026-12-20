@@ -17,12 +17,12 @@ use clap_sys::events::{
 	clap_event_param_value,
 };
 
-use awva_host::Blocks;
 use awva_host::abi::{NscGlobals, NscVoice};
 use awva_host::blocks::QUIET;
 use awva_host::fx::{self, Fx};
+use awva_host::{Blocks, Instance};
 
-use crate::plugin::{MainThread, Shared};
+use crate::plugin::{Live, MainThread, Shared};
 use crate::ports::VoiceSource;
 
 /// 0 .. 1 -> 0 .. 0xffffffff
@@ -58,6 +58,8 @@ const SETTLE_SECONDS: f64 = 0.5;
 /// The audio thread's part
 pub struct Audio<'a> {
 	s: &'a Shared<'a>,
+	/// what plays: the instance (the main thread's again at deactivate)
+	live: Live,
 	/// the instance's time: its frames since activation, the events waiting for their blocks
 	blocks: Blocks,
 	notes: [Note; NOTES],
@@ -76,11 +78,11 @@ pub struct Audio<'a> {
 }
 
 /// the notes the component handed back since the last block: their NOTE_END, at frame t of the call
-fn ended_notes(s: &Shared, notes: &mut [Note; NOTES], t: u32, out: &mut Option<&mut OutputEvents>) {
+fn ended_notes(inst: &mut Instance, notes: &mut [Note; NOTES], t: u32, out: &mut Option<&mut OutputEvents>) {
 	use clack_plugin::events::event_types::NoteEndEvent;
 	let mut ids = [0i32; 32];
 	loop {
-		let got = s.inst.ended(&mut ids);
+		let got = inst.ended(&mut ids);
 		for &id in &ids[..got] {
 			for n in notes.iter_mut().filter(|n| n.used && n.token == id) {
 				if let Some(out) = out {
@@ -144,7 +146,7 @@ impl<'a> Audio<'a> {
 				self.render(c, t);
 				// SAFETY: a parameter value event (its type checked)
 				let v = unsafe { &*(h as *const clap_event_header).cast::<clap_event_param_value>() };
-				self.s.param(v.param_id, v.value);
+				self.s.param(&mut self.live.inst, v.param_id, v.value);
 			}
 			c.param += 1;
 		}
@@ -263,16 +265,17 @@ impl<'a> Audio<'a> {
 		// SAFETY: the host's two channels: distinct buffers of frames_count frames (process() checked)
 		let (l, r) =
 			unsafe { (std::slice::from_raw_parts_mut(l.add(from as usize), n), std::slice::from_raw_parts_mut(r.add(from as usize), n)) };
-		let (s, notes, source, vc, g, fx) = (self.s, &mut self.notes, self.source, &mut self.vc, &mut self.g, &mut self.fx);
+		let (s, inst, notes, source, vc, g, fx) =
+			(self.s, &mut self.live.inst, &mut self.notes, self.source, &mut self.vc, &mut self.g, &mut self.fx);
 		self.blocks.play(l, r, |i, block, events, buf| {
 			if let Some(src) = source {
 				// SAFETY: the test host's callback, with nv voices to fill (voice_controls.h)
 				unsafe { (src.block)(src.ctx, block, vc.as_mut_ptr(), s.nv, g) };
-				s.inst.process_voices(vc, g, buf);
+				inst.process_voices(vc, g, buf);
 			} else {
 				// (a block a call: the engine's own, as the events are queued)
-				s.inst.process(events, buf);
-				ended_notes(s, notes, from + i as u32, out);
+				inst.process(events, buf);
+				ended_notes(inst, notes, from + i as u32, out);
 			}
 			fx.sync(&s.fx_values());
 			fx.process(buf);
@@ -292,12 +295,12 @@ impl<'a> Audio<'a> {
 	/// nothing can sound until the host's next event: no event waits for its block, the engine is
 	/// idle, every released note has had its NOTE_END (and no voice source plays without events)
 	fn idle(&self) -> bool {
-		self.source.is_none() && self.blocks.idle() && self.s.inst.active_voices() == 0 && !self.notes.iter().any(|n| n.used && !n.held)
+		self.source.is_none() && self.blocks.idle() && self.live.inst.active_voices() == 0 && !self.notes.iter().any(|n| n.used && !n.held)
 	}
 	/// a loaded preset or state, applied before the block: the host is told on the main thread;
 	/// true if there was one
-	fn apply_pending(&self) -> bool {
-		let applied = self.s.apply_pending();
+	fn apply_pending(&mut self) -> bool {
+		let applied = self.s.apply_pending(&mut self.live.inst);
 		if applied {
 			self.s.rescan.store(true, Ordering::Release);
 			self.s.host.request_callback();
@@ -313,23 +316,22 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 		s: &'a Shared<'a>,
 		cfg: PluginAudioConfiguration,
 	) -> Result<Self, PluginError> {
-		let d = s.d();
 		let new_sr = cfg.sample_rate.round() as i32;
-		if new_sr < d.min_rate || new_sr > d.max_rate {
-			return Err(PluginError::Message("a sample rate the engine doesn't run at")); // (init() refuses it)
-		}
+		let mut home = s.home();
+		let Some(live) = home.as_mut() else { return Err(PluginError::Message("active already")) };
 		if new_sr != s.sr.load(Ordering::Acquire) {
-			// init at the new rate (nsc.h): the preset, the values and mono again
-			if !s.inst.reinit(new_sr, s.nv, s.mono.load(Ordering::Acquire)) {
-				return Err(PluginError::Message("the component refused the sample rate"));
-			}
+			// init at the new rate (nsc.h): the sound kept (refused: nothing changed)
+			live.inst.reinit(new_sr, s.nv).map_err(|e| PluginError::Error(Box::new(e)))?;
 			s.sr.store(new_sr, Ordering::Release);
 		} else {
-			s.inst.reset();
+			live.inst.reset();
 		}
+		let live = home.take().expect("checked above");
+		drop(home);
 		let source = *s.source.lock().unwrap_or_else(|e| e.into_inner());
 		let a = Audio {
 			s,
+			live,
 			blocks: Blocks::default(),
 			notes: [FREE; NOTES],
 			source,
@@ -361,7 +363,7 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 		let mut c = Call { input: events.input, out: Some(events.output), l, r, n, start: self.blocks.frame(), done: 0, param: 0 };
 		let mut stirred = self.apply_pending() || !c.input.is_empty();
 		if let Some(o) = c.out.as_deref_mut() {
-			stirred |= self.s.gui_drain(o);
+			stirred |= self.s.gui_drain(&mut self.live, o);
 		}
 		// the notes and MIDI of the whole call first (each waits for its block: a block takes every
 		// event of its frames), then the audio, a parameter applied at its time
@@ -390,16 +392,18 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 		Ok(if settled { ProcessStatus::Sleep } else { ProcessStatus::Continue })
 	}
 
-	fn deactivate(self, main: &MainThread<'a>) {
+	fn deactivate(mut self, main: &MainThread<'a>) {
 		let s = self.s;
 		s.active.store(false, Ordering::Release);
-		if s.apply_pending() {
-			main.rescan_values(); // (a load the audio thread didn't get to)
+		let applied = s.apply_pending(&mut self.live.inst); // (a load the audio thread didn't get to)
+		*s.home() = Some(self.live);
+		if applied {
+			main.rescan_values();
 		}
 	}
 
 	fn reset(&mut self) {
-		self.s.inst.reset();
+		self.live.inst.reset();
 		self.fx.reset();
 		self.clear();
 		self.quiet = 0;
@@ -409,7 +413,7 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 impl<'a> PluginAudioProcessorParams for Audio<'a> {
 	fn flush(&mut self, input: &InputEvents, output: &mut OutputEvents) {
 		let applied = self.apply_pending();
-		if self.s.gui_drain(output) | params_in(self.s, input) | applied {
+		if self.s.gui_drain(&mut self.live, output) | params_in(self.s, &mut self.live.inst, input) | applied {
 			// (a sleeping instance runs again until the change has settled)
 			self.quiet = 0;
 			self.s.host.request_process();
@@ -417,9 +421,9 @@ impl<'a> PluginAudioProcessorParams for Audio<'a> {
 	}
 }
 
-/// the parameter values of a flush (the audio thread, or the main thread while inactive): true if
-/// there were any
-pub fn params_in(s: &Shared, input: &InputEvents) -> bool {
+/// the parameter values of a flush into the instance (the audio thread, or the main thread while
+/// inactive): true if there were any
+pub fn params_in(s: &Shared, inst: &mut Instance, input: &InputEvents) -> bool {
 	let mut any = false;
 	for e in input.iter() {
 		// SAFETY: the host's event header
@@ -427,7 +431,7 @@ pub fn params_in(s: &Shared, input: &InputEvents) -> bool {
 		if h.space_id == CLAP_CORE_EVENT_SPACE_ID && h.type_ == CLAP_EVENT_PARAM_VALUE {
 			// SAFETY: a parameter value event (its type checked)
 			let v = unsafe { &*(h as *const clap_event_header).cast::<clap_event_param_value>() };
-			s.param(v.param_id, v.value);
+			s.param(inst, v.param_id, v.value);
 			any = true;
 		}
 	}

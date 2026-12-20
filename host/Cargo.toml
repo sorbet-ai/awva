@@ -15,3 +15,4 @@ awva-fx.workspace = true
 
 [dev-dependencies]
 awva-va = { path = "../rust/engines/va", features = ["pc"] }
+serde_json.workspace = true

@@ -32,10 +32,7 @@ pub fn render_offline(
 	master_db: f32,
 	safety: bool,
 ) -> Option<(Vec<f32>, Vec<f32>)> {
-	let mut inst = Instance::new(c);
-	if !inst.init(rate) {
-		return None;
-	}
+	let mut inst = Instance::new(c, rate).ok()?;
 	if let Some(p) = preset {
 		if p.factory >= 0 {
 			inst.set_preset(p.factory);

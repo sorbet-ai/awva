@@ -793,7 +793,7 @@ mod tests {
 	}
 	impl Host for H {
 		fn component(&self) -> Component {
-			self.inst.c
+			self.inst.c()
 		}
 		fn preset(&self) -> i32 {
 			self.inst.preset()
@@ -828,8 +828,7 @@ mod tests {
 	}
 
 	fn editor() -> (Editor, std::rc::Rc<std::cell::Cell<i32>>) {
-		let inst = Instance::new(Component::new(&awva_va::awva_va_full).expect("va"));
-		inst.init(48000, 10);
+		let inst = Instance::new(Component::new(&awva_va::awva_va_full).expect("va"), 48000, 10).expect("va");
 		let g = std::rc::Rc::new(std::cell::Cell::new(0));
 		let mut e = Editor::new(Box::new(H { inst, gestures: g.clone() }));
 		e.paint(&mut Measure, 760.0, 480.0);

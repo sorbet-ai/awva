@@ -30,11 +30,13 @@ impl MainThread<'_> {
 	/// so the live one isn't touched: None if it isn't this engine's preset
 	fn read_preset(&self, json: &[u8], keep_output: f32) -> Option<Vec<f32>> {
 		let s = self.shared;
-		let mut scratch = self.scratch.borrow_mut();
-		let sx = scratch.get_or_insert_with(|| Instance::new(s.c()));
-		if !sx.init(s.sr.load(Ordering::Acquire), s.nv) || sx.load_preset(json).is_err() {
-			return None;
+		let (sr, mut scratch) = (s.sr.load(Ordering::Acquire), self.scratch.borrow_mut());
+		match scratch.as_mut() {
+			Some(sx) => sx.init(sr, s.nv).ok()?,
+			None => *scratch = Some(Instance::new(s.c(), sr, s.nv).ok()?),
 		}
+		let sx = scratch.as_mut()?;
+		sx.load_preset(json).ok()?;
 		let mut values = sx.values();
 		if let Some(o) = s.out_index {
 			values[o] = keep_output;
@@ -46,19 +48,20 @@ impl MainThread<'_> {
 	fn load_preset_text(&self, json: &[u8], output: f32, leg: i32) -> bool {
 		let s = self.shared;
 		let Some(values) = self.read_preset(json, output) else { return false };
-		if !s.active.load(Ordering::Acquire) {
-			let _ = s.inst.load_preset(json); // (read above: it loads)
+		if let Some(live) = s.home().as_mut() {
+			let _ = live.inst.load_preset(json); // (read above: it loads)
 			if let Some(o) = s.out_index {
-				s.inst.set_param(o, output);
+				live.inst.set_param(o, output);
 			}
 			if leg >= 0 {
 				s.mono.store(leg != 0, Ordering::Release);
-				s.inst.set_mono(leg != 0);
+				live.inst.set_mono(leg != 0);
 			}
-			self.rescan_values();
+		} else {
+			self.load_values(-1, leg, &values);
 			return true;
 		}
-		self.load_values(-1, leg, &values);
+		self.rescan_values();
 		true
 	}
 	/// the state: the sound as the component writes it (awva-preset/1), with the plugin's own key
@@ -66,8 +69,8 @@ impl MainThread<'_> {
 		let s = self.shared;
 		let f = s.factory.load(Ordering::Acquire);
 		let title = usize::try_from(f).ok().and_then(|f| s.c().presets().get(f)).map_or(s.c().name(), |p| text(p.name));
-		let Ok(Value::Object(mut sound)) = serde_json::from_slice(&s.inst.save_preset(title)) else { return Vec::new() };
-		let output = s.out_index.map_or(1.0, |o| s.inst.param(o));
+		let Ok(Value::Object(mut sound)) = serde_json::from_slice(&s.view.save_preset(title)) else { return Vec::new() };
+		let output = s.out_index.map_or(1.0, |o| s.view.param(o));
 		// (the master effects by name, as the board's parameter target 1 has them)
 		let effects: serde_json::Map<String, Value> =
 			fx::params().iter().zip(s.fx_values()).map(|(p, v)| (text(p.name).to_string(), json!(v))).collect();
@@ -99,7 +102,7 @@ impl MainThread<'_> {
 		// that differ from it, as edits after it
 		if fac >= 0 {
 			let Some(mut values) = self.read_preset(st, output) else { return false }; // (another engine's, or not a preset)
-			if let Some(sx) = self.scratch.borrow().as_ref() {
+			if let Some(sx) = self.scratch.borrow_mut().as_mut() {
 				sx.set_preset(fac);
 				for (i, v) in values.iter_mut().enumerate() {
 					if Some(i) != s.out_index && sx.param(i).to_bits() == v.to_bits() {
@@ -107,12 +110,7 @@ impl MainThread<'_> {
 					}
 				}
 			}
-			if !s.active.load(Ordering::Acquire) {
-				s.apply(fac, leg, |i| values[i]);
-				self.rescan_values();
-			} else {
-				self.load_values(fac, leg, &values);
-			}
+			self.load_values(fac, leg, &values);
 			s.factory.store(fac, Ordering::Release);
 			return true;
 		}

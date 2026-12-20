@@ -45,7 +45,7 @@ use crate::wav::WavWriter;
 use awva_host::abi::NSC_BLOCK;
 use awva_host::fx;
 use awva_host::paths::data_dir;
-use awva_host::{Ring, View, text};
+use awva_host::{Consumer, Producer, View, ring, text};
 
 /// how the core starts (every field optional: Options::default() is the app's)
 #[derive(Clone, Debug, Default)]
@@ -151,6 +151,14 @@ const BATCH: usize = 2048;
 
 /// the audio thread's (the UI thread's only while the audio is stopped)
 struct AudioSide {
+	/// the UI thread's commands
+	cmds: Consumer<Cmd>,
+	/// what goes back to the UI thread to be freed
+	rets: Producer<Ret>,
+	/// the MIDI: the ports' rings, then inject()'s
+	rings: Vec<Consumer<MidiEv>>,
+	/// the samples as they go to the device, for the probe's thread
+	probe: Producer<(f32, f32)>,
 	player: Player,
 	rate: i32,
 	batch: Box<[Batched; BATCH]>,
@@ -161,11 +169,6 @@ struct AudioSide {
 
 /// between the threads
 struct Shared {
-	cmds: Ring<Cmd>,
-	rets: Ring<Ret>,
-	/// the ports', then inject()'s
-	rings: Vec<Ring<MidiEv>>,
-	probe: Ring<(f32, f32)>,
 	probe_run: AtomicBool,
 	peak_l: AtomicF32,
 	peak_r: AtomicF32,
@@ -198,7 +201,7 @@ impl Shared {
 				let f = p.inst.as_ref().map_or(0, |i| i.frame());
 				a.spread.reset(f);
 				if let Some(old) = old
-					&& let Err(r) = self.rets.push(Ret::Inst(old))
+					&& let Err(r) = a.rets.push(Ret::Inst(old))
 				{
 					std::mem::forget(r); // (nothing freed on the audio thread)
 				}
@@ -210,7 +213,7 @@ impl Shared {
 				if let Some(i) = p.inst.as_mut() {
 					let _ = i.load_preset(t.as_bytes());
 				}
-				if let Err(r) = self.rets.push(Ret::Text(t)) {
+				if let Err(r) = a.rets.push(Ret::Text(t)) {
 					std::mem::forget(r);
 				}
 				self.generation.fetch_add(1, Ordering::SeqCst);
@@ -236,13 +239,13 @@ impl Shared {
 
 	fn render_into(&self, a: &mut AudioSide, l: &mut [f32], r: &mut [f32], host_ns: u64) {
 		let t0 = now_ns();
-		while let Some(c) = self.cmds.pop() {
+		while let Some(c) = a.cmds.pop() {
 			self.apply(a, c);
 		}
 		// MIDI: every ring's messages at their frames, in time order
 		let base = a.player.inst.as_ref().map_or(0, |i| i.frame());
 		let mut k = 0;
-		for ring in &self.rings {
+		for ring in a.rings.iter_mut() {
 			while k < BATCH {
 				let Some(e) = ring.pop() else { break };
 				a.batch[k] = Batched { ns: e.ns, seq: k as u32, w: e.w };
@@ -287,9 +290,10 @@ impl Shared {
 
 	/// the UI thread, with the audio thread stopped: the commands it hadn't taken
 	fn apply_all(&self) {
-		let mut a = self.side();
-		while let Some(c) = self.cmds.pop() {
-			self.apply(&mut a, c);
+		let mut side = self.side();
+		let a = &mut *side;
+		while let Some(c) = a.cmds.pop() {
+			self.apply(a, c);
 		}
 	}
 }
@@ -307,9 +311,12 @@ impl AudioCallback for Shared {
 	}
 	/// the samples as they go to the device: the probe tap
 	fn tap(&self, l: &[f32], r: &[f32]) {
-		if self.probe_run.load(Ordering::Relaxed) {
+		// (the audio thread's side: as render, never contended)
+		if self.probe_run.load(Ordering::Relaxed)
+			&& let Ok(mut side) = self.audio.try_lock()
+		{
 			for (a, b) in l.iter().zip(r) {
-				let _ = self.probe.push((*a, *b));
+				let _ = side.probe.push((*a, *b));
 			}
 		}
 	}
@@ -328,6 +335,16 @@ struct LatWindow {
 
 pub struct Core {
 	shared: Arc<Shared>,
+	/// the commands to the audio thread
+	cmds: Producer<Cmd>,
+	/// what the audio thread gives back, to be freed here
+	rets: Consumer<Ret>,
+	/// the MIDI ports' rings, until MIDI starts (its sink has them then)
+	midi_rings: Vec<Producer<MidiEv>>,
+	/// inject()'s ring
+	inject: Producer<MidiEv>,
+	/// the probe's samples, until its thread starts
+	probe: Option<Consumer<(f32, f32)>>,
 	start_ns: u64,
 	catalog: Catalog,
 	/// the packages folder at the last scan (Catalog::signature)
@@ -366,11 +383,12 @@ impl Core {
 		if RUNNING.swap(true, Ordering::SeqCst) {
 			return Err("the core is running already".into());
 		}
+		let (cmds, cmds_rx) = ring::new(1024);
+		let (rets_tx, rets) = ring::new(1024);
+		let (mut midi_rings, rings): (Vec<_>, Vec<_>) = (0..=SLOTS).map(|_| ring::new(1024)).unzip();
+		let inject = midi_rings.pop().expect("SLOTS + 1 rings");
+		let (probe_tx, probe) = ring::new(1 << 17);
 		let shared = Arc::new(Shared {
-			cmds: Ring::new(1024),
-			rets: Ring::new(1024),
-			rings: (0..=SLOTS).map(|_| Ring::new(1024)).collect(),
-			probe: Ring::new(1 << 17),
 			probe_run: AtomicBool::new(false),
 			peak_l: AtomicF32::new(0.0),
 			peak_r: AtomicF32::new(0.0),
@@ -387,6 +405,10 @@ impl Core {
 			lat_min: AtomicI64::new(i64::MAX),
 			lat_max: AtomicI64::new(i64::MIN),
 			audio: Mutex::new(AudioSide {
+				cmds: cmds_rx,
+				rets: rets_tx,
+				rings,
+				probe: probe_tx,
 				player: Player::default(),
 				rate: 48000,
 				batch: Box::new([Batched::default(); BATCH]),
@@ -396,6 +418,11 @@ impl Core {
 		});
 		let mut c = Core {
 			shared,
+			cmds,
+			rets,
+			midi_rings,
+			inject,
+			probe: Some(probe),
 			start_ns: now_ns(),
 			catalog: Catalog::default(),
 			folder: String::new(),
@@ -503,12 +530,14 @@ impl Core {
 
 		if let Some(probe) = &o.probe_wav {
 			let mut wav = WavWriter::default();
-			if wav.open(probe, self.rate) {
+			if let Some(mut rx) = self.probe.take()
+				&& wav.open(probe, self.rate)
+			{
 				self.shared.probe_run.store(true, Ordering::SeqCst);
 				let sh = self.shared.clone();
 				self.probe_th = Some(std::thread::spawn(move || {
-					let drain = |wav: &mut WavWriter| {
-						while let Some((l, r)) = sh.probe.pop() {
+					let mut drain = |wav: &mut WavWriter| {
+						while let Some((l, r)) = rx.pop() {
 							wav.write(&[l], &[r]);
 						}
 					};
@@ -526,11 +555,13 @@ impl Core {
 			let mut midi = MidiIn::default();
 			midi.set_disabled(self.settings.midi_off.clone());
 			let sh = self.shared.clone();
+			// (each slot's calls come from one thread at a time: its lock is never contended)
+			let rings: Vec<Mutex<Producer<MidiEv>>> = std::mem::take(&mut self.midi_rings).into_iter().map(Mutex::new).collect();
 			midi.start(Box::new(move |slot, w, ns| {
 				let mut e = MidiEv { ns, w: [0; 4] };
 				let n = w.len().min(4);
 				e.w[..n].copy_from_slice(&w[..n]);
-				let _ = sh.rings[slot].push(e);
+				let _ = rings[slot].lock().unwrap_or_else(|e| e.into_inner()).push(e);
 				sh.midi_count.fetch_add(1, Ordering::Relaxed);
 			}));
 			self.midi = Some(midi);
@@ -602,10 +633,7 @@ impl Core {
 		let Some(e) = self.catalog.find(key).filter(|e| e.ok).cloned() else {
 			return Err(format!("no such engine, or it was refused: {key}"));
 		};
-		let mut inst = Instance::new(e.comp());
-		if !inst.init(self.rate) {
-			return Err(format!("this engine doesn't run at {} Hz", self.rate));
-		}
+		let mut inst = Instance::new(e.comp(), self.rate).map_err(|e| e.to_string())?;
 		let mut preset = -1;
 		let fp = inst.preset();
 		for (i, p) in e.presets.iter().enumerate() {
@@ -657,7 +685,7 @@ impl Core {
 	}
 	pub fn set_param(&mut self, i: usize, v: f32) -> Result<(), String> {
 		match &self.ui {
-			Some(u) if i < u.c.params().len() => {
+			Some(u) if i < u.c().params().len() => {
 				self.send(Cmd::SetParam(i, v));
 				Ok(())
 			}
@@ -695,7 +723,7 @@ impl Core {
 	/// as the plugins' editor's)
 	fn heroes(&self) -> Vec<usize> {
 		let (Some(u), Some(e)) = (&self.ui, &self.engine) else { return Vec::new() };
-		let c = u.c;
+		let c = u.c();
 		match usize::try_from(self.preset).ok().and_then(|i| e.presets.get(i)) {
 			Some(p) if p.factory < 0 && !p.heroes.is_empty() => c.heroes(p.heroes.iter().map(String::as_str)),
 			p => c.heroes(c.hero_names(p.map_or(-1, |p| p.factory))),
@@ -706,7 +734,7 @@ impl Core {
 	pub fn sound(&mut self) -> Option<Sound> {
 		self.drain_rets();
 		let (Some(e), Some(u)) = (&self.engine, &self.ui) else { return None };
-		let c = u.c;
+		let c = u.c();
 		let heroes = self.heroes();
 		Some(Sound {
 			engine: SoundEngine {
@@ -784,7 +812,7 @@ impl Core {
 	fn send(&mut self, c: Cmd) {
 		let mut c = c;
 		for k in 0.. {
-			match self.shared.cmds.push(c) {
+			match self.cmds.push(c) {
 				Ok(()) => return,
 				Err(back) => c = back,
 			}
@@ -795,7 +823,7 @@ impl Core {
 		}
 	}
 	fn drain_rets(&mut self) {
-		while self.shared.rets.pop().is_some() {}
+		while self.rets.pop().is_some() {}
 	}
 
 	// --- MIDI ----------------------------------------------------------------------------------------
@@ -852,7 +880,7 @@ impl Core {
 			let n = ump_words(w[i]).min(w.len() - i);
 			let mut e = MidiEv { ns: t, w: [0; 4] };
 			e.w[..n].copy_from_slice(&w[i..i + n]);
-			let _ = self.shared.rings[SLOTS].push(e);
+			let _ = self.inject.push(e);
 			self.shared.midi_count.fetch_add(1, Ordering::Relaxed);
 			i += n;
 		}
@@ -1096,10 +1124,10 @@ impl Core {
 			let mut a = self.shared.side();
 			if r > 0 && r != self.rate {
 				if let Some(i) = a.player.inst.as_mut()
-					&& !i.reinit(r)
+					&& let Err(e) = i.reinit(r)
 				{
 					drop(a);
-					return Err(format!("the engine doesn't run at {r} Hz"));
+					return Err(e.to_string());
 				}
 				self.rate = r;
 				a.rate = r;

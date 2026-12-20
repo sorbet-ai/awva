@@ -3,13 +3,16 @@
 //! An instance of a component: its three regions (nsc.h: hot, stream, bulk; 64-byte aligned,
 //! zeroed), and the component's calls on them.
 //!
-//! Threads, as nsc.h has them: the audio thread renders and applies values (the component's calls
-//! on a `void*` state); any thread reads them at any time (its calls on a `const void*` state:
-//! param(), preset(), active_voices(), save_preset(), which the component makes safe), and applies
-//! them while no audio thread plays the instance. The calls take `&self`: the host keeps to those
-//! rules.
+//! Threads, as nsc.h has them, held by the types: the calls on a `void*` state (init, process,
+//! set_param, load_preset ...) are one thread's at a time, so they take `&mut Instance`: its owner
+//! plays it (it may move between threads, as a plugin's moves to its audio thread while active).
+//! The calls on a `const void*` state (param, preset, active_voices, save_preset) are safe from any
+//! thread at any time: `&Instance` makes them, and so does a View, which another thread keeps (it
+//! shares the regions: they live until the instance and its last view are gone).
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::ffi::{CString, c_void};
+use std::fmt;
+use std::sync::Arc;
 
 use awva_component::abi::{NSC_BLOCK, NSC_MODE_MONO, NscConfig, NscEvent, NscGlobals, NscPresetReport, NscVoice};
 
@@ -42,161 +45,264 @@ impl Drop for Region {
 	}
 }
 
-/// An instance of the component: its regions, and the component's calls on them
-pub struct Instance {
-	pub c: Component,
+/// The component and its regions, shared by an instance and its views
+struct Regions {
+	c: Component,
 	state: Region,
 	stream: Region,
 	bulk: Region,
 }
 
-// SAFETY: the regions are the component's state, called from the host's threads by nsc.h's rules
-// (the module's comment)
-unsafe impl Send for Instance {}
+// SAFETY: nothing of it is reached but through an Instance (the `void*` calls take `&mut`: one
+// thread at a time) and the reads (`&Instance`, a View: the `const void*` calls, safe from any
+// thread at any time: nsc.h)
+unsafe impl Send for Regions {}
 // SAFETY: as Send
-unsafe impl Sync for Instance {}
+unsafe impl Sync for Regions {}
+
+/// Why a component refused an init
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InitError {
+	/// a sample rate outside the component's min_rate ..= max_rate
+	Rate { rate: i32, min: i32, max: i32 },
+	/// a voice count outside 1 ..= the component's max_voices
+	Voices { voices: i32, max: i32 },
+	/// a configuration the descriptor allows, refused by the component
+	Refused,
+}
+
+impl fmt::Display for InitError {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		match *self {
+			InitError::Rate { rate, min, max } => write!(f, "the engine runs at {min} to {max} Hz, not {rate} Hz"),
+			InitError::Voices { voices, max } => write!(f, "the engine plays 1 to {max} voices, not {voices}"),
+			InitError::Refused => f.write_str("the engine refused its configuration"),
+		}
+	}
+}
+
+impl std::error::Error for InitError {}
+
+/// An instance of the component, initialized. Two threads can't play it at once:
+/// ```compile_fail,E0499
+/// # use awva_host::{Component, Instance};
+/// let c = Component::new(&awva_va::awva_va_full).unwrap();
+/// let mut inst = Instance::new(c, 48000, 10).unwrap();
+/// std::thread::scope(|s| {
+///     s.spawn(|| inst.reset());
+///     s.spawn(|| inst.reset());
+/// });
+/// ```
+/// Another thread reads it through a View.
+pub struct Instance {
+	r: Arc<Regions>,
+	mono: bool,
+}
 
 /// the most a preset file of an instance may be
 const MAX_PRESET: usize = 1 << 20;
 
 impl Instance {
-	pub fn new(c: Component) -> Instance {
+	/// an instance initialized at a rate with that many voices, MIDI taken every block
+	pub fn new(c: Component, rate: i32, voices: i32) -> Result<Instance, InitError> {
 		let d = c.desc();
-		Instance { c, state: Region::new(d.hot_bytes), stream: Region::new(d.stream_bytes), bulk: Region::new(d.bulk_bytes) }
+		let r = Regions { c, state: Region::new(d.hot_bytes), stream: Region::new(d.stream_bytes), bulk: Region::new(d.bulk_bytes) };
+		let mut inst = Instance { r: Arc::new(r), mono: false };
+		inst.init(rate, voices)?;
+		Ok(inst)
 	}
-	fn s(&self) -> *mut c_void {
-		self.state.get()
+	pub fn c(&self) -> Component {
+		self.r.c
 	}
-	/// what another thread keeps of the instance, for its any-thread reads
+	fn s(&mut self) -> *mut c_void {
+		self.r.state.get()
+	}
+	/// the any-thread reads of the instance, for another thread (they keep its state alive)
 	pub fn view(&self) -> View {
-		View { c: self.c, state: self.s() }
+		View { r: self.r.clone() }
 	}
 
-	/// init() at a rate with that many voices, MIDI taken every block: false for a configuration it
-	/// doesn't run
-	pub fn init(&self, rate: i32, voices: i32) -> bool {
-		let cfg = NscConfig { sample_rate: rate, control_hz: 0, voices };
-		// SAFETY: the instance's regions, sized by the descriptor
-		unsafe { (self.c.table().init)(self.s(), self.stream.get(), self.bulk.get(), &cfg) == 0 }
-	}
-	/// init() at another rate, the preset, the values and mono kept (nsc.h: init again at a new rate)
-	pub fn reinit(&self, rate: i32, voices: i32, mono: bool) -> bool {
-		let preset = self.preset();
-		let values = self.values();
-		if !self.init(rate, voices) {
-			return false;
+	/// init() again, at a rate with that many voices: the instance as new (polyphonic). Refused:
+	/// nothing changed
+	pub fn init(&mut self, rate: i32, voices: i32) -> Result<(), InitError> {
+		let d = self.c().desc();
+		if rate < d.min_rate || rate > d.max_rate {
+			return Err(InitError::Rate { rate, min: d.min_rate, max: d.max_rate });
 		}
-		if preset >= 0 && preset < self.c.desc().num_presets {
-			self.set_preset(preset);
+		if voices < 1 || voices > d.max_voices {
+			return Err(InitError::Voices { voices, max: d.max_voices });
+		}
+		let cfg = NscConfig { sample_rate: rate, control_hz: 0, voices };
+		let (stream, bulk) = (self.r.stream.get(), self.r.bulk.get());
+		// SAFETY: the instance's regions, sized by the descriptor
+		if unsafe { (self.c().table().init)(self.s(), stream, bulk, &cfg) } != 0 {
+			return Err(InitError::Refused);
+		}
+		self.mono = false;
+		Ok(())
+	}
+	/// init() at another rate, the sound kept (nsc.h: init again at a new rate): the factory
+	/// preset, else the preset file it is (its heroes with it), then every value; and mono
+	pub fn reinit(&mut self, rate: i32, voices: i32) -> Result<(), InitError> {
+		let (preset, values, mono) = (self.preset(), self.values(), self.mono);
+		let file = (preset < 0).then(|| self.save_preset(""));
+		self.init(rate, voices)?;
+		match file {
+			Some(f) => {
+				let _ = self.load_preset(&f); // (an embedded component takes none: the values below)
+			}
+			None => self.set_preset(preset),
 		}
 		self.set_mono(mono);
 		for (i, v) in values.into_iter().enumerate() {
 			self.set_param(i, v);
 		}
-		true
+		Ok(())
 	}
-	pub fn reset(&self) {
+	pub fn reset(&mut self) {
 		// SAFETY: an initialized instance
-		unsafe { (self.c.table().reset)(self.s()) }
+		unsafe { (self.c().table().reset)(self.s()) }
 	}
-	pub fn mode(&self, which: i32, value: i32) -> i32 {
+	/// nsc.h's mode(): 1 done, 0 not supported
+	pub fn mode(&mut self, which: i32, value: i32) -> i32 {
 		// SAFETY: an initialized instance
-		unsafe { (self.c.table().mode)(self.s(), which, value) }
+		unsafe { (self.c().table().mode)(self.s(), which, value) }
 	}
-	pub fn set_mono(&self, on: bool) {
+	pub fn set_mono(&mut self, on: bool) {
+		self.mono = on;
 		self.mode(NSC_MODE_MONO, on as i32);
 	}
+	pub fn mono(&self) -> bool {
+		self.mono
+	}
 	/// one block of NSC_BLOCK frames into out (a mono engine on both channels)
-	pub fn process(&self, events: &[NscEvent], out: &mut [[f32; NSC_BLOCK]; 2]) {
+	pub fn process(&mut self, events: &[NscEvent], out: &mut [[f32; NSC_BLOCK]; 2]) {
 		let [l, r] = out;
 		let ptrs = [l.as_mut_ptr(), r.as_mut_ptr()];
 		// SAFETY: an initialized instance; events.len() events; two buffers of NSC_BLOCK
-		unsafe { (self.c.table().process)(self.s(), NSC_BLOCK as i32, events.as_ptr(), events.len() as i32, ptrs.as_ptr()) }
+		unsafe { (self.c().table().process)(self.s(), NSC_BLOCK as i32, events.as_ptr(), events.len() as i32, ptrs.as_ptr()) }
 		self.mono_to_both(out);
 	}
 	/// one block from the voices' controls (nsc.h's embedded profile; the instance's voices of them)
-	pub fn process_voices(&self, voices: &[NscVoice], g: &NscGlobals, out: &mut [[f32; NSC_BLOCK]; 2]) {
+	pub fn process_voices(&mut self, voices: &[NscVoice], g: &NscGlobals, out: &mut [[f32; NSC_BLOCK]; 2]) {
 		let [l, r] = out;
 		let ptrs = [l.as_mut_ptr(), r.as_mut_ptr()];
 		// SAFETY: an initialized instance; the voices it was initialized with
-		unsafe { (self.c.table().process_voices)(self.s(), voices.as_ptr(), g, ptrs.as_ptr()) }
+		unsafe { (self.c().table().process_voices)(self.s(), voices.as_ptr(), g, ptrs.as_ptr()) }
 		self.mono_to_both(out);
 	}
 	fn mono_to_both(&self, out: &mut [[f32; NSC_BLOCK]; 2]) {
-		if self.c.desc().channels < 2 {
+		if self.c().desc().channels < 2 {
 			out[1] = out[0];
 		}
 	}
-	pub fn active_voices(&self) -> i32 {
-		self.view().active_voices()
-	}
 	/// the note ids the component handed back since the last call, into ids: how many
-	pub fn ended(&self, ids: &mut [i32]) -> usize {
+	pub fn ended(&mut self, ids: &mut [i32]) -> usize {
 		// SAFETY: an initialized instance; ids.len() places
-		unsafe { (self.c.table().ended)(self.s(), ids.as_mut_ptr(), ids.len() as i32) }.max(0) as usize
+		unsafe { (self.c().table().ended)(self.s(), ids.as_mut_ptr(), ids.len() as i32) }.max(0) as usize
+	}
+	/// a factory preset (one out of range: refused by the component)
+	pub fn set_preset(&mut self, i: i32) {
+		// SAFETY: an initialized instance
+		unsafe { (self.c().table().set_preset)(self.s(), i) }
+	}
+	pub fn set_param(&mut self, i: usize, v: f32) {
+		// SAFETY: an initialized instance (an index out of range is refused by the component)
+		unsafe { (self.c().table().set_param)(self.s(), i as i32, v) };
+	}
+	/// a preset file (awva-preset/1) into the instance; Err: why the component refused it
+	pub fn load_preset(&mut self, json: &[u8]) -> Result<(), String> {
+		let mut rep = NscPresetReport { loaded: 0, exact: 0, clamped: 0, skipped: 0, missing: 0, error: std::ptr::null() };
+		// SAFETY: an initialized instance; json.len() bytes; the report filled by the component
+		let r = unsafe { (self.c().table().load_preset)(self.s(), json.as_ptr().cast(), json.len() as u32, &mut rep) };
+		if r == 1 { Ok(()) } else { Err(Some(text(rep.error)).filter(|e| !e.is_empty()).unwrap_or("not this engine's preset").into()) }
+	}
+
+	// the reads (a View's, made here too)
+	fn read(&self) -> Read<'_> {
+		Read(&self.r)
+	}
+	pub fn active_voices(&self) -> i32 {
+		self.read().active_voices()
 	}
 	pub fn preset(&self) -> i32 {
-		self.view().preset()
-	}
-	pub fn set_preset(&self, i: i32) {
-		// SAFETY: an initialized instance
-		unsafe { (self.c.table().set_preset)(self.s(), i) }
+		self.read().preset()
 	}
 	pub fn param(&self, i: usize) -> f32 {
-		self.view().param(i)
-	}
-	pub fn set_param(&self, i: usize, v: f32) {
-		// SAFETY: an initialized instance (an index out of range is refused by the component)
-		unsafe { (self.c.table().set_param)(self.s(), i as i32, v) };
+		self.read().param(i)
 	}
 	/// every parameter's value, by index
 	pub fn values(&self) -> Vec<f32> {
-		(0..self.c.params().len()).map(|i| self.param(i)).collect()
-	}
-	/// a preset file (awva-preset/1) into the instance; Err: why the component refused it
-	pub fn load_preset(&self, json: &[u8]) -> Result<(), String> {
-		let mut rep = NscPresetReport { loaded: 0, exact: 0, clamped: 0, skipped: 0, missing: 0, error: std::ptr::null() };
-		// SAFETY: an initialized instance; json.len() bytes; the report filled by the component
-		let r = unsafe { (self.c.table().load_preset)(self.s(), json.as_ptr().cast(), json.len() as u32, &mut rep) };
-		if r == 1 { Ok(()) } else { Err(Some(text(rep.error)).filter(|e| !e.is_empty()).unwrap_or("not this engine's preset").into()) }
-	}
-	/// the sound as a preset file (awva-preset/1) titled title
-	pub fn save_preset(&self, title: &str) -> Vec<u8> {
-		self.view().save_preset(title)
-	}
-}
-
-/// What another thread keeps of an instance an audio thread plays: the component and the state, for
-/// the any-thread reads (nsc.h). The host drops it before the instance.
-#[derive(Clone, Copy)]
-pub struct View {
-	pub c: Component,
-	state: *const c_void,
-}
-
-// SAFETY: the component's any-thread calls (nsc.h) on an instance that outlives the view
-unsafe impl Send for View {}
-
-impl View {
-	pub fn param(&self, i: usize) -> f32 {
-		// SAFETY: an any-thread read of a live instance (an index out of range reads 0)
-		unsafe { (self.c.table().param)(self.state, i as i32) }
-	}
-	pub fn preset(&self) -> i32 {
-		// SAFETY: an any-thread read of a live instance
-		unsafe { (self.c.table().preset)(self.state) }
-	}
-	pub fn active_voices(&self) -> i32 {
-		// SAFETY: an any-thread read of a live instance
-		unsafe { (self.c.table().active_voices)(self.state) }
+		self.read().values()
 	}
 	/// the sound as a preset file (awva-preset/1) titled title (NULs dropped)
 	pub fn save_preset(&self, title: &str) -> Vec<u8> {
+		self.read().save_preset(title)
+	}
+}
+
+/// The any-thread reads of an instance (nsc.h's calls on a `const void*` state), for another thread
+/// than the one playing it: it keeps the instance's state alive. It reads what the instance's calls
+/// last published.
+#[derive(Clone)]
+pub struct View {
+	r: Arc<Regions>,
+}
+
+impl View {
+	pub fn c(&self) -> Component {
+		self.r.c
+	}
+	fn read(&self) -> Read<'_> {
+		Read(&self.r)
+	}
+	pub fn active_voices(&self) -> i32 {
+		self.read().active_voices()
+	}
+	pub fn preset(&self) -> i32 {
+		self.read().preset()
+	}
+	pub fn param(&self, i: usize) -> f32 {
+		self.read().param(i)
+	}
+	/// every parameter's value, by index
+	pub fn values(&self) -> Vec<f32> {
+		self.read().values()
+	}
+	/// the sound as a preset file (awva-preset/1) titled title (NULs dropped)
+	pub fn save_preset(&self, title: &str) -> Vec<u8> {
+		self.read().save_preset(title)
+	}
+}
+
+/// the `const void*` calls, on live regions
+struct Read<'a>(&'a Regions);
+
+impl Read<'_> {
+	fn s(&self) -> *const c_void {
+		self.0.state.get()
+	}
+	fn active_voices(&self) -> i32 {
+		// SAFETY: an any-thread read of an initialized instance
+		unsafe { (self.0.c.table().active_voices)(self.s()) }
+	}
+	fn preset(&self) -> i32 {
+		// SAFETY: an any-thread read of an initialized instance
+		unsafe { (self.0.c.table().preset)(self.s()) }
+	}
+	fn param(&self, i: usize) -> f32 {
+		// SAFETY: an any-thread read of an initialized instance (an index out of range reads 0)
+		unsafe { (self.0.c.table().param)(self.s(), i as i32) }
+	}
+	fn values(&self) -> Vec<f32> {
+		(0..self.0.c.params().len()).map(|i| self.param(i)).collect()
+	}
+	fn save_preset(&self, title: &str) -> Vec<u8> {
 		let title = CString::new(title.replace('\0', "")).expect("no NUL");
 		let mut out = vec![0u8; 16 << 10];
 		loop {
-			// SAFETY: an any-thread read of a live instance; out.len() bytes
-			let n = unsafe { (self.c.table().save_preset)(self.state, title.as_ptr(), out.as_mut_ptr().cast(), out.len() as u32) };
+			// SAFETY: an any-thread read of an initialized instance; out.len() bytes
+			let n = unsafe { (self.0.c.table().save_preset)(self.s(), title.as_ptr(), out.as_mut_ptr().cast(), out.len() as u32) };
 			if n > 0 || out.len() >= MAX_PRESET {
 				out.truncate(n as usize);
 				return out;
@@ -210,11 +316,14 @@ impl View {
 mod tests {
 	use super::*;
 
+	fn va() -> Component {
+		Component::new(&awva_va::awva_va_full).expect("va")
+	}
+
 	#[test]
 	fn a_preset_file_saved_loads_back_and_another_is_refused() {
-		let c = Component::new(&awva_va::awva_va_full).expect("va");
-		let (a, b) = (Instance::new(c), Instance::new(c));
-		assert!(a.init(48000, 10) && b.init(48000, 10));
+		let c = va();
+		let (mut a, mut b) = (Instance::new(c, 48000, 10).expect("va"), Instance::new(c, 48000, 10).expect("va"));
 		a.set_preset(c.presets().len() as i32 - 1);
 		let file = a.save_preset("the last");
 		assert!(file.starts_with(b"{") && file.ends_with(b"}\n") || file.ends_with(b"}"));
@@ -224,14 +333,66 @@ mod tests {
 	}
 
 	#[test]
-	fn reinit_keeps_the_preset_and_the_values() {
-		let c = Component::new(&awva_va::awva_va_full).expect("va");
-		let a = Instance::new(c);
-		assert!(a.init(48000, 10));
+	fn reinit_keeps_the_preset_the_values_and_mono() {
+		let c = va();
+		let mut a = Instance::new(c, 48000, 10).expect("va");
 		a.set_preset(1);
 		a.set_param(0, c.params()[0].min);
+		a.set_mono(true);
 		let before = a.values();
-		assert!(a.reinit(44100, 10, false));
-		assert_eq!((a.preset(), a.values()), (1, before));
+		a.reinit(44100, 10).expect("44.1 kHz");
+		assert_eq!((a.preset(), a.values(), a.mono()), (1, before, true));
+	}
+
+	#[test]
+	fn reinit_keeps_a_preset_files_heroes() {
+		// (finding abi-2) a preset file's sound, heroes and all, through init at another rate
+		let c = va();
+		let mut a = Instance::new(c, 48000, 10).expect("va");
+		let mut j: serde_json::Value = serde_json::from_slice(&a.save_preset("mine")).expect("a preset file");
+		j["heroes"] = serde_json::json!(["drift", "sub"]);
+		a.load_preset(&serde_json::to_vec(&j).expect("json")).expect("loads");
+		let before = a.save_preset("mine");
+		a.reinit(44100, 10).expect("44.1 kHz");
+		assert_eq!(a.save_preset("mine"), before);
+	}
+
+	#[test]
+	fn an_init_refused_says_why() {
+		let c = va();
+		let d = c.desc();
+		let e = Instance::new(c, d.max_rate + 1, 10).err();
+		assert_eq!(e, Some(InitError::Rate { rate: d.max_rate + 1, min: d.min_rate, max: d.max_rate }));
+		assert_eq!(Instance::new(c, 48000, 0).err(), Some(InitError::Voices { voices: 0, max: d.max_voices }));
+		let mut a = Instance::new(c, 48000, 10).expect("va");
+		a.set_preset(2);
+		assert!(a.reinit(1, 10).is_err());
+		assert_eq!(a.preset(), 2, "refused: nothing changed");
+		assert_eq!(
+			e.map(|e| e.to_string()),
+			Some(format!("the engine runs at {} to {} Hz, not {} Hz", d.min_rate, d.max_rate, d.max_rate + 1))
+		);
+	}
+
+	#[test]
+	fn a_view_reads_while_the_instance_plays_on_another_thread_and_outlives_it() {
+		// (finding host-9) the instance moves to its thread; the view reads from this one
+		let c = va();
+		let mut inst = Instance::new(c, 48000, 10).expect("va");
+		let v = inst.view();
+		let played = std::thread::spawn(move || {
+			let mut out = [[0.0; NSC_BLOCK]; 2];
+			for _ in 0..100 {
+				inst.process(&[], &mut out);
+			}
+			inst
+		});
+		for _ in 0..100 {
+			let _ = (v.param(0), v.preset(), v.active_voices());
+		}
+		let inst = played.join().expect("played");
+		inst.view().param(0);
+		drop(inst);
+		assert_eq!(v.values().len(), c.params().len(), "the state lives as long as a view");
 	}
 }

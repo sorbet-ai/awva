@@ -6,12 +6,12 @@
 // event to the next block, each block through the master effects, subnormals flushed), so the app
 // plays what the plugins play, sample for sample (render_equal checks it).
 //
-// Threads: made, initialised and set up on the UI thread; then push(), render() and the setters on
-// the audio thread only; the UI thread reads values through a View (awva-host's, any-thread reads).
-use std::ops::Deref;
+// Threads: made, initialised and set up on the UI thread, then the audio thread's (it is moved there);
+// the UI thread reads values through a View (awva-host's, any-thread reads).
+use std::ops::{Deref, DerefMut};
 
 use awva_host::fx::{self, Fx};
-use awva_host::{Blocks, Component};
+use awva_host::{Blocks, Component, InitError};
 
 /// the plugins' voices
 pub const MAX_VOICES: i32 = 10;
@@ -19,8 +19,7 @@ pub const MAX_VOICES: i32 = 10;
 pub struct Instance {
 	engine: awva_host::Instance,
 	blocks: Blocks,
-	pub nv: i32,
-	pub mono: bool,
+	nv: i32,
 }
 
 /// the component's calls on the instance (awva-host's)
@@ -30,29 +29,23 @@ impl Deref for Instance {
 		&self.engine
 	}
 }
+impl DerefMut for Instance {
+	fn deref_mut(&mut self) -> &mut awva_host::Instance {
+		&mut self.engine
+	}
+}
 
 impl Instance {
-	pub fn new(c: Component) -> Box<Self> {
-		Box::new(Self {
-			engine: awva_host::Instance::new(c),
-			blocks: Blocks::default(),
-			nv: MAX_VOICES.min(c.desc().max_voices),
-			mono: false,
-		})
+	/// an instance at a rate, with the plugins' voices; Err: the engine refused it
+	pub fn new(c: Component, rate: i32) -> Result<Box<Self>, InitError> {
+		let nv = MAX_VOICES.min(c.desc().max_voices);
+		Ok(Box::new(Self { engine: awva_host::Instance::new(c, rate, nv)?, blocks: Blocks::default(), nv }))
 	}
-	/// (before any audio-thread call) false for a rate the engine doesn't take
-	pub fn init(&mut self, rate: i32) -> bool {
+	/// init at another rate, the sound kept (as the plugin's activate()); refused: nothing changed
+	pub fn reinit(&mut self, rate: i32) -> Result<(), InitError> {
+		self.engine.reinit(rate, self.nv)?;
 		self.blocks.clear();
-		self.engine.init(rate, self.nv)
-	}
-	/// init at another rate, the preset, values and mono kept (as the plugin's activate())
-	pub fn reinit(&mut self, rate: i32) -> bool {
-		self.blocks.clear();
-		self.engine.reinit(rate, self.nv, self.mono)
-	}
-	pub fn set_mono(&mut self, on: bool) {
-		self.mono = on;
-		self.engine.set_mono(on);
+		Ok(())
 	}
 	/// the queue emptied (panic)
 	pub fn drop_events(&mut self) {
@@ -70,7 +63,7 @@ impl Instance {
 	/// the next frames, each block through the master effects (the player's: they outlive an engine
 	/// swap, as the board's) at these values
 	pub fn render(&mut self, l: &mut [f32], r: &mut [f32], effects: &mut Fx, values: &[f32; fx::COUNT]) {
-		let e = &self.engine;
+		let e = &mut self.engine;
 		self.blocks.play(l, r, |_, _, events, out| {
 			e.process(events, out);
 			// (the app's notes have no ids: the ones handed back are dropped)

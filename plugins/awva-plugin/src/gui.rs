@@ -141,7 +141,7 @@ impl crate::editor::Host for Link {
 	}
 	fn voices(&self) -> i32 {
 		let s = self.s();
-		if s.active.load(Ordering::Acquire) { s.inst.active_voices() } else { 0 }
+		if s.active.load(Ordering::Acquire) { s.view.active_voices() } else { 0 }
 	}
 	fn theme(&self) -> String {
 		self.theme.clone()

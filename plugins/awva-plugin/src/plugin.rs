@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //! The plugin's parts as clack has them:
-//!   Shared       what every thread sees: the component's instance, the values a loaded preset or
-//!                state brings, the editor's changes on their way to the audio thread
+//!   Shared       what every thread sees: the instance's reads, its home while inactive (Live: the
+//!                instance, which the audio thread takes while active), the values a loaded preset
+//!                or state brings, the editor's changes on their way to the audio thread
 //!   MainThread   presets, state, the editor, the host's rescans (state.rs, ports.rs, gui.rs)
 //!   Audio        an active plugin's audio thread: notes, blocks, process() (audio.rs)
 use std::cell::{Cell, RefCell};
@@ -10,7 +11,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 use awva_host::abi::NscDesc;
-use awva_host::{Component, Instance, Ring, fx};
+use awva_host::{Component, Consumer, InitError, Instance, Producer, View, fx, ring};
 use clack_extensions::params::{HostParams, ParamRescanFlags};
 use clack_plugin::prelude::*;
 
@@ -53,10 +54,22 @@ pub struct GuiEv {
 	pub value: f64,
 }
 
+/// What plays the sound: the instance, and the editor's changes on their way to it. The main
+/// thread's while the plugin is inactive (Shared::home), the audio thread's while it is active
+/// (activate takes it, deactivate gives it back): the thread that has it is the one that may play
+/// it and change it.
+pub struct Live {
+	pub inst: Instance,
+	gui: Consumer<GuiEv>,
+}
+
 /// What every thread of the plugin sees
 pub struct Shared<'a> {
 	pub host: HostSharedHandle<'a>,
-	pub inst: Instance,
+	/// the instance's reads, for any thread
+	pub view: View,
+	/// what plays the sound, while the plugin is inactive (None: the audio thread has it)
+	pub home: Mutex<Option<Live>>,
 	pub nv: i32,
 	pub sr: AtomicI32,
 	pub active: AtomicBool,
@@ -68,8 +81,9 @@ pub struct Shared<'a> {
 	pub pending: Pending,
 	/// the audio thread applied a loaded preset or state: the host reads the values again
 	pub rescan: AtomicBool,
-	/// the editor's changes, its thread -> the audio thread (or the params flush); 512 ahead: dropped
-	pub gui: Ring<GuiEv>,
+	/// the editor's changes, its thread -> the audio thread (or the params flush: Live's end); 512
+	/// ahead: dropped
+	gui: Mutex<Producer<GuiEv>>,
 	/// the editor's values not yet applied (NaN: none): set with its change, cleared when the audio
 	/// thread (or the flush) applies it
 	pub gui_val: Box<[AtomicU32]>,
@@ -87,14 +101,17 @@ pub struct Shared<'a> {
 impl<'a> PluginShared<'a> for Shared<'a> {}
 
 impl<'a> Shared<'a> {
-	pub fn new(host: HostSharedHandle<'a>, c: Component) -> Shared<'a> {
+	/// the shared part over an instance at 48 kHz (the host's rate comes with activate); Err: the
+	/// component refused it
+	pub fn new(host: HostSharedHandle<'a>, c: Component) -> Result<Shared<'a>, InitError> {
 		let d = c.desc();
 		let nv = MAX_VOICES.min(d.max_voices);
-		let inst = Instance::new(c);
-		inst.init(48000, nv); // (48 kHz: in every engine's range)
+		let inst = Instance::new(c, 48000, nv)?;
 		let n = c.params().len();
-		Shared {
+		let (gui_tx, gui_rx) = ring::new(512);
+		Ok(Shared {
 			host,
+			view: inst.view(),
 			nv,
 			sr: AtomicI32::new(48000),
 			active: AtomicBool::new(false),
@@ -103,20 +120,24 @@ impl<'a> Shared<'a> {
 			out_index: c.param_named("output"),
 			pending: Pending { st: AtomicI32::new(0), preset: AtomicI32::new(-1), mono: AtomicI32::new(-1), values: nan_values(n) },
 			rescan: AtomicBool::new(false),
-			gui: Ring::new(512),
+			gui: Mutex::new(gui_tx),
 			gui_val: nan_values(n),
 			gui_preset: AtomicI32::new(-1),
 			next_token: AtomicI32::new(0),
 			source: Mutex::new(None),
 			fx: fx::defaults().iter().map(|&v| AtomicU32::new(v.to_bits())).collect(),
-			inst,
-		}
+			home: Mutex::new(Some(Live { inst, gui: gui_rx })),
+		})
 	}
 	pub fn c(&self) -> Component {
-		self.inst.c
+		self.view.c()
 	}
 	pub fn d(&self) -> &'static NscDesc {
-		self.inst.c.desc()
+		self.c().desc()
+	}
+	/// what plays the sound, while it is the main thread's (the plugin inactive)
+	pub fn home(&self) -> std::sync::MutexGuard<'_, Option<Live>> {
+		self.home.lock().unwrap_or_else(|e| e.into_inner())
 	}
 	pub fn num_params(&self) -> usize {
 		self.c().params().len()
@@ -126,31 +147,30 @@ impl<'a> Shared<'a> {
 		if id == MONO_ID { None } else { self.c().param_index(id) }
 	}
 
-	/// a preset, mono and values (NaN: unchanged) into the instance: the audio thread, or the main
-	/// thread while inactive
-	pub fn apply(&self, preset: i32, leg: i32, values: impl Fn(usize) -> f32) {
+	/// a preset, mono and values (NaN: unchanged) into the instance (its thread's)
+	pub fn apply(&self, inst: &mut Instance, preset: i32, leg: i32, values: impl Fn(usize) -> f32) {
 		if preset >= 0 && preset < self.d().num_presets {
-			self.inst.set_preset(preset);
+			inst.set_preset(preset);
 		}
 		if leg >= 0 {
 			self.mono.store(leg != 0, Ordering::Release);
-			self.inst.set_mono(leg != 0);
+			inst.set_mono(leg != 0);
 		}
 		for i in 0..self.num_params() {
 			let v = values(i);
 			if !v.is_nan() {
-				self.inst.set_param(i, v);
+				inst.set_param(i, v);
 			}
 		}
 	}
 	/// the loaded preset or state, by the audio thread before its next block (or the main thread at
 	/// deactivate): true if there was one
-	pub fn apply_pending(&self) -> bool {
+	pub fn apply_pending(&self, inst: &mut Instance) -> bool {
 		if self.pending.st.compare_exchange(2, 3, Ordering::AcqRel, Ordering::Acquire).is_err() {
 			return false;
 		}
 		let p = &self.pending;
-		self.apply(p.preset.load(Ordering::Acquire), p.mono.load(Ordering::Acquire), |i| load_f32(&p.values[i]));
+		self.apply(inst, p.preset.load(Ordering::Acquire), p.mono.load(Ordering::Acquire), |i| load_f32(&p.values[i]));
 		p.st.store(0, Ordering::Release);
 		true
 	}
@@ -167,7 +187,7 @@ impl<'a> Shared<'a> {
 				return v as f64;
 			}
 		}
-		self.inst.param(k) as f64
+		self.view.param(k) as f64
 	}
 	pub fn mono_value(&self) -> f64 {
 		let m = self.pending.mono.load(Ordering::Acquire);
@@ -189,8 +209,8 @@ impl<'a> Shared<'a> {
 			store_f32(&self.fx[i], w);
 		}
 	}
-	/// a parameter change (the audio thread, or the main thread while inactive)
-	pub fn param(&self, id: u32, value: f64) {
+	/// a parameter change, into the instance (its thread's)
+	pub fn param(&self, inst: &mut Instance, id: u32, value: f64) {
 		if let Some(k) = fx::index_of(id) {
 			self.set_fx(k, value as f32);
 			return;
@@ -198,11 +218,11 @@ impl<'a> Shared<'a> {
 		if id == MONO_ID {
 			let on = value >= 0.5;
 			self.mono.store(on, Ordering::Release);
-			self.inst.set_mono(on);
+			inst.set_mono(on);
 			return;
 		}
 		if let Some(i) = self.index_of(id) {
-			self.inst.set_param(i, value as f32);
+			inst.set_param(i, value as f32);
 		}
 	}
 
@@ -216,11 +236,16 @@ impl<'a> Shared<'a> {
 	/// else by the audio thread before its next block
 	pub fn load_values(&self, host: &HostMainThreadHandle, preset: i32, leg: i32, values: &[f32]) {
 		let at = |i: usize| values.get(i).copied().unwrap_or(f32::NAN);
-		if !self.active.load(Ordering::Acquire) {
-			self.apply(preset, leg, at);
-			self.rescan_values(host);
+		if let Some(live) = self.home().as_mut() {
+			self.apply(&mut live.inst, preset, leg, at);
+		} else {
+			self.pend(preset, leg, at);
 			return;
 		}
+		self.rescan_values(host);
+	}
+	/// a preset, mono and values for the audio thread, before its next block
+	fn pend(&self, preset: i32, leg: i32, at: impl Fn(usize) -> f32) {
 		loop {
 			// take the slot (the audio thread holds it only while applying it)
 			let st = self.pending.st.load(Ordering::Acquire);
@@ -245,7 +270,7 @@ impl<'a> Shared<'a> {
 	/// the editor's thread: a gesture or a value for the host, which is asked for a flush; false
 	/// when 512 wait (dropped)
 	pub fn gui_push(&self, kind: u16, id: u32, value: f64) -> bool {
-		if self.gui.push(GuiEv { kind, id, value }).is_err() {
+		if self.gui.lock().unwrap_or_else(|e| e.into_inner()).push(GuiEv { kind, id, value }).is_err() {
 			return false;
 		}
 		if let Some(hp) = self.host.get_extension::<HostParams>() {
@@ -266,17 +291,17 @@ impl<'a> Shared<'a> {
 	fn gui_shown(&self, k: usize, v: f32) {
 		let _ = self.gui_val[k].compare_exchange(v.to_bits(), f32::NAN.to_bits(), Ordering::AcqRel, Ordering::Acquire);
 	}
-	/// the audio thread (or the flush): the editor's changes applied, and told to the host, at frame
-	/// 0; true if there were any
-	pub fn gui_drain(&self, out: &mut OutputEvents) -> bool {
+	/// the thread that has what plays (the audio thread, or the flush while inactive): the editor's
+	/// changes applied, and told to the host, at frame 0; true if there were any
+	pub fn gui_drain(&self, live: &mut Live, out: &mut OutputEvents) -> bool {
 		use clack_plugin::events::event_types::{ParamGestureBeginEvent, ParamGestureEndEvent, ParamValueEvent};
 		let mut any = false;
-		while let Some(e) = self.gui.pop() {
+		while let Some(e) = live.gui.pop() {
 			any = true;
 			let Some(id) = ClapId::from_raw(e.id) else { continue };
 			match e.kind {
 				clap_sys::events::CLAP_EVENT_PARAM_VALUE => {
-					self.param(e.id, e.value);
+					self.param(&mut live.inst, e.id, e.value);
 					if let Some(k) = self.index_of(e.id) {
 						self.gui_shown(k, e.value as f32);
 					}
@@ -298,7 +323,7 @@ impl<'a> Shared<'a> {
 pub struct MainThread<'a> {
 	pub shared: &'a Shared<'a>,
 	pub host: HostMainThreadHandle<'a>,
-	/// a scratch instance, for reading preset files without touching the live one
+	/// a scratch instance, for reading preset files without touching the one playing
 	pub scratch: RefCell<Option<Instance>>,
 	/// the editor, while the host has one
 	pub gui: RefCell<Option<Gui>>,

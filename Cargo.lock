@@ -645,6 +645,7 @@ dependencies = [
  "awva-component",
  "awva-fx",
  "awva-va",
+ "serde_json",
 ]
 
 [[package]]
