@@ -95,7 +95,11 @@ fn smoke(a: &Args) -> ExitCode {
 		core.stop();
 		return ExitCode::from(2);
 	}
-	core.set_master_db(0.0);
+	if let Err(e) = core.set_master_db(0.0) {
+		eprintln!("smoke: {e}");
+		core.stop();
+		return ExitCode::from(2);
+	}
 	println!("smoke: {}", serde_json::to_string(&core.audio()).unwrap_or_default());
 	// the controller's stream, each message at its time (48 kHz frames on the core's clock)
 	let ev = mpe_controller_performance(48000, seconds);

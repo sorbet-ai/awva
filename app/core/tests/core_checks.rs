@@ -17,6 +17,7 @@
 //   - a Bluetooth endpoint's buffer raised on its late wake-ups, kept for the next start
 //   - the output chosen, on a fake endpoint list: listed with its bus, kept, missing at the start
 //     (the default plays, a line says so), a switch faded in at -12 dB at most, the buffer its bus allows
+//   - an audio thread that takes no commands: an engine chosen then is refused, the one playing kept
 // The core is one per process: the checks that start it run in order, in one test.
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -422,7 +423,7 @@ fn held_note_rms(builtin: &Path, scratch: &Path, sim_db: Option<f64>, name: &str
 	// (the master effects bypassed, a held sine is a sine: their chorus and plate would move the
 	// level with where the note falls against their LFOs)
 	core.set_fx(fx::named("bypass").expect("bypass"), 1.0).expect("the effects bypassed");
-	core.set_master_db(-6.0);
+	core.set_master_db(-6.0).expect("the level set");
 	core.ump(&[0x4090_3c00, 0xc000_0000]); // (MIDI 2.0 Note On, key 60)
 	std::thread::sleep(Duration::from_millis(1500));
 	core.stop();
@@ -560,7 +561,7 @@ fn output_device_checks(builtin: &Path, scratch: &Path) {
 		listed && a.device == "Speakers" && a.chosen.is_empty() && !a.missing,
 		"every endpoint listed with its bus and the default; the default plays: {d:?} {a:?}"
 	);
-	core.set_master_db(0.0);
+	core.set_master_db(0.0).expect("the level set");
 	let _ = core.set_audio_mode(AudioMode::Exclusive, Some(144));
 	let usb = core.set_audio_device("usb-dac").is_ok();
 	let st = core.status();
@@ -594,6 +595,28 @@ fn output_device_checks(builtin: &Path, scratch: &Path) {
 	let _ = std::fs::remove_file(&settings);
 }
 
+/// an audio thread that isn't taking commands (a null sink waking every 10 s), its command ring
+/// filled: an engine chosen then is refused, and the sound is still the engine playing (its instance
+/// alive: the UI's view of it is read)
+fn stalled_audio_checks(builtin: &Path, scratch: &Path) {
+	let mut core = start(serde_json::json!({
+		"no_audio": true, "midi": false, "settings": "", "builtin_dir": builtin, "engines_dir": scratch.join("none"), "null_period": 480000,
+	}));
+	core.select_engine("builtin:sine").expect("sine plays");
+	std::thread::sleep(Duration::from_millis(100)); // (past the stream's first wake-up)
+	for _ in 0..1024 {
+		let _ = core.set_param(0, 0.5);
+	}
+	let r = core.select_engine("builtin:va");
+	let s = core.sound().expect("a sound");
+	assert!(
+		r.is_err() && s.engine.key == "builtin:sine" && s.params.iter().all(|p| p.value.is_finite()),
+		"an engine chosen while the audio takes no commands is refused, the one playing kept: {r:?}, {}",
+		s.engine.key
+	);
+	core.stop();
+}
+
 /// ioquay's audio self-test, run first, before the core takes the library up: the period, exclusive
 /// and Bluetooth policy, the bus names, glitches and sessions on null devices and fake endpoints (no
 /// device is opened)
@@ -614,5 +637,6 @@ fn the_core_and_its_audio_and_packages() {
 	exclusive_volume_checks(&b, &s);
 	bluetooth_checks(&b, &s);
 	output_device_checks(&b, &s);
+	stalled_audio_checks(&b, &s);
 	let _ = std::fs::remove_dir_all(&s);
 }

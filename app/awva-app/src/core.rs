@@ -18,10 +18,10 @@ pub trait Backend {
 	fn select_engine(&mut self, key: &str) -> Result<(), String>;
 	fn sound(&mut self) -> Option<Sound>;
 	fn select_preset(&mut self, index: i32) -> Result<(), String>;
-	fn set_param(&mut self, index: usize, value: f64);
-	fn set_mono(&mut self, on: bool);
-	fn panic(&mut self);
-	fn set_master_db(&mut self, db: f64);
+	fn set_param(&mut self, index: usize, value: f64) -> Result<(), String>;
+	fn set_mono(&mut self, on: bool) -> Result<(), String>;
+	fn panic(&mut self) -> Result<(), String>;
+	fn set_master_db(&mut self, db: f64) -> Result<(), String>;
 	fn status(&mut self) -> Status;
 	fn midi_ports(&mut self) -> Vec<MidiPortInfo>;
 	fn midi_refresh(&mut self);
@@ -57,16 +57,16 @@ impl Backend for Core {
 	fn select_preset(&mut self, index: i32) -> Result<(), String> {
 		Core::select_preset(self, index)
 	}
-	fn set_param(&mut self, index: usize, value: f64) {
-		let _ = Core::set_param(self, index, value as f32); // (an index the sound has)
+	fn set_param(&mut self, index: usize, value: f64) -> Result<(), String> {
+		Core::set_param(self, index, value as f32)
 	}
-	fn set_mono(&mut self, on: bool) {
+	fn set_mono(&mut self, on: bool) -> Result<(), String> {
 		Core::set_mono(self, on)
 	}
-	fn panic(&mut self) {
+	fn panic(&mut self) -> Result<(), String> {
 		Core::panic(self)
 	}
-	fn set_master_db(&mut self, db: f64) {
+	fn set_master_db(&mut self, db: f64) -> Result<(), String> {
 		Core::set_master_db(self, db as f32)
 	}
 	fn status(&mut self) -> Status {

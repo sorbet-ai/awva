@@ -97,14 +97,14 @@ fn the_core_as_the_screen_sees_it() {
 	let i = s.heroes[0];
 	let p = &s.params[i];
 	let v = p.min + (p.max - p.min) * 0.25;
-	core!().set_param(i, v);
+	core!().set_param(i, v).expect("the parameter set");
 	std::thread::sleep(Duration::from_millis(100));
 	let got = core!().sound().expect("a sound").params[i].value;
 	let tol = (p.max - p.min) * 1e-3 + if p.kind != 0 { 0.5 } else { 0.0 };
 	assert!((got - v).abs() <= tol, "{got} for {v}");
 
 	// an MPE note sounds, through the safety chain, and the master level is the core's
-	core!().set_master_db(0.0);
+	core!().set_master_db(0.0).expect("the level set");
 	// (an MPE note on member channel 2: bend centre, Note On, pressure, then off)
 	c.ump(&[0x20E10040, 0x20913C64, 0x20D15000]);
 	let s = wait_for(&mut c, |s| s.peak_l > 0.01);
@@ -113,7 +113,7 @@ fn the_core_as_the_screen_sees_it() {
 	assert!(s.midi_events >= 3);
 	assert_eq!(s.master_db, 0.0);
 	c.ump(&[0x20813C40]);
-	core!().set_master_db(-60.0);
+	core!().set_master_db(-60.0).expect("the level set");
 	assert_eq!(core!().status().master_db, -60.0);
 
 	// the outputs listed, one chosen, an unknown one refused

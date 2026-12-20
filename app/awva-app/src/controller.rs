@@ -175,24 +175,30 @@ impl Controller {
 	}
 
 	pub fn set_param(&mut self, i: usize, v: f64) {
-		self.core.set_param(i, v);
-		if let Some(p) = self.sound.as_mut().and_then(|s| s.params.get_mut(i)) {
+		let r = self.core.set_param(i, v);
+		if r.is_ok()
+			&& let Some(p) = self.sound.as_mut().and_then(|s| s.params.get_mut(i))
+		{
 			p.value = v;
 		}
+		self.refused(r);
 	}
 
 	pub fn set_mono(&mut self, on: bool) {
-		self.core.set_mono(on);
+		let r = self.core.set_mono(on);
+		self.refused(r);
 		self.sound = self.core.sound();
 	}
 
 	pub fn set_master(&mut self, db: f64) {
-		self.core.set_master_db(db);
+		let r = self.core.set_master_db(db);
+		self.refused(r);
 		self.status = self.core.status();
 	}
 
 	pub fn panic(&mut self) {
-		self.core.panic();
+		let r = self.core.panic();
+		self.refused(r);
 	}
 
 	pub fn rescan(&mut self) {

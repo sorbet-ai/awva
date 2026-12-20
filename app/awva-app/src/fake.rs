@@ -142,25 +142,29 @@ impl Backend for FakeBackend {
 		s.sound.preset = index;
 		Ok(())
 	}
-	fn set_param(&mut self, index: usize, value: f64) {
+	fn set_param(&mut self, index: usize, value: f64) -> Result<(), String> {
 		let mut s = self.0.borrow_mut();
 		s.calls.push(format!("param {index} {value:.3}"));
 		if let Some(p) = s.sound.params.get_mut(index) {
 			p.value = value;
 		}
+		Ok(())
 	}
-	fn set_mono(&mut self, on: bool) {
+	fn set_mono(&mut self, on: bool) -> Result<(), String> {
 		let mut s = self.0.borrow_mut();
 		s.calls.push(format!("mono {on}"));
 		s.sound.mono = on;
+		Ok(())
 	}
-	fn panic(&mut self) {
+	fn panic(&mut self) -> Result<(), String> {
 		self.0.borrow_mut().calls.push("panic".into());
+		Ok(())
 	}
-	fn set_master_db(&mut self, db: f64) {
+	fn set_master_db(&mut self, db: f64) -> Result<(), String> {
 		let mut s = self.0.borrow_mut();
 		s.calls.push(format!("master {db:.0}"));
 		s.status.master_db = db as f32;
+		Ok(())
 	}
 	fn status(&mut self) -> Status {
 		self.0.borrow().status

@@ -650,12 +650,15 @@ impl Core {
 			preset = 0;
 		}
 		let strict = key.starts_with("package:") && !self.is_builtin_comp(&e);
-		self.ui = Some(inst.view());
+		// (the view is the UI's once the instance is sent: what the UI shows is what plays; one not
+		// sent is freed here)
+		let view = inst.view();
+		self.send(Cmd::Swap(strict, Some(inst)))?;
+		self.ui = Some(view);
 		self.engine = Some(e);
 		self.engine_key = key.to_string();
 		self.preset = preset;
 		self.mono = false;
-		self.send(Cmd::Swap(strict, Some(inst)));
 		self.settings.engine = key.to_string();
 		self.settings.preset = Some(preset);
 		self.save_settings();
@@ -673,11 +676,7 @@ impl Core {
 			(Some(e), Some(_)) if i >= 0 && (i as usize) < e.presets.len() => e.presets[i as usize].clone(),
 			_ => return Err("no such preset".into()),
 		};
-		if p.factory >= 0 {
-			self.send(Cmd::SetPreset(p.factory));
-		} else {
-			self.send(Cmd::LoadText(p.text));
-		}
+		self.send(if p.factory >= 0 { Cmd::SetPreset(p.factory) } else { Cmd::LoadText(p.text) })?;
 		self.preset = i;
 		self.settings.preset = Some(i);
 		self.save_settings();
@@ -685,38 +684,37 @@ impl Core {
 	}
 	pub fn set_param(&mut self, i: usize, v: f32) -> Result<(), String> {
 		match &self.ui {
-			Some(u) if i < u.c().params().len() => {
-				self.send(Cmd::SetParam(i, v));
-				Ok(())
-			}
+			Some(u) if i < u.c().params().len() => self.send(Cmd::SetParam(i, v)),
 			_ => Err("no such parameter".into()),
 		}
 	}
-	pub fn set_mono(&mut self, on: bool) {
+	pub fn set_mono(&mut self, on: bool) -> Result<(), String> {
+		self.send(Cmd::Mono(on))?;
 		self.mono = on;
-		self.send(Cmd::Mono(on));
+		Ok(())
 	}
 	/// a master effect's value (the board's parameters, target 1 of its protocol), kept in the
 	/// settings (Settings::effects); Err: no such effect parameter, or NaN
 	pub fn set_fx(&mut self, i: usize, v: f32) -> Result<(), String> {
 		let w = fx::stored_value(i, v).ok_or("no such effect parameter")?;
+		self.send(Cmd::SetFx(i, w))?;
 		self.fx_values[i] = w;
-		self.send(Cmd::SetFx(i, w));
 		self.settings.effects.insert(text(fx::params()[i].name).to_string(), w);
 		self.save_settings();
 		Ok(())
 	}
 	/// every note off, the engine reset
-	pub fn panic(&mut self) {
-		self.send(Cmd::Panic);
+	pub fn panic(&mut self) -> Result<(), String> {
+		self.send(Cmd::Panic)
 	}
 	/// the master level, dB (-60 .. +6; -60 is silence)
-	pub fn set_master_db(&mut self, db: f32) {
+	pub fn set_master_db(&mut self, db: f32) -> Result<(), String> {
 		let db = db.clamp(MASTER_MIN_DB, MASTER_MAX_DB);
+		self.send(Cmd::Master(db))?;
 		self.master_db = db;
-		self.send(Cmd::Master(db));
 		self.settings.master_db = Some(db);
 		self.save_settings();
+		Ok(())
 	}
 
 	/// the knobs: a preset file's own heroes, else the factory preset's, else the engine's (awva-host's,
@@ -809,18 +807,10 @@ impl Core {
 		}
 	}
 
-	fn send(&mut self, c: Cmd) {
-		let mut c = c;
-		for k in 0.. {
-			match self.cmds.push(c) {
-				Ok(()) => return,
-				Err(back) => c = back,
-			}
-			if k > 200 {
-				return; // (the audio thread isn't taking them: dropped)
-			}
-			std::thread::sleep(Duration::from_millis(1));
-		}
+	/// a command to the audio thread; Err: its ring is full (the audio thread isn't taking them), the
+	/// command not sent (and freed here: an instance in it was never the audio thread's)
+	fn send(&mut self, c: Cmd) -> Result<(), String> {
+		self.cmds.push(c).map_err(|_| "the audio isn't taking commands: try again, or restart the audio".to_string())
 	}
 	fn drain_rets(&mut self) {
 		while self.rets.pop().is_some() {}
