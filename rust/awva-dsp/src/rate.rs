@@ -2,9 +2,32 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What a sample rate allows an engine: the highest frequency a filter or a mode may be set to
 //! (max_hz), and the top of a band of modes, made in Hz at 48 kHz and brought under it at the low
-//! rates (BandTop). An engine's own caps in Hz stay as they are where the rate allows them: at
-//! 44.1 kHz and up these rules give the same numbers, at 48 kHz the same bits.
+//! rates (BandTop); a delay line's memory (delay_len) and its longest delay (delay_max) at a rate.
+//! An engine's own caps in Hz stay as they are where the rate allows them: at 44.1 kHz and up
+//! these rules give the same numbers, at 48 kHz the same bits.
 use crate::math::{clamp, fmin};
+
+/// The highest sample rate an engine's delay lines hold their longest delay at: twice 48 kHz on a
+/// PC, whose regions an embedded host's memory still takes (bowed's strings: 200 KB of fast RAM,
+/// awva_sdk's example profile 256 KB); the board's 48 kHz in a board module (feature "board"),
+/// whose memory is the board's. Above it the longest delays are cut to the memory (at 192 kHz on a
+/// PC: a period of 4096 samples at most, notes down to about 30).
+pub const DELAY_RATE: i32 = if cfg!(feature = "board") { 48_000 } else { 96_000 };
+
+/// a delay line made as `len48` samples at 48 kHz (a power of two): its memory, at DELAY_RATE
+/// (still a power of two)
+pub const fn delay_len(len48: usize) -> usize {
+	const K: usize = (DELAY_RATE / 48_000) as usize;
+	const _: () = assert!(K * 48_000 == DELAY_RATE as usize && K.is_power_of_two());
+	len48 * K
+}
+
+/// the longest delay a line made as `len48` samples at 48 kHz, less `margin`, allows at the rate
+/// `x48` times 48 kHz: the same time as at 48 kHz, within its memory (delay_len)
+#[inline(always)]
+pub fn delay_max(len48: usize, margin: usize, x48: f32) -> f32 {
+	fmin((len48 - margin) as f32 * x48, (delay_len(len48) - margin) as f32)
+}
 
 /// the highest frequency a filter is set to, or a mode turns at, at sample rate `sr`: 0.45 of it.
 /// There the prewarped tangent (math::tan, svf_pade: a pole at a quarter turn, sr / 2) and a mode's

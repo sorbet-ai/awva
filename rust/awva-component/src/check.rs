@@ -296,3 +296,41 @@ pub fn low_rates_hold(c: &NscComponent) {
 		}
 	}
 }
+
+/// the fundamental's period in samples, by autocorrelation over lags lo..hi (parabolic peak)
+fn period(x: &[f32], lo: usize, hi: usize) -> f32 {
+	let n = x.len() - hi - 1;
+	let r = |lag: usize| (0..n).map(|i| x[i] as f64 * x[i + lag] as f64).sum::<f64>();
+	let rs: Vec<f64> = (lo - 1..=hi + 1).map(r).collect();
+	let best = (1..rs.len() - 1).max_by(|&a, &b| rs[a].total_cmp(&rs[b])).unwrap();
+	let (a, b, c) = (rs[best - 1], rs[best], rs[best + 1]);
+	let d = a - 2.0 * b + c;
+	(lo - 1 + best) as f32 + if d != 0.0 { (0.5 * (a - c) / d) as f32 } else { 0.0 }
+}
+
+/// the low notes keep their pitch at the high rates: every preset's notes 28 and 33 at 96 kHz and
+/// 33 at 192 kHz (where the delay lines reach down to about note 30: awva_dsp::DELAY_RATE), held,
+/// within 10 cents of 48 kHz where 48 kHz plays them (within 50 cents of the note: a preset's range
+/// may not reach so low), as a delay line sized for 48 kHz did not
+pub fn low_notes_hold_their_pitch(c: &NscComponent) {
+	for p in presets(c) {
+		for note in [28.0f32, 33.0] {
+			let nominal = 48000.0 / (440.0 * 2f32.powf((note - 69.0) / 12.0)); // the period at 48 kHz
+			let at = |rate: i32| {
+				let x = chord(c, rate, p, &[note], 0.6);
+				let k = (rate / 48000) as usize; // (every k-th sample: the period at 48 kHz's scale)
+				let x: Vec<f32> = x[x.len() / 2..].chunks(k).map(|s| s.iter().sum::<f32>()).collect();
+				if rms(&x) < 1e-4 { None } else { Some(period(&x, (nominal * 0.6) as usize, (nominal * 1.6) as usize)) }
+			};
+			let Some(p48) = at(48000) else { continue };
+			if (1200.0 * (nominal / p48).log2()).abs() > 50.0 {
+				continue;
+			}
+			for rate in if note < 33.0 { &[96000][..] } else { &[96000, 192000][..] } {
+				let pr = at(*rate).unwrap_or(0.0);
+				let cents = 1200.0 * (p48 / pr).log2();
+				assert!(cents.abs() < 10.0, "preset {p}, note {note} at {rate} Hz: {cents:.1} cents from 48 kHz");
+			}
+		}
+	}
+}

@@ -13,8 +13,9 @@ publish.workspace = true
 crate-type = ["rlib"]
 
 [features]
-# a board module: nsc_entry (the embedded component) and the panic handler (a trap)
-module = []
+# a board module: nsc_entry (the embedded component) and the panic handler (a trap), its delay
+# lines sized for the board's 48 kHz (awva_dsp::DELAY_RATE)
+module = ["awva-component/board"]
 # the PC's components: the full and the package profiles (MIDI side, preset files)
 pc = ["awva-component/pc"]
 # the parameters' words left out (NULL: an embedded host that shows none; awva's AWVA_PARAM_TEXT 0)

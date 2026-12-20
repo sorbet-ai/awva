@@ -54,7 +54,7 @@
 use awva_component::conformance::{Conformance, RateTolerance};
 use awva_component::dsp::{
 	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoiseStep, NoteControls, ParamDesc, ParamKind, SvfCoef,
-	decay48, input, math, r48, step48, svf_from_g, svf_tick,
+	decay48, delay_len, delay_max, input, math, r48, step48, svf_from_g, svf_tick,
 };
 use awva_component::engine::{Engine, EngineInfo};
 
@@ -65,9 +65,13 @@ mod param_text;
 pub const MAX_VOICES: usize = 10;
 
 // delay lines: main tube up to (1 - BETA_SAX) * period, short tube up to period / 2.
-// The lowest note (MIDI 20, 26 Hz) has a period of 1881 samples.
-const MAIN_LEN: usize = 2048;
-const SHORT_LEN: usize = 2048;
+// The lowest note (MIDI 20, 26 Hz) has a period of 1881 samples at 48 kHz. Their lengths at
+// 48 kHz; their memory (delay_len) and the longest delays they allow at a
+// rate (delay_max: the same times, within the memory).
+const MAIN48: usize = 2048;
+const SHORT48: usize = 2048;
+const MAIN_LEN: usize = delay_len(MAIN48);
+const SHORT_LEN: usize = delay_len(SHORT48);
 /// lower notes are clamped (period limited by the buffers)
 const NOTE_MIN: f32 = 18.0;
 const NOTE_MAX: f32 = 122.0;
@@ -270,7 +274,8 @@ const VOICE_ZERO: VoiceState = VoiceState {
 	lrng: 0,
 };
 
-/// The delay lines, 16 KB a voice: the bulk region the host gives the engine
+/// The delay lines, 32 KB a voice (16 KB in a board module): the bulk region the host gives the
+/// engine
 #[repr(C)]
 pub struct BulkMemory {
 	main: [[f32; MAIN_LEN]; MAX_VOICES],
@@ -494,9 +499,10 @@ fn process_voice(
 	let cps = clampr((m - 0.2) * 2.5, 0.0, 1.0) * math::exp2(-FCS * f0 * (6.2831853 * 1.442695) / sr);
 	let cbs = 1.0 - cps;
 	let taus = atan_pos(cps * sw / (1.0 - cps * cw)) / w0;
-	let d2_t = clampr(beta * p_ - taus, 1.0, (SHORT_LEN - 2) as f32);
-	let corr = tuning_corr(note, m);
-	let d1_t = clampr(p_ - d2_t - taus - tau - corr, 2.0, (MAIN_LEN - 5) as f32);
+	let x48 = sr / 48000.0;
+	let d2_t = clampr(beta * p_ - taus, 1.0, delay_max(SHORT48, 2, x48));
+	let corr = tuning_corr(note, m) * x48; // (in samples at 48 kHz, of a delay that is a time)
+	let d1_t = clampr(p_ - d2_t - taus - tau - corr, 2.0, delay_max(MAIN48, 5, x48));
 	if jump || wake {
 		// new note: no delay glide
 		s.d1 = d1_t;
@@ -674,7 +680,8 @@ const fn p(name: &'static core::ffi::CStr, min: f32, max: f32, def: f32, text: a
 }
 
 /// the rates whose pitch is further from 48 kHz than the default 3 cents, each a known fault with
-/// its bound (a cent or two above every preset's worst, measured 2026-10-25)
+/// its bound (a cent or two above every preset's worst, measured 2026-12-20; the tuning
+/// correction, in samples at 48 kHz, now scaled to the rate, took 22050 to 192000 Hz within 1 cent)
 const RATE_FAULT: &core::ffi::CStr = c"not diagnosed yet";
 const fn rt(rate: i32, cents: f32) -> RateTolerance {
 	RateTolerance { rate, cents, may_not_sound: false, why: RATE_FAULT }
@@ -721,11 +728,7 @@ unsafe impl Engine for Reed {
 		&[p(c"growl_from", 0.5, 1.5, GTH, param_text::GROWL_FROM), p(c"life", 0.0, 1.0, LIFE_DEFAULT, param_text::LIFE)];
 	const CONFORMANCE: Conformance = Conformance {
 		rate_tolerances: &[
-			rt(11025, 39.0),  // 37.7, sharp (as wind: likely the same cause)
-			rt(22050, 16.0),  // 14.6
-			rt(88200, 7.0),   // 5.5, flat
-			rt(96000, 7.5),   // 6.0
-			rt(192000, 10.5), // 9.0
+			rt(11025, 7.0), // 5.4
 		],
 		..Conformance::DEFAULT
 	};
@@ -885,5 +888,10 @@ mod tests {
 	#[test]
 	fn low_rates_hold() {
 		awva_component::check::low_rates_hold(&super::awva_reed_embedded);
+	}
+
+	#[test]
+	fn low_notes_hold_their_pitch() {
+		awva_component::check::low_notes_hold_their_pitch(&super::awva_reed_embedded);
 	}
 }

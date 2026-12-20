@@ -77,7 +77,7 @@
 use awva_component::conformance::{Conformance, RateTolerance};
 use awva_component::dsp::{
 	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoiseStep, NoteControls, ParamDesc, ParamKind, ParamText,
-	SvfCoef, input,
+	SvfCoef, delay_len, delay_max, input,
 	math::{self, fmax, fmin},
 	max_hz, r48, step48, svf_from_g, svf_pade, svf_tick,
 };
@@ -98,8 +98,10 @@ const NCTRL: usize = BLOCK / CTRL;
 /// interpolated control values (see process_voice)
 const NCV: usize = 10;
 const _: () = assert!(BLOCK.is_multiple_of(CTRL), "CTRL must divide BLOCK");
-/// each half of the bore loop (period <= ~2040 samples, MIDI >= 19.5)
-const BLEN: usize = 1024;
+/// each half of the bore loop as made at 48 kHz (period <= ~2040 samples, MIDI >= 19.5); its
+/// memory (delay_len), and the longest half at a rate (delay_max: the same time, within it)
+const BLEN48: usize = 1024;
+const BLEN: usize = delay_len(BLEN48);
 const BMASK: u32 = BLEN as u32 - 1;
 const DMAX: f32 = (BLEN - 3) as f32;
 /// second steepening stage buffer
@@ -121,7 +123,8 @@ const NUM_PRESETS: usize = presets::COUNT;
 /// the preset after init()
 const DEFAULT_PRESET: usize = 0;
 
-/// The bore delay lines, 8 KB a voice: the bulk region the host gives the engine
+/// The bore delay lines, 16 KB a voice (8 KB in a board module): the bulk region the host gives the
+/// engine
 #[repr(C)]
 pub struct BulkMemory {
 	bore: [[[f32; BLEN]; 2]; MAX_VOICES],
@@ -482,6 +485,8 @@ pub struct Brass {
 	/// smoothed copy used by the DSP (de-zippers live edits)
 	ps: [f32; NPARAMS],
 	sr: f32,
+	/// sr / 48000
+	x48: f32,
 	pi_sr: f32,
 	ph_scale: f32,
 	ctrl_dt: f32,
@@ -660,6 +665,8 @@ struct Ctx<'a> {
 	ty_c: SvfCoef,
 	lv_c: SvfCoef,
 	sr: f32,
+	/// sr / 48000
+	x48: f32,
 	pi_sr: f32,
 	ph_scale: f32,
 	ctrl_dt: f32,
@@ -1041,10 +1048,12 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 	let lpmag = 1.0 / fsqrt(1.0 + ratio * ratio); // and its magnitude
 	let dtot = fmax(p0 - lag * p0 * 0.159154943, 2.0);
 	let mut g = exp2s(-1.442695 * p0 / (fmax(pp[BORE_T], 0.002) * e.sr));
-	g = fmin(g, 0.95) * fmin(fmax((2040.0 - p0) * 0.01, 0.0), 1.0); // no resonance below MIDI ~19.5
+	// no resonance where the bore's halves can't hold the period (below MIDI ~19.5 at 48 kHz)
+	let dcap = delay_max(BLEN48, 24, e.x48);
+	g = fmin(g, 0.95) * fmin(fmax((2040.0 * (dcap / 1000.0) - p0) * (0.01 / e.x48), 0.0), 1.0);
 	let geff = g * lpmag;
-	let d1t = fmin(fmax(0.5 * dtot, 0.5), 1000.0);
-	let d2t = fmin(fmax(dtot - d1t, 1.0), 1000.0);
+	let d1t = fmin(fmax(0.5 * dtot, 0.5), dcap);
+	let d2t = fmin(fmax(dtot - d1t, 1.0), dcap);
 	if start {
 		s.d1 = d1t;
 	}
@@ -1418,6 +1427,7 @@ unsafe impl Engine for Brass {
 		let sr = sample_rate as f32;
 		self.sr = sr;
 		self.pi_sr = 3.14159265 / sr;
+		self.x48 = sr / 48000.0;
 		self.ph_scale = 4294967296.0 / sr;
 		self.ctrl_dt = CTRL as f32 / sr;
 		self.block_dt = BLOCK as f32 / sr;
@@ -1453,6 +1463,7 @@ unsafe impl Engine for Brass {
 			ty_c: self.ty_c,
 			lv_c: self.lv_c,
 			sr: self.sr,
+			x48: self.x48,
 			pi_sr: self.pi_sr,
 			ph_scale: self.ph_scale,
 			ctrl_dt: self.ctrl_dt,
@@ -1700,5 +1711,10 @@ mod tests {
 	#[test]
 	fn low_rates_hold() {
 		awva_component::check::low_rates_hold(&super::awva_brass_embedded);
+	}
+
+	#[test]
+	fn low_notes_hold_their_pitch() {
+		awva_component::check::low_notes_hold_their_pitch(&super::awva_brass_embedded);
 	}
 }

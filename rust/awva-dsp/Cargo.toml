@@ -6,3 +6,7 @@ description = "the engines' shared helpers: controls, parameters, numeric helper
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[features]
+# a board module's build: its delay lines sized for the board's 48 kHz (rate::DELAY_RATE)
+board = []

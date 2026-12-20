@@ -61,7 +61,7 @@
 use awva_component::conformance::{Conformance, RateTolerance};
 use awva_component::dsp::{
 	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoiseStep, NoteControls, NoteGlide, ParamDesc, ParamKind,
-	ParamText, decay48, glide_value, input,
+	ParamText, decay48, delay_len, delay_max, glide_value, input,
 	math::{self, clamp as clampr, fmax, fmin},
 	r48, step48, svf_hz, svf_tick,
 };
@@ -80,9 +80,13 @@ const GLIDE_S: f32 = 0.010;
 pub const MAX_VOICES: usize = 10;
 
 // delay lines (bulk memory): main bore up to a period (cone, flute) or half a period (cylinder) of
-// the lowest note (MIDI 20: 1881 samples), short line for the cone apex / the flute's jet
-const MAIN_LEN: usize = 2048;
-const SHORT_LEN: usize = 1024;
+// the lowest note (MIDI 20: 1881 samples at 48 kHz), short line for the cone apex / the flute's
+// jet. Their lengths at 48 kHz; their memory (delay_len) and the
+// longest delays they allow at a rate (delay_max: the same times, within the memory).
+const MAIN48: usize = 2048;
+const SHORT48: usize = 1024;
+const MAIN_LEN: usize = delay_len(MAIN48);
+const SHORT_LEN: usize = delay_len(SHORT48);
 const NOTE_MIN: f32 = 18.0;
 const NOTE_MAX: f32 = 122.0;
 /// gamma near the reeds' oscillation threshold
@@ -476,7 +480,8 @@ const VOICE_ZERO: VoiceState = VoiceState {
 	lrng: 0,
 };
 
-/// The delay lines, 12 KB a voice: the bulk region the host gives the engine
+/// The delay lines, 24 KB a voice (12 KB in a board module): the bulk region the host gives the
+/// engine
 #[repr(C)]
 pub struct BulkMemory {
 	main: [[f32; MAIN_LEN]; MAX_VOICES],
@@ -514,8 +519,9 @@ pub struct Wind {
 	inv_sr: f32,
 	/// a slur's fingering change, in blocks (GLIDE_S)
 	glide_n: i32,
-	/// sample rate / 48000: CORR is in samples at 48 kHz, of a delay that is a time
-	corr_sr: f32,
+	/// sample rate / 48000: CORR and the delay lines' limits are in samples at 48 kHz, of delays
+	/// that are times
+	x48: f32,
 	/// breath smoothing coefficient (per block)
 	kp: f32,
 	st: Steps,
@@ -855,7 +861,7 @@ struct Ctx<'a> {
 	kind: i32,
 	instrument: usize,
 	glide_n: i32,
-	corr_sr: f32,
+	x48: f32,
 	kp: f32,
 	st: Steps,
 	inv_1mp0: f32,
@@ -1027,11 +1033,11 @@ fn process_voice(
 	}
 
 	// delay lengths: loop delay + filter phase delays + correction = period
-	let corr = tuning_corr(e.instrument, nt) * e.corr_sr;
+	let corr = tuning_corr(e.instrument, nt) * e.x48;
 	let d1_t;
 	let mut d2_t = 1.0f32;
 	if kind == KIND_CYL {
-		d1_t = clampr(0.5 * pp - tau - corr, 2.0, (MAIN_LEN - 5) as f32);
+		d1_t = clampr(0.5 * pp - tau - corr, 2.0, delay_max(MAIN48, 5, e.x48));
 	} else if kind == KIND_CONE {
 		// apex: fixed length (its share at the lowest note is q[APEX]), at most 45% of the period
 		let ap = clampr(q[APEX], 0.05, 0.5);
@@ -1039,12 +1045,12 @@ fn process_voice(
 		let cps = math::exp2(-clampr(q[APEX_LP], 1.0, 30.0) * f0 * (6.2831853 * 1.442695) * isr);
 		b.cbs = 1.0 - cps;
 		let taus = atan_pos(cps * sw / (1.0 - cps * cw)) * p_2pi;
-		d2_t = clampr(beta * pp - taus, 1.0, (SHORT_LEN - 2) as f32);
-		d1_t = clampr(pp - d2_t - taus - tau - corr, 2.0, (MAIN_LEN - 5) as f32);
+		d2_t = clampr(beta * pp - taus, 1.0, delay_max(SHORT48, 2, e.x48));
+		d1_t = clampr(pp - d2_t - taus - tau - corr, 2.0, delay_max(MAIN48, 5, e.x48));
 		b.gs = 0.997 * math::exp2(-rel * d2_t);
 	} else {
-		d1_t = clampr(pp - tau - corr, 2.0, (MAIN_LEN - 5) as f32);
-		d2_t = clampr(clampr(q[JET], 0.05, 1.0) * pp, 1.0, (SHORT_LEN - 2) as f32);
+		d1_t = clampr(pp - tau - corr, 2.0, delay_max(MAIN48, 5, e.x48));
+		d2_t = clampr(clampr(q[JET], 0.05, 1.0) * pp, 1.0, delay_max(SHORT48, 2, e.x48));
 	}
 	b.g *= math::exp2(-rel * d1_t);
 	if jump || wake {
@@ -1253,7 +1259,7 @@ unsafe impl Engine for Wind {
 		self.sr = sample_rate as f32;
 		self.inv_sr = 1.0 / self.sr;
 		self.glide_n = NoteGlide::blocks_for(GLIDE_S, self.sr, BLOCK as i32);
-		self.corr_sr = self.sr / 48000.0; // (exactly 1 at 48 kHz)
+		self.x48 = self.sr / 48000.0; // (exactly 1 at 48 kHz)
 		self.st = Steps::at(r48(self.sr));
 		self.nvoices = voices;
 		self.kind = INSTRUMENTS[FACTORY[DEFAULT_PRESET][INSTRUMENT] as i32 as usize].kind;
@@ -1302,7 +1308,7 @@ unsafe impl Engine for Wind {
 			kind: self.kind,
 			instrument: self.instrument,
 			glide_n: self.glide_n,
-			corr_sr: self.corr_sr,
+			x48: self.x48,
 			kp: self.kp,
 			st: self.st,
 			inv_1mp0: self.inv_1mp0,
@@ -1488,5 +1494,10 @@ mod tests {
 	#[test]
 	fn low_rates_hold() {
 		awva_component::check::low_rates_hold(&super::awva_wind_embedded);
+	}
+
+	#[test]
+	fn low_notes_hold_their_pitch() {
+		awva_component::check::low_notes_hold_their_pitch(&super::awva_wind_embedded);
 	}
 }

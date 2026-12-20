@@ -1117,4 +1117,9 @@ mod tests {
 	fn low_rates_hold() {
 		awva_component::check::low_rates_hold(&super::awva_accordion_embedded);
 	}
+
+	#[test]
+	fn low_notes_hold_their_pitch() {
+		awva_component::check::low_notes_hold_their_pitch(&super::awva_accordion_embedded);
+	}
 }

@@ -109,7 +109,7 @@ Default: the value after `init()` (preset 0). The id is the component ABI's (FNV
 | tail | silent and idle within 2 s of the last release |
 | hot (the engine object) | 10.7578 KB (11016 bytes) (on a 64-bit host) |
 | stream (StreamMemory) | none |
-| bulk (BulkMemory) | 80 KB |
+| bulk (BulkMemory) | 160 KB |
 
 <!-- awva_docs: end -->
 

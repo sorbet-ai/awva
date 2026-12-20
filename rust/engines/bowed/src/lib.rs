@@ -51,7 +51,7 @@
 
 use awva_component::dsp::{
 	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoteControls, ParamDesc, ParamKind, ParamText, decay48,
-	glide_value, input,
+	delay_len, delay_max, glide_value, input,
 	math::{self, clamp as clampf, fmax, fmin},
 	r48, step48,
 };
@@ -65,25 +65,31 @@ mod presets;
 
 /// the voices (arrays sized by it)
 pub const MAX_VOICES: usize = 10;
+// The delay lines as made at 48 kHz; their memory (delay_len) and the longest delays they allow at
+// a rate (delay_max: the same times, within the memory)
 /// >= longest string loop (note 18: 2060 samples, clamped)
-const NECK_LEN: usize = 2048;
+const NECK48: usize = 2048;
+const NECK_LEN: usize = delay_len(NECK48);
 /// >= max bow distance from the bridge (beta <= 0.22: 450)
-const BRIDGE_LEN: usize = 512;
+const BRIDGE48: usize = 512;
+const BRIDGE_LEN: usize = delay_len(BRIDGE48);
 const NECK_MASK: u32 = NECK_LEN as u32 - 1;
 const BRIDGE_MASK: u32 = BRIDGE_LEN as u32 - 1;
 /// body modes
 const NB: usize = 5;
 /// section delay (42 ms)
-const ENS_LEN: usize = 2048;
+const ENS48: usize = 2048;
+const ENS_LEN: usize = delay_len(ENS48);
 const ENS_MASK: u32 = ENS_LEN as u32 - 1;
 
-/// The strings' delay lines, touched every sample (100 KB for 10 voices): the stream region
+/// The strings' delay lines, touched every sample (200 KB for 10 voices; 100 KB in a board
+/// module): the stream region
 #[repr(C, align(32))]
 pub struct StreamMemory {
 	neck: [[f32; NECK_LEN]; MAX_VOICES],
 	bridge: [[f32; BRIDGE_LEN]; MAX_VOICES],
 }
-/// The section delay of the mix (8 KB, any RAM): the bulk region
+/// The section delay of the mix (16 KB; 8 KB in a board module; any RAM): the bulk region
 #[repr(C, align(32))]
 pub struct BulkMemory {
 	ens: [f32; ENS_LEN],
@@ -438,6 +444,10 @@ pub struct Bowed {
 	sr: f32,
 	st: Steps,
 	inv_sr: f32,
+	/// the longest string loop, bow distance and section delay at the rate (delay_max)
+	l_max: f32,
+	b_max: f32,
+	ens_max: f32,
 	c_period: f32,
 	two_pi_sr: f32,
 	pi_sr: f32,
@@ -604,6 +614,8 @@ struct Ctx<'a> {
 	p: &'a [f32; NPARAMS],
 	st: Steps,
 	block_dt: f32,
+	l_max: f32,
+	b_max: f32,
 	c_period: f32,
 	two_pi_sr: f32,
 	pi_sr: f32,
@@ -898,7 +910,7 @@ fn process_voice(
 
 	let p2 = math::fastpow2(note * (1.0 / 12.0));
 	let f0 = 8.1757989156 * p2;
-	let l = fmin(e.c_period / p2, (NECK_LEN - 8) as f32);
+	let l = fmin(e.c_period / p2, e.l_max);
 	let w0 = e.two_pi_sr * f0; // <= 0.86 rad
 	// bow position: timbre above 0 = towards the bridge (sul ponticello), below 0 = sul tasto; a
 	// light bow drifts towards the fingerboard (flautando), a heavy one towards the bridge
@@ -942,7 +954,7 @@ fn process_voice(
 		s.cnt = 0;
 	}
 	let lstr = fmax(l - dfilt - (if pizz { 0.0 } else { s.corr }) * l, 3.4);
-	let mut db = fmin(fmax(beta * lstr, 1.0), fmin(lstr - 2.2, (BRIDGE_LEN - 4) as f32));
+	let mut db = fmin(fmax(beta * lstr, 1.0), fmin(lstr - 2.2, e.b_max));
 	if pizz {
 		db = (db + 0.5) as i32 as f32; // whole samples: no interpolation loss on a free string
 	}
@@ -1340,7 +1352,7 @@ impl Bowed {
 			self.e_ph[k] -= self.e_ph[k] as i32 as f32;
 			let a = clampf(p[ENS_DETUNE], 0.0, 25.0) * self.sr / (1731.0 * 6.2831853 * HZ[k]);
 			let base = clampf(p[ENS_SPREAD], 2.0, 25.0) * 0.001 * self.sr * BASE_K[k];
-			let d = clampf(base + fmin(a, base - 4.0) * sin_turn(self.e_ph[k]), 4.0, (ENS_LEN - 4) as f32);
+			let d = clampf(base + fmin(a, base - 4.0) * sin_turn(self.e_ph[k]), 4.0, self.ens_max);
 			d0[k] = self.e_d[k];
 			dd[k] = (d - d0[k]) * (1.0 / BLOCK as f32);
 			self.e_d[k] = d;
@@ -1400,6 +1412,8 @@ unsafe impl Engine for Bowed {
 		self.inv_sr = 1.0 / self.sr;
 		self.block_dt = BLOCK as f32 / self.sr;
 		self.st = Steps::at(r48(self.sr));
+		let x48 = self.sr / 48000.0;
+		(self.l_max, self.b_max, self.ens_max) = (delay_max(NECK48, 8, x48), delay_max(BRIDGE48, 4, x48), delay_max(ENS48, 4, x48));
 		self.c_period = self.sr / 8.1757989156;
 		self.two_pi_sr = 6.2831853 / self.sr;
 		self.pi_sr = 3.14159265 / self.sr;
@@ -1446,6 +1460,8 @@ unsafe impl Engine for Bowed {
 			p: &self.ps,
 			st: self.st,
 			block_dt: self.block_dt,
+			l_max: self.l_max,
+			b_max: self.b_max,
 			c_period: self.c_period,
 			two_pi_sr: self.two_pi_sr,
 			pi_sr: self.pi_sr,
@@ -1596,5 +1612,10 @@ mod tests {
 	#[test]
 	fn low_rates_hold() {
 		awva_component::check::low_rates_hold(&super::awva_bowed_embedded);
+	}
+
+	#[test]
+	fn low_notes_hold_their_pitch() {
+		awva_component::check::low_notes_hold_their_pitch(&super::awva_bowed_embedded);
 	}
 }
