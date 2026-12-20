@@ -1,13 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //
-// What the app keeps between starts (<app data>/awva/settings.json): one typed record, each field's
-// default its value when the file doesn't say it. A file that isn't one (unreadable, or another
-// format) is read as the defaults, and written again at the next change.
+// What the app keeps between starts (<data folder>/settings.json): one typed record, each field's
+// default its value when the file doesn't say it, or says it as something else (one field of the
+// wrong type never costs the others). A file that isn't one (unreadable, not JSON) is read as the
+// defaults, and written again at the next change.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::info::{AudioMode, Learned, Theme};
 use crate::platform::{read_file, write_file};
@@ -38,12 +40,20 @@ pub struct Settings {
 }
 
 impl Settings {
-	/// the file's settings (none, or not one: the defaults)
+	/// the file's settings: each field it has that reads as that field (none, or not JSON: the
+	/// defaults)
 	pub fn read(path: &Path) -> Settings {
-		read_file(path, 1 << 22).and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
+		let Some(Value::Object(file)) = read_file(path, 1 << 22).and_then(|t| serde_json::from_slice(&t).ok()) else {
+			return Settings::default();
+		};
+		let field =
+			|k: &String, v: &Value| serde_json::from_value::<Settings>(Value::Object(Map::from_iter([(k.clone(), v.clone())]))).is_ok();
+		let good: Map<String, Value> = file.into_iter().filter(|(k, v)| field(k, v)).collect();
+		serde_json::from_value(Value::Object(good)).unwrap_or_default()
 	}
-	pub fn write(&self, path: &Path) {
-		write_file(path, &serde_json::to_vec_pretty(self).unwrap_or_default());
+	/// written whole (platform::write_file); false: not written
+	pub fn write(&self, path: &Path) -> bool {
+		serde_json::to_vec_pretty(self).is_ok_and(|b| write_file(path, &b))
 	}
 }
 
@@ -52,7 +62,7 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn written_and_read_back_and_a_file_that_isnt_one_is_the_defaults() {
+	fn written_and_read_back_a_field_at_a_time() {
 		let dir = std::env::temp_dir().join(format!("awva-settings-{}", std::process::id()));
 		std::fs::create_dir_all(&dir).expect("a temporary folder");
 		let path = dir.join("settings.json");
@@ -63,16 +73,26 @@ mod tests {
 		s.learned.insert("buds".into(), Learned::SharedOnly);
 		s.theme = Theme::Dark;
 		s.effects.insert("rvmix".into(), 0.4);
-		s.write(&path);
+		assert!(s.write(&path));
 		assert_eq!(Settings::read(&path), s);
 		let text = String::from_utf8(std::fs::read(&path).expect("the file")).expect("text");
 		assert!(
 			text.contains("\"audio_mode\": \"exclusive\"") && text.contains("\"frames\": 960") && text.contains("\"shared_only\""),
 			"{text}"
 		);
-		std::fs::write(&path, b"{\"preset\": 3}").expect("written");
-		assert_eq!(Settings::read(&path), Settings::default(), "a value of the wrong type: not this format");
+		std::fs::write(&path, b"{\"preset\": 3, \"master_db\": -20, \"theme\": \"dark\", \"learned\": [1]}").expect("written");
+		assert_eq!(
+			Settings::read(&path),
+			Settings { master_db: Some(-20.0), theme: Theme::Dark, ..Default::default() },
+			"a field of the wrong type is its default, the others as written"
+		);
+		std::fs::write(&path, b"{\"preset\": \"Ce").expect("written");
+		assert_eq!(Settings::read(&path), Settings::default(), "a file cut short: the defaults");
 		assert_eq!(Settings::read(&dir.join("none.json")), Settings::default());
+		assert!(!s.write(&path.join("under-a-file.json")), "a write that fails says so");
+		let names: Vec<String> =
+			std::fs::read_dir(&dir).expect("the folder").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+		assert_eq!(names, ["settings.json"], "no temporary file left");
 		let _ = std::fs::remove_dir_all(&dir);
 	}
 }

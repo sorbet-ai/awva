@@ -24,6 +24,7 @@
 //   - the controller's MPE setup kept over a Panic and a rate change
 //   - a MIDI ring that overflows leaves no note hanging
 //   - the sound kept between starts: its preset by name; an engine gone at the start not forgotten
+//   - the data folder held by one process; settings that can't be written said in the status
 // The core is one per process: the checks that start it run in order, in one test.
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -39,7 +40,7 @@ use awva_core::player::Player;
 use awva_core::safety::{CEILING, DELAY, START_MAX_DB, Safety, db_to_gain};
 use awva_core::settings::Settings;
 use awva_core::spread::{PER_STEP, StepSpread};
-use awva_core::{AudioMode, Bus, Core, Learned, Options};
+use awva_core::{AudioMode, Bus, Core, Learned, Options, Theme};
 use awva_package::{BOARD_TAG, Image, Manifest, ModuleHeader, Package, crc32};
 use serde_json::Value;
 
@@ -383,7 +384,7 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 	);
 
 	// the core on this folder: the package plays, its preset selects
-	let mut core = start(serde_json::json!({"no_audio": true, "midi": false, "settings": "", "builtin_dir": builtin, "engines_dir": root}));
+	let mut core = start(serde_json::json!({"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": root}));
 	assert!(core.select_engine("package:va-fit").is_ok(), "the core plays a presets-only package");
 	let s = core.sound().expect("a sound");
 	assert!(s.preset == 0 && !s.heroes.is_empty(), "the sound: its preset and heroes");
@@ -446,7 +447,8 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 /// half second to the last one (a part cycle at the ends, and where the window falls, would move it).
 fn held_note_rms(builtin: &Path, scratch: &Path, sim_db: Option<f64>, name: &str) -> f64 {
 	let wav = scratch.join(name);
-	let mut o = serde_json::json!({"no_audio": true, "midi": false, "settings": "", "builtin_dir": builtin, "engines_dir": scratch.join("none"), "probe_wav": wav});
+	let mut o =
+		serde_json::json!({"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": scratch.join("none"), "probe_wav": wav});
 	if let Some(db) = sim_db {
 		o["simulate_volume_db"] = db.into();
 	}
@@ -496,11 +498,11 @@ fn fake_endpoint(
 	scratch: &Path,
 	bus: &str,
 	wake_ms: i32,
-	settings: &Path,
+	data: &Path,
 	ask: bool,
 ) -> (awva_core::AudioInfo, awva_core::LatencyInfo) {
 	let mut core = start(serde_json::json!({
-		"no_audio": true, "midi": false, "settings": settings, "builtin_dir": builtin, "engines_dir": scratch.join("none"),
+		"no_audio": true, "midi": false, "data_dir": data, "builtin_dir": builtin, "engines_dir": scratch.join("none"),
 		"simulate_bus": bus, "simulate_wake_ms": wake_ms,
 	}));
 	core.select_engine("builtin:sine").expect("sine plays");
@@ -515,10 +517,11 @@ fn fake_endpoint(
 }
 
 fn bluetooth_checks(builtin: &Path, scratch: &Path) {
-	let settings = scratch.join("bt-settings.json");
+	let data = scratch.join("bt");
+	let settings = data.join("settings.json");
 	let _ = std::fs::remove_file(&settings);
 	// a Bluetooth endpoint waking every 20 ms: 480 frames (10 ms) come late, 960 (20 ms) play
-	let (a, lat) = fake_endpoint(builtin, scratch, "bluetooth", 20, &settings, true);
+	let (a, lat) = fake_endpoint(builtin, scratch, "bluetooth", 20, &data, true);
 	assert!(
 		a.mode == AudioMode::Exclusive
 			&& a.buffer == 960
@@ -536,11 +539,11 @@ fn bluetooth_checks(builtin: &Path, scratch: &Path) {
 		"the buffer it sustains is kept in the settings: {saved:?}"
 	);
 	// the next start: at 960 at once, no glitch
-	let (b, lat) = fake_endpoint(builtin, scratch, "bluetooth", 20, &settings, false);
+	let (b, lat) = fake_endpoint(builtin, scratch, "bluetooth", 20, &data, false);
 	assert!(b.mode == AudioMode::Exclusive && b.buffer == 960 && lat.glitches == 0, "the next start plays at 960 at once: {b:?} {lat:?}");
 	// one waking every 40 ms: no buffer up to twice its period plays: shared, with the notice
 	let _ = std::fs::remove_file(&settings);
-	let (c, _) = fake_endpoint(builtin, scratch, "bluetooth", 40, &settings, true);
+	let (c, _) = fake_endpoint(builtin, scratch, "bluetooth", 40, &data, true);
 	assert!(
 		c.mode == AudioMode::Shared
 			&& c.wanted == AudioMode::Exclusive
@@ -553,7 +556,7 @@ fn bluetooth_checks(builtin: &Path, scratch: &Path) {
 	assert_eq!(saved.learned.get("fake-endpoint"), Some(&Learned::SharedOnly), "shared only is kept in the settings: {saved:?}");
 	// a USB endpoint waking every 20 ms: exactly as asked (144 frames), its glitches counted, nothing raised
 	let _ = std::fs::remove_file(&settings);
-	let (d, lat) = fake_endpoint(builtin, scratch, "usb", 20, &settings, true);
+	let (d, lat) = fake_endpoint(builtin, scratch, "usb", 20, &data, true);
 	assert!(
 		d.mode == AudioMode::Exclusive
 			&& d.buffer == 144
@@ -570,12 +573,13 @@ fn bluetooth_checks(builtin: &Path, scratch: &Path) {
 /// for the next start; a missing one plays the default and says so; a switch opens the stream again
 /// on the new output, faded in at -12 dB at most, its buffer as that output's bus allows
 fn output_device_checks(builtin: &Path, scratch: &Path) {
-	let settings = scratch.join("device-settings.json");
+	let data = scratch.join("device");
+	let settings = data.join("settings.json");
 	let _ = std::fs::remove_file(&settings);
 	let list = serde_json::json!([{"id": "speakers", "name": "Speakers", "bus": "builtin"}, {"id": "usb-dac", "name": "USB DAC", "bus": "usb"}, {"id": "buds", "name": "Buds", "bus": "bluetooth"}]);
 	let start_on = |devices: Value| {
 		let mut c = start(serde_json::json!({
-			"no_audio": true, "midi": false, "settings": settings, "builtin_dir": builtin, "engines_dir": scratch.join("none"), "simulate_devices": devices,
+			"no_audio": true, "midi": false, "data_dir": data, "builtin_dir": builtin, "engines_dir": scratch.join("none"), "simulate_devices": devices,
 		}));
 		c.select_engine("builtin:sine").expect("sine plays");
 		c
@@ -674,7 +678,7 @@ fn rate_checks(builtin: &Path, scratch: &Path) {
 	let wav = scratch.join("rates.wav");
 	let o = |probe: bool| {
 		let mut o = serde_json::json!({
-			"no_audio": true, "midi": false, "settings": "", "builtin_dir": builtin, "engines_dir": scratch.join("none"), "simulate_devices": list,
+			"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": scratch.join("none"), "simulate_devices": list,
 			"simulate_open_ms": 100, "null_period": 1024,
 		});
 		if probe {
@@ -734,7 +738,7 @@ fn setup_kept_checks(builtin: &Path, scratch: &Path) {
 	let wav = scratch.join("setup.wav");
 	for (what, then) in [("a Panic", None), ("a rate change", Some("dac"))] {
 		let mut core = start(serde_json::json!({
-			"no_audio": true, "midi": false, "settings": "", "builtin_dir": builtin, "engines_dir": scratch.join("none"), "probe_wav": wav,
+			"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": scratch.join("none"), "probe_wav": wav,
 			"simulate_devices": [{"id": "spk", "name": "Speakers", "bus": "other", "rate": 48000}, {"id": "dac", "name": "DAC", "bus": "usb", "rate": 44100}],
 		}));
 		core.select_engine("builtin:sine").expect("sine plays");
@@ -759,7 +763,7 @@ fn setup_kept_checks(builtin: &Path, scratch: &Path) {
 /// is lost with the rest, and no note hangs (the notes ended); the port plays again after it
 fn overflow_checks(builtin: &Path, scratch: &Path) {
 	let mut core = start(serde_json::json!({
-		"no_audio": true, "midi": false, "settings": "", "builtin_dir": builtin, "engines_dir": scratch.join("none"),
+		"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": scratch.join("none"),
 	}));
 	core.select_engine("builtin:sine").expect("sine plays");
 	let mut w = vec![0x2091_3c64]; // (Note On, member channel 2)
@@ -779,7 +783,8 @@ fn overflow_checks(builtin: &Path, scratch: &Path) {
 fn saved_sound_checks(builtin: &Path, scratch: &Path) {
 	let root = scratch.join("saved");
 	std::fs::create_dir_all(&root).expect("a folder");
-	let settings = scratch.join("saved-settings.json");
+	let data = scratch.join("saved-data");
+	let settings = data.join("settings.json");
 	let _ = std::fs::remove_file(&settings);
 	let c = engine("va");
 	let mut inst = Instance::new(c, 48000).expect("48 kHz");
@@ -787,7 +792,7 @@ fn saved_sound_checks(builtin: &Path, scratch: &Path) {
 	let alpha = String::from_utf8(inst.save_preset("Alpha")).expect("text");
 	inst.set_param(0, c.params()[0].max);
 	let beta = String::from_utf8(inst.save_preset("Beta")).expect("text");
-	let o = serde_json::json!({"no_audio": true, "midi": false, "settings": settings, "builtin_dir": builtin, "engines_dir": root});
+	let o = serde_json::json!({"no_audio": true, "midi": false, "data_dir": data, "builtin_dir": builtin, "engines_dir": root});
 	write_awvapkg(&root.join("pk.awvapkg"), &manifest("pk", "va", ""), &[], &[("02-beta", &beta)]);
 	let mut core = start(o.clone());
 	core.select_engine("package:pk").expect("the package plays");
@@ -815,12 +820,34 @@ fn saved_sound_checks(builtin: &Path, scratch: &Path) {
 	);
 }
 
+/// the data folder: one another process holds (its lock taken here, as an app started twice would
+/// find it) refuses the core; settings that can't be written (settings.json a folder) say so in the
+/// status
+fn data_folder_checks(builtin: &Path, scratch: &Path) {
+	let data = scratch.join("held");
+	std::fs::create_dir_all(&data).expect("a folder");
+	let held = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(data.join("awva.lock")).expect("the lock file");
+	held.try_lock().expect("the folder held");
+	let o =
+		serde_json::json!({"no_audio": true, "midi": false, "data_dir": data, "builtin_dir": builtin, "engines_dir": scratch.join("none")});
+	let r = Core::start(&Options::from_json(&o)).err();
+	assert!(r.as_deref().is_some_and(|e| e.contains("running already")), "a data folder another process holds: {r:?}");
+	drop(held);
+	std::fs::create_dir_all(data.join("settings.json")).expect("a folder in the way");
+	let mut core = start(o);
+	core.set_theme(Theme::Dark);
+	core.midi_refresh();
+	let unsaved = core.status().settings_unsaved;
+	core.stop();
+	assert!(unsaved, "settings that can't be written: the status says so");
+}
+
 /// an audio thread that isn't taking commands (an endpoint waking every 10 s at most), its command
 /// ring filled: an engine chosen then is refused, and the sound is still the engine playing (its
 /// instance alive: the UI's view of it is read)
 fn stalled_audio_checks(builtin: &Path, scratch: &Path) {
 	let mut core = start(serde_json::json!({
-		"no_audio": true, "midi": false, "settings": "", "builtin_dir": builtin, "engines_dir": scratch.join("none"),
+		"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": scratch.join("none"),
 		"simulate_bus": "usb", "simulate_wake_ms": 10000,
 	}));
 	core.select_engine("builtin:sine").expect("sine plays");
@@ -863,5 +890,6 @@ fn the_core_and_its_audio_and_packages() {
 	setup_kept_checks(&b, &s);
 	overflow_checks(&b, &s);
 	saved_sound_checks(&b, &s);
+	data_folder_checks(&b, &s);
 	let _ = std::fs::remove_dir_all(&s);
 }

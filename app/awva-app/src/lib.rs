@@ -3,6 +3,7 @@
 //
 // awva, the standalone instrument: the UI (GPUI) over the core (app/core, the crate awva-core). The
 // UI holds no logic: what it shows comes from the core, and what the user does goes to the core.
+//   args.rs        the command line, and the core's options from it
 //   core.rs        the core as the screen sees it ([`core::Backend`]; [`fake`] a fixed one for the tests)
 //   controller.rs  what the screen shows, read from the core
 //   screen/        the one screen: header (the window's bar), the sound, footer, settings
@@ -13,6 +14,7 @@ use std::borrow::Cow;
 
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, px, size};
 
+pub mod args;
 pub mod controller;
 pub mod core;
 pub mod fake;

@@ -374,4 +374,6 @@ pub struct Status {
 	pub engine_stopped: i32,
 	/// changes when the engines were scanned again (a package came or went): read the catalog again
 	pub catalog: u32,
+	/// the settings couldn't be written (tried again at the next refresh)
+	pub settings_unsaved: bool,
 }

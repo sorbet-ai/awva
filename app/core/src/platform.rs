@@ -3,8 +3,9 @@
 //
 // The few things the core needs from the OS besides audio and MIDI: a monotonic clock, paths, files.
 // (awva's folders of the user's are awva-host's: paths::data_dir, cache_dir.)
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// a monotonic clock, the one MIDI and audio timestamps are on (ioquay's: QueryPerformanceCounter,
 /// mach_absolute_time's, CLOCK_MONOTONIC)
@@ -28,18 +29,23 @@ pub fn read_file(path: &Path, limit: usize) -> Option<Vec<u8>> {
 	(b.len() <= limit).then_some(b)
 }
 
-/// written whole: into <path>.tmp, then renamed over path (its folder made)
+/// written whole and durably: into a temporary file of its own beside it (<path>.<process>-<n>.tmp:
+/// two writers never share one), synced to the disk, then renamed over path (its folder made); false:
+/// not written, path as it was
 pub fn write_file(path: &Path, bytes: &[u8]) -> bool {
+	static N: AtomicU32 = AtomicU32::new(0);
 	if let Some(d) = path.parent() {
 		let _ = std::fs::create_dir_all(d);
 	}
 	let mut tmp = path.as_os_str().to_owned();
-	tmp.push(".tmp");
+	tmp.push(format!(".{}-{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
 	let tmp = PathBuf::from(tmp);
-	if std::fs::write(&tmp, bytes).is_err() {
+	let synced = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()));
+	if synced.and_then(|()| std::fs::rename(&tmp, path)).is_err() {
+		let _ = std::fs::remove_file(&tmp);
 		return false;
 	}
-	std::fs::rename(&tmp, path).is_ok()
+	true
 }
 
 pub fn make_dirs(path: &Path) -> bool {

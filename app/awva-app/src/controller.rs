@@ -24,7 +24,8 @@ pub struct Controller {
 	pub theme: Theme,
 	/// the last refusal, shown until the next action
 	pub message: Option<String>,
-	/// a brief note (the stream opened again by itself), until it times out
+	/// a brief note (the stream opened again by itself; the settings can't be saved), until it times
+	/// out
 	pub note: Option<String>,
 	note_at: Instant,
 	pub status: Status,
@@ -139,6 +140,9 @@ impl Controller {
 		self.latency = self.core.latency();
 		if self.latency.recoveries > before {
 			self.note = Some("Audio glitched and was re-opened".into());
+			self.note_at = Instant::now();
+		} else if self.status.settings_unsaved {
+			self.note = Some("The settings can't be saved".into());
 			self.note_at = Instant::now();
 		} else if self.note.is_some() && self.note_at.elapsed() > Duration::from_secs(6) {
 			self.note = None;

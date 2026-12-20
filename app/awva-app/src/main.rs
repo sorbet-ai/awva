@@ -1,46 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //
-// awva, the standalone instrument. Options:
-//   --no-audio           no audio device: the core's null sink (smoke runs, tests)
-//   --no-midi            no MIDI ports opened
-//   --hidden             no window, the core alone (smoke runs on someone's machine)
-//   --engines-dir DIR    the packages folder (default: %APPDATA%\awva\engines,
-//                        ~/Library/Application Support/awva/engines)
-//   --probe-wav FILE     every output sample, after the safety chain, also into FILE (float WAV)
-//   --exit-after S       quit after S seconds, with a status line (smoke runs)
+// awva, the standalone instrument. Its options: args.rs.
 // AWVA_TIMING=1: the time to the first frame on stderr.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use awva_app::args::Args;
 use awva_app::controller::Controller;
-use awva_app::core::{Core, Options};
+use awva_app::core::Core;
 use awva_app::screen::{self, Chrome, Screen};
 use gpui::{App, AppContext, Entity, QuitMode, WindowingRequest};
-
-struct Args {
-	no_audio: bool,
-	no_midi: bool,
-	hidden: bool,
-	engines_dir: Option<String>,
-	probe_wav: Option<String>,
-	exit_after: Option<f64>,
-}
-
-fn args() -> Args {
-	let a: Vec<String> = std::env::args().skip(1).collect();
-	let value = |name: &str| a.iter().position(|x| x == name).and_then(|i| a.get(i + 1)).cloned();
-	Args {
-		no_audio: a.iter().any(|x| x == "--no-audio"),
-		no_midi: a.iter().any(|x| x == "--no-midi"),
-		hidden: a.iter().any(|x| x == "--hidden"),
-		engines_dir: value("--engines-dir"),
-		probe_wav: value("--probe-wav"),
-		exit_after: value("--exit-after").and_then(|s| s.parse().ok()),
-	}
-}
 
 /// the console of the shell that started the app (Windows: a GUI app has none of its own), so its
 /// lines reach a terminal as they reach a pipe
@@ -66,15 +37,8 @@ fn attach_console() {
 fn main() {
 	let t0 = Instant::now();
 	attach_console();
-	let a = args();
-	let options = Options {
-		no_audio: a.no_audio,
-		no_midi: a.no_midi,
-		engines_dir: a.engines_dir.as_ref().map(PathBuf::from),
-		probe_wav: a.probe_wav.as_ref().map(PathBuf::from),
-		..Default::default()
-	};
-	let core = match Core::start(&options) {
+	let a = Args::parse(&std::env::args().skip(1).collect::<Vec<_>>());
+	let core = match Core::start(&a.options()) {
 		Ok(c) => c,
 		Err(e) => {
 			eprintln!("awva: {e}");

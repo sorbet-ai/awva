@@ -26,7 +26,6 @@ fn start(engines_dir: &std::path::Path) -> Core {
 	Core::start(&Options::from_json(&json!({
 		"no_audio": true,
 		"midi": false,
-		"settings": "",
 		"builtin_dir": builtin,
 		"engines_dir": engines_dir,
 		"simulate_devices": [

@@ -56,8 +56,11 @@ pub struct Options {
 	pub engines_dir: Option<PathBuf>,
 	/// the built-in engines (default: engines/ beside the executable; macOS: ../Resources/engines)
 	pub builtin_dir: Option<PathBuf>,
-	/// the settings file (default: <app data>/awva/settings.json; Some("") none)
-	pub settings: Option<PathBuf>,
+	/// the folder the core keeps the user's files in: its settings (settings.json) and audio log
+	/// (audio.log), held by this process alone while it runs (awva.lock). The app's own runs give the
+	/// user's (awva_host::paths::data_dir()); None: nothing kept (tests, the CLI, smoke runs: no file
+	/// of the user's written)
+	pub data_dir: Option<PathBuf>,
 	/// every output sample as it goes to the device (after the safety chain and, in exclusive mode,
 	/// the Windows volume) into this WAV (float 32)
 	pub probe_wav: Option<PathBuf>,
@@ -76,7 +79,7 @@ pub struct Options {
 
 impl Options {
 	/// from a JSON object (the tests' and the CLI's way to say them): "no_audio", "engines_dir",
-	/// "builtin_dir", "settings", "probe_wav", "midi" (false: none), "null_period"; with the feature
+	/// "builtin_dir", "data_dir", "probe_wav", "midi" (false: none), "null_period"; with the feature
 	/// "testing", "simulate_volume_db", "simulate_bus", "simulate_wake_ms", "simulate_open_ms",
 	/// "simulate_devices": [{"id","name","bus","rate"}...]
 	pub fn from_json(o: &Value) -> Self {
@@ -85,7 +88,7 @@ impl Options {
 			no_audio: flag_of(o, "no_audio", false),
 			engines_dir: path("engines_dir").filter(|p| !p.as_os_str().is_empty()),
 			builtin_dir: path("builtin_dir").filter(|p| !p.as_os_str().is_empty()),
-			settings: path("settings"),
+			data_dir: path("data_dir").filter(|p| !p.as_os_str().is_empty()),
 			probe_wav: path("probe_wav").filter(|p| !p.as_os_str().is_empty()),
 			#[cfg(feature = "testing")]
 			simulate: Simulation {
@@ -396,8 +399,13 @@ pub struct Core {
 	catalog_gen: u32,
 	builtin_dir: PathBuf,
 	user_dir: PathBuf,
-	settings_path: Option<PathBuf>,
+	data_dir: Option<PathBuf>,
+	/// the data folder's lock, held while the core runs
+	lock: Option<std::fs::File>,
 	settings: Settings,
+	/// the settings changed since they were written; the last write failed
+	settings_dirty: bool,
+	settings_unsaved: bool,
 	no_audio: bool,
 	shut: bool,
 	config: AudioConfig,
@@ -422,8 +430,10 @@ pub struct Core {
 }
 
 impl Core {
-	/// starts the core; Err when one is running already
+	/// starts the core; Err when one is running already (in this process, or on its data folder in
+	/// another: an app started twice)
 	pub fn start(o: &Options) -> Result<Core, String> {
+		let lock = o.data_dir.as_deref().map(hold_folder).transpose()?;
 		if RUNNING.swap(true, Ordering::SeqCst) {
 			return Err("the core is running already".into());
 		}
@@ -473,8 +483,11 @@ impl Core {
 			catalog_gen: 0,
 			builtin_dir: PathBuf::new(),
 			user_dir: PathBuf::new(),
-			settings_path: None,
+			data_dir: None,
+			lock,
 			settings: Settings::default(),
+			settings_dirty: false,
+			settings_unsaved: false,
 			no_audio: false,
 			shut: false,
 			config: AudioConfig::default(),
@@ -499,18 +512,16 @@ impl Core {
 	}
 
 	fn begin(&mut self, o: &Options) {
-		self.settings_path = match &o.settings {
-			Some(p) if p.as_os_str().is_empty() => None,
-			Some(p) => Some(p.clone()),
-			None => Some(data_dir().join("settings.json")),
-		};
-		self.settings = self.settings_path.as_deref().map(Settings::read).unwrap_or_default();
+		self.data_dir.clone_from(&o.data_dir);
+		self.settings = self.data_dir.as_deref().map(|d| Settings::read(&d.join("settings.json"))).unwrap_or_default();
 		self.builtin_dir = o.builtin_dir.clone().unwrap_or_else(|| {
 			let d = exe_dir().join("engines");
 			if list_dir(&d, false).is_empty() { exe_dir().join("..").join("Resources/engines") } else { d }
 		});
 		self.user_dir = o.engines_dir.clone().unwrap_or_else(|| data_dir().join("engines"));
-		make_dirs(&self.user_dir);
+		if self.data_dir.is_some() {
+			make_dirs(&self.user_dir); // (the app's: the folder the user puts packages in)
+		}
 		self.catalog.scan(&self.builtin_dir, &self.user_dir);
 		self.folder = Catalog::signature(&self.user_dir);
 
@@ -626,6 +637,8 @@ impl Core {
 		self.drain_rets();
 		self.ui = None;
 		self.shared.side().player.inst = None;
+		self.write_settings();
+		self.lock = None;
 		RUNNING.store(false, Ordering::SeqCst);
 	}
 
@@ -850,6 +863,7 @@ impl Core {
 			faults: sh.faults.load(Ordering::SeqCst),
 			engine_stopped: sh.stopped.load(Ordering::SeqCst),
 			catalog: self.catalog_gen,
+			settings_unsaved: self.settings_unsaved,
 		}
 	}
 
@@ -872,6 +886,7 @@ impl Core {
 	/// default output (call every second or two)
 	pub fn midi_refresh(&mut self) {
 		self.drain_rets();
+		self.write_settings();
 		if let Some(m) = self.midi.as_mut() {
 			m.refresh();
 		}
@@ -1038,8 +1053,9 @@ impl Core {
 		self.restart_audio(false)
 	}
 
-	/// the audio thread's glitches into <app data>/awva/audio.log, with the stream's state
+	/// the audio thread's glitches into the data folder's audio.log, with the stream's state
 	fn log_glitches(&mut self) {
+		let Some(path) = self.data_dir.as_ref().map(|d| d.join("audio.log")) else { return };
 		let Some(audio) = self.audio.as_mut() else { return };
 		let g = audio.take_glitches(64);
 		if g.is_empty() {
@@ -1065,7 +1081,6 @@ impl Core {
 				a.recoveries
 			));
 		}
-		let path = data_dir().join("audio.log");
 		let mut old = read_file(&path, 1 << 20).unwrap_or_default();
 		if old.len() > 1 << 19 {
 			old = old[old.len() - (1 << 18)..].to_vec(); // (the last 256 KB kept)
@@ -1247,10 +1262,36 @@ impl Core {
 		self.settings.theme = t;
 		self.save_settings();
 	}
-	fn save_settings(&self) {
-		if let Some(path) = &self.settings_path {
-			self.settings.write(path);
+	/// the settings changed: written at the next refresh (every second or two) and at the stop
+	fn save_settings(&mut self) {
+		self.settings_dirty = true;
+	}
+	/// the settings into the data folder, if they changed; a failed write is tried again at the next
+	/// refresh, and the status says so meanwhile
+	fn write_settings(&mut self) {
+		if !self.settings_dirty {
+			return;
 		}
+		let written = self.data_dir.as_ref().is_none_or(|d| self.settings.write(&d.join("settings.json")));
+		self.settings_dirty = !written;
+		self.settings_unsaved = !written;
+	}
+}
+
+/// the data folder held by this process alone: its awva.lock locked (the OS lets it go when the
+/// process ends, however it ends); Err: another process holds it
+fn hold_folder(d: &Path) -> Result<std::fs::File, String> {
+	make_dirs(d);
+	let f = std::fs::OpenOptions::new()
+		.create(true)
+		.truncate(false)
+		.write(true)
+		.open(d.join("awva.lock"))
+		.map_err(|e| format!("{}: {e}", d.display()))?;
+	match f.try_lock() {
+		Ok(()) => Ok(f),
+		Err(std::fs::TryLockError::WouldBlock) => Err("awva is running already".into()),
+		Err(std::fs::TryLockError::Error(e)) => Err(format!("{}: {e}", d.display())),
 	}
 }
 

@@ -60,9 +60,9 @@ impl Args {
 		let v = self.get(name, "");
 		if v.is_empty() { def } else { PathBuf::from(v) }
 	}
-	/// the core's options: the null sink, no MIDI, no settings file
+	/// the core's options: the null sink, no MIDI, no data folder (nothing of the user's written)
 	fn options(&self, probe: Option<PathBuf>) -> serde_json::Value {
-		let mut o = json!({"no_audio": true, "midi": false, "settings": ""});
+		let mut o = json!({"no_audio": true, "midi": false});
 		for (flag, key) in [("--engines", "engines_dir"), ("--builtin", "builtin_dir")] {
 			let v = self.get(flag, "");
 			if !v.is_empty() {
