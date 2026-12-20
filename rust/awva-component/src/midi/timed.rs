@@ -344,6 +344,7 @@ fn starts_note(e: &Event) -> bool {
 mod tests {
 	extern crate std;
 	use super::*;
+	use crate::midi::ump::midi1;
 	use std::boxed::Box;
 	use std::vec::Vec;
 
@@ -368,7 +369,7 @@ mod tests {
 	#[test]
 	fn a_note_on_at_its_step() {
 		let mut t = timed(48000, 500);
-		assert!(t.ump(100, &[0x2090_3c40], 7));
+		assert!(t.ump(100, &midi1(0x90, 60, 0x40), 7));
 		t.advance(96); // step 1 at 96: before the event
 		assert_eq!(t.midi().voices()[0].gate, 0);
 		t.advance(192); // step 2 at 192
@@ -380,15 +381,15 @@ mod tests {
 	fn ended_ids_come_back_once() {
 		let mut t = timed(48000, 0);
 		let mut ids = [0i32; 64];
-		for k in 0..8u32 {
-			t.ump(k as u64 * 32, &[0x2090_3c00 | (60 + k) << 8 | 0x40], k as i32); // 8 notes, 4 ids tracked
+		for k in 0..8u8 {
+			t.ump(k as u64 * 32, &midi1(0x90, 60 + k, 0x40), k as i32); // 8 notes, 4 ids tracked
 		}
 		t.advance(512);
 		// four ended early (the oldest held ones), in order
 		let n = t.ended(&mut ids, 48000, false);
 		assert_eq!(&ids[..n as usize], &[0, 1, 2, 3]);
-		for k in 0..8u32 {
-			t.ump(600, &[0x2080_3c00 | (60 + k) << 8], -1);
+		for k in 0..8u8 {
+			t.ump(600, &midi1(0x80, 60 + k, 0), -1);
 		}
 		t.advance(640);
 		assert_eq!(t.ended(&mut ids, 48000, false), 0); // (their tail hasn't passed)
@@ -404,14 +405,14 @@ mod tests {
 		let mut t = timed(48000, 0);
 		let mut ids = [0i32; 64];
 		for _ in 0..16 {
-			assert!(t.ump(0, &[0x20b0_0100], -1));
+			assert!(t.ump(0, &midi1(0xb0, 1, 0), -1));
 		}
-		assert!(!t.ump(0, &[0x2090_3c40], 42));
+		assert!(!t.ump(0, &midi1(0x90, 60, 0x40), 42));
 		assert_eq!(t.ended(&mut ids, 0, false), 1);
 		assert_eq!(ids[0], 42);
 		// reset ends the tracked ones
 		t.advance(0);
-		t.ump(10, &[0x2090_3c40], 43);
+		t.ump(10, &midi1(0x90, 60, 0x40), 43);
 		t.advance(32);
 		t.reset();
 		assert_eq!(t.ended(&mut ids, 0, false), 1);

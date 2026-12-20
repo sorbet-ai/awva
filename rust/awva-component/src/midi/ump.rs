@@ -135,6 +135,57 @@ pub const fn message(op: u8, channel: i32, b2: i32, b3: i32, data: u32) -> [u32;
 	[0x4000_0000 | ((op as u32) << 20) | (((channel & 0xf) as u32) << 16) | (((b2 & 0x7f) as u32) << 8) | (b3 & 0xff) as u32, data]
 }
 
+// --- packets to send: a host's events (nsc_event.words: the packet, then zeros) ---
+// The layout only; the values in MIDI 2.0's resolutions (the to_* functions above give them from
+// the engines' scales: to_velocity16, to_unsigned32, to_bipolar32, to_pitch725). Group 0: a
+// component takes every group as one.
+
+/// a MIDI 2.0 channel voice message as an event's words
+pub const fn event(op: u8, channel: u8, b2: u8, b3: u8, data: u32) -> [u32; 4] {
+	let m = message(op, channel as i32, b2 as i32, b3 as i32, data);
+	[m[0], m[1], 0, 0]
+}
+/// Note On, its 16-bit velocity (no attribute)
+pub const fn note_on(channel: u8, key: u8, velocity: u16) -> [u32; 4] {
+	event(OP_NOTE_ON, channel, key, 0, (velocity as u32) << 16)
+}
+/// Note Off, its 16-bit release velocity
+pub const fn note_off(channel: u8, key: u8, velocity: u16) -> [u32; 4] {
+	event(OP_NOTE_OFF, channel, key, 0, (velocity as u32) << 16)
+}
+/// a note's pressure (poly pressure, unsigned 32-bit: full scale the engine's full pressure)
+pub const fn poly_pressure(channel: u8, key: u8, pressure: u32) -> [u32; 4] {
+	event(OP_POLY_PRESSURE, channel, key, 0, pressure)
+}
+/// the channel's pressure (unsigned 32-bit)
+pub const fn channel_pressure(channel: u8, pressure: u32) -> [u32; 4] {
+	event(OP_CHANNEL_PRESSURE, channel, 0, 0, pressure)
+}
+/// the channel's pitch bend (bipolar 32-bit: 0x8000_0000 the centre)
+pub const fn pitch_bend(channel: u8, bend: u32) -> [u32; 4] {
+	event(OP_PITCH_BEND, channel, 0, 0, bend)
+}
+/// a note's own pitch, absolute (Registered Per-Note Controller 3, Pitch 7.25: to_pitch725)
+pub const fn note_pitch(channel: u8, key: u8, pitch: u32) -> [u32; 4] {
+	event(OP_REGISTERED_PNC, channel, key, RPNC_PITCH, pitch)
+}
+/// a note's registered controller (e.g. RPNC_BRIGHTNESS, its timbre)
+pub const fn registered_per_note(channel: u8, key: u8, index: u8, value: u32) -> [u32; 4] {
+	event(OP_REGISTERED_PNC, channel, key, index, value)
+}
+/// a note's assignable controller (APNC_PRESSURE_RATE, APNC_TIMBRE: a sensor's)
+pub const fn assignable_per_note(channel: u8, key: u8, index: u8, value: u32) -> [u32; 4] {
+	event(OP_ASSIGNABLE_PNC, channel, key, index, value)
+}
+/// a Control Change (7-bit index, 32-bit value)
+pub const fn control_change(channel: u8, index: u8, value: u32) -> [u32; 4] {
+	event(OP_CONTROL_CHANGE, channel, index, 0, value)
+}
+/// a MIDI 1.0 channel voice message in UMP (type 2): its status byte (channel included) and data
+pub const fn midi1(status: u8, data1: u8, data2: u8) -> [u32; 4] {
+	[0x2000_0000 | (status as u32) << 16 | ((data1 & 0x7f) as u32) << 8 | (data2 & 0x7f) as u32, 0, 0, 0]
+}
+
 /// What the decoder calls (ump.h's host): at flush() for every changed note, in the order they
 /// first changed, and at once for the instrument's messages. A note's id is its slot.
 pub trait DecoderHost {
@@ -788,6 +839,20 @@ mod tests {
 		let mut d: std::boxed::Box<Decoder<16>> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
 		d.init();
 		d
+	}
+
+	#[test]
+	fn the_packets_to_send_are_the_standard_layout() {
+		assert_eq!(note_on(3, 60, 0xffff), [0x4093_3c00, 0xffff_0000, 0, 0]);
+		assert_eq!(note_off(15, 127, 0x4000), [0x408f_7f00, 0x4000_0000, 0, 0]);
+		assert_eq!(poly_pressure(0, 64, 0x8000_0000), [0x40a0_4000, 0x8000_0000, 0, 0]);
+		assert_eq!(channel_pressure(1, 7), [0x40d1_0000, 7, 0, 0]);
+		assert_eq!(pitch_bend(2, 0x8000_0000), [0x40e2_0000, 0x8000_0000, 0, 0]);
+		assert_eq!(note_pitch(0, 64, to_pitch725(64.5)), [0x4000_4003, 0x8100_0000, 0, 0]);
+		assert_eq!(registered_per_note(0, 64, RPNC_BRIGHTNESS, 1), [0x4000_404a, 1, 0, 0]);
+		assert_eq!(assignable_per_note(0, 64, APNC_TIMBRE, 1), [0x4010_4002, 1, 0, 0]);
+		assert_eq!(control_change(0, 64, 0xffff_ffff), [0x40b0_4000, 0xffff_ffff, 0, 0]);
+		assert_eq!(midi1(0x93, 60, 100), [0x2093_3c64, 0, 0, 0]);
 	}
 
 	#[test]
