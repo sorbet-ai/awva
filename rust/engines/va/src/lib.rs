@@ -874,9 +874,10 @@ unsafe impl Engine for Va {
 		summary: c"virtual analog: saw/pulse/sub oscillators, sync, ladder-style filter, envelopes (8 presets)",
 		inputs: input::PRESSURE | input::PRESSURE_RATE | input::TIMBRE | input::ACCEL | input::SPIN | input::SUSTAIN,
 		max_voices: MAX_VOICES as i32,
-		// measured: "keys" on its lowest note (24) at full pressure (1.5) rings above 1e-4 for 10.7 s
-		// after the release, and above 1e-4 / 16 (sixteen such voices at once) for 14.8 s
-		tail_seconds: 15.0,
+		// measured: "keys" (its decay longest low: acc_key) on the lowest note (0) at full pressure
+		// (1.5) rings above 1e-4 for 21.5 s after the release, and above 1e-4 / 16 (sixteen such
+		// voices at once) for 29.3 s
+		tail_seconds: 30.0,
 		cost: 75.0,
 		led: 0x401400,
 		mono: MonoFamily::Glide, // (a synth slides)
@@ -1101,5 +1102,40 @@ mod tests {
 			let t = tau(rate);
 			assert!((t / t48 - 1.0).abs() < 0.02, "{rate} Hz: {t} s against {t48} s");
 		}
+	}
+
+	/// silent within the declared tail after the release, on the lowest note (0) at full pressure
+	/// (1.5): the "keys" preset's, whose decay is longest low (acc_key), below 1e-4 / 16 (sixteen
+	/// such voices at once; 1e-4 at the engine's scale is the contract's silence)
+	#[test]
+	fn the_lowest_note_is_silent_within_the_tail() {
+		let rate = 48000;
+		// SAFETY: plain data, zeroed is a value (the Engine contract)
+		let mut e: std::boxed::Box<Va> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		e.init(core::ptr::null_mut(), core::ptr::null_mut(), rate, 1);
+		e.set_preset(PRESETS.iter().position(|p| p.name == c"keys").unwrap() as i32);
+		let bps = rate as f32 / BLOCK as f32;
+		let held = bps as usize;
+		let mut c = NOTE_AT_REST;
+		c.pitch = 0.0;
+		c.velocity = 0.8;
+		let (mut out, mut last) = ([0.0f32; BLOCK], 0usize);
+		for b in 0..held + ((Va::INFO.tail_seconds + 1.0) * bps) as usize {
+			c.pressure_rate = if b == 0 {
+				1.0
+			} else if b == held {
+				-0.5
+			} else {
+				0.0
+			};
+			c.pressure = if b < held { 1.5 } else { 0.0 };
+			c.gate = (b < held) as u8;
+			e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+			if out.iter().any(|x| !(x.abs() < 1e-4 / 16.0)) {
+				last = b + 1;
+			}
+		}
+		let after = (last - held) as f32 / bps;
+		assert!(after <= Va::INFO.tail_seconds, "silent {after} s after the release, the tail is {} s", Va::INFO.tail_seconds);
 	}
 }
