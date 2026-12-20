@@ -35,7 +35,7 @@ fn u16_at(b: &[u8], at: usize) -> u16 {
 	u16::from_le_bytes([b[at], b[at + 1]])
 }
 
-// --- a minimal ELF32 reader -------------------------------------------------------------------------
+// --- a minimal ELF32 reader: every read checked (a malformed file is refused, never a panic) ----
 
 struct ElfSection {
 	name: String,
@@ -57,8 +57,8 @@ struct Symbol {
 	shndx: u16,
 }
 
-struct Elf {
-	b: Vec<u8>,
+struct Elf<'a> {
+	b: &'a [u8],
 	typ: u16,
 	sh: Vec<ElfSection>,
 	syms: Vec<Symbol>,
@@ -72,58 +72,57 @@ const SHT_REL: u32 = 9;
 const STT_FUNC: u8 = 2;
 const SHN_ABS: u16 = 0xfff1;
 
-impl Elf {
-	fn read(path: &Path) -> Res<Elf> {
-		let b = read(path)?;
-		let bad = || format!("{}: not a 32-bit little-endian ELF", path.display());
+/// b[at..at + n], all of it inside b
+fn slice(b: &[u8], at: u32, n: u32) -> Res<&[u8]> {
+	(at as usize)
+		.checked_add(n as usize)
+		.and_then(|end| b.get(at as usize..end))
+		.ok_or_else(|| format!("bytes {at}..+{n} outside the file"))
+}
+
+impl<'a> Elf<'a> {
+	fn parse(b: &'a [u8]) -> Res<Elf<'a>> {
 		if b.len() < 52 || &b[..4] != b"\x7fELF" || b[4] != 1 || b[5] != 1 {
-			return Err(bad());
+			return Err("not a 32-bit little-endian ELF".into());
 		}
-		let typ = u16_at(&b, 16);
-		if u16_at(&b, 18) != 40 {
-			return Err(format!("{}: not an ARM ELF", path.display()));
+		if u16_at(b, 18) != 40 {
+			return Err("not an ARM ELF".into());
 		}
-		let (shoff, shentsize, shnum, shstrndx) =
-			(rd32(&b, 32) as usize, u16_at(&b, 46) as usize, u16_at(&b, 48) as usize, u16_at(&b, 50) as usize);
-		if shoff + shnum * shentsize > b.len() || shstrndx >= shnum {
-			return Err(bad());
+		let (shoff, shentsize, shnum, shstrndx) = (rd32(b, 32), u16_at(b, 46) as u32, u16_at(b, 48) as u32, u16_at(b, 50) as usize);
+		if shentsize < 40 {
+			return Err(format!("section headers of {shentsize} bytes"));
 		}
-		let mut raw = Vec::new();
-		for i in 0..shnum {
-			let at = shoff + i * shentsize;
-			let w = |k: usize| rd32(&b, at + 4 * k);
-			raw.push((
-				w(0),
-				ElfSection { name: String::new(), typ: w(1), flags: w(2), addr: w(3), off: w(4), size: w(5), link: w(6), info: w(7) },
-			));
+		let (mut sh, mut name_at) = (Vec::new(), Vec::new());
+		for e in slice(b, shoff, shnum * shentsize)?.chunks_exact(shentsize as usize) {
+			let w = |k: usize| rd32(e, 4 * k);
+			name_at.push(w(0));
+			sh.push(ElfSection { name: String::new(), typ: w(1), flags: w(2), addr: w(3), off: w(4), size: w(5), link: w(6), info: w(7) });
 		}
-		let str_at = |sec: &ElfSection, off: u32| -> String {
-			let o = (sec.off + off) as usize;
-			let end = b[o..].iter().position(|&c| c == 0).map_or(b.len(), |n| o + n);
-			String::from_utf8_lossy(&b[o..end]).into_owned()
-		};
-		let names: Vec<String> = raw.iter().map(|(n, _)| str_at(&raw[shstrndx].1, *n)).collect();
-		let mut sh: Vec<ElfSection> = raw.into_iter().map(|(_, s)| s).collect();
-		for (s, n) in sh.iter_mut().zip(names) {
-			s.name = n;
+		let names = sh.get(shstrndx).ok_or("no section names")?;
+		let names = slice(b, names.off, names.size)?;
+		for (s, at) in sh.iter_mut().zip(name_at) {
+			s.name = c_string(names, at)?;
 		}
 		let mut syms = Vec::new();
 		for s in sh.iter().filter(|s| s.typ == SHT_SYMTAB) {
-			let st = &sh[s.link as usize];
-			for k in 0..(s.size / 16) as usize {
-				let at = s.off as usize + 16 * k;
-				let info = b[at + 12];
+			let names = sh.get(s.link as usize).ok_or("a symbol table without its names")?;
+			let names = slice(b, names.off, names.size)?;
+			for e in slice(b, s.off, s.size)?.as_chunks::<16>().0 {
 				syms.push(Symbol {
-					name: str_at(st, rd32(&b, at)),
-					value: rd32(&b, at + 4),
-					size: rd32(&b, at + 8),
-					typ: info & 15,
-					bind: info >> 4,
-					shndx: u16_at(&b, at + 14),
+					name: c_string(names, rd32(e, 0))?,
+					value: rd32(e, 4),
+					size: rd32(e, 8),
+					typ: e[12] & 15,
+					bind: e[12] >> 4,
+					shndx: u16_at(e, 14),
 				});
 			}
 		}
-		Ok(Elf { b, typ, sh, syms })
+		Ok(Elf { b, typ: u16_at(b, 16), sh, syms })
+	}
+	/// a section's bytes in the file
+	fn data(&self, s: &ElfSection) -> Res<&'a [u8]> {
+		slice(self.b, s.off, s.size).map_err(|e| format!("{}: {e}", s.name))
 	}
 	fn section(&self, name: &str) -> Option<&ElfSection> {
 		self.sh.iter().find(|s| s.name == name)
@@ -164,13 +163,13 @@ fn version_in(s: &str) -> Option<String> {
 }
 
 /// the compiler that built the ELF, from its .comment: "rustc 1.100.1", "gcc 14.2.1"
-fn toolchain_of(elf: &Elf) -> String {
-	let Some(c) = elf.section(".comment") else { return "unknown".into() };
-	let text = String::from_utf8_lossy(&elf.b[c.off as usize..(c.off + c.size) as usize]).into_owned();
+fn toolchain_of(elf: &Elf) -> Res<String> {
+	let Some(c) = elf.section(".comment") else { return Ok("unknown".into()) };
+	let text = String::from_utf8_lossy(elf.data(c)?).into_owned();
 	if let Some(at) = text.find("rustc version ")
 		&& let Some(v) = version_in(&text[at + 14..])
 	{
-		return format!("rustc {v}");
+		return Ok(format!("rustc {v}"));
 	}
 	// GCC: (<vendor (<build>)>) x.y.z: the version after the parenthesis
 	if let Some(at) = text.find("GCC: (") {
@@ -185,13 +184,13 @@ fn toolchain_of(elf: &Elf) -> String {
 			if depth == 0 {
 				let after = rest[k + 1..].trim_start_matches(' ');
 				if let Some(v) = version_in(after).filter(|v| after.starts_with(v.as_str())) {
-					return format!("gcc {v}");
+					return Ok(format!("gcc {v}"));
 				}
 				break;
 			}
 		}
 	}
-	version_in(&text).map_or_else(|| "unknown".into(), |v| format!("gcc {v}"))
+	Ok(version_in(&text).map_or_else(|| "unknown".into(), |v| format!("gcc {v}")))
 }
 
 /// a component function's name in a stack checker's line: C++ nsc::Shim<E>::<name> (..EE<n><name>),
@@ -384,9 +383,10 @@ impl Desc {
 	}
 }
 
-fn c_string(img: &[u8], at: u32) -> Res<String> {
+/// the NUL-terminated string at b[at..]
+fn c_string(b: &[u8], at: u32) -> Res<String> {
 	let at = at as usize;
-	let rest = img.get(at..).ok_or("a string outside the image")?;
+	let rest = b.get(at..).ok_or("a string outside its section")?;
 	let n = rest.iter().position(|&c| c == 0).ok_or("an unterminated string")?;
 	Ok(String::from_utf8_lossy(&rest[..n]).into_owned())
 }
@@ -400,7 +400,27 @@ struct Half {
 
 /// awva-package module: the image payload of an embedded module (its .nscm); a line of what it holds
 pub fn module(a: &ModuleArgs) -> Res<String> {
-	let elf = Elf::read(&a.elf)?;
+	let b = read(&a.elf)?;
+	let elf = Elf::parse(&b).map_err(|e| format!("{}: {e}", a.elf.display()))?;
+	let stack = |roots: &[String]| match &a.stack {
+		Some(s) => stack_of(&a.elf, roots, s),
+		None => Ok((0, BTreeMap::new())),
+	};
+	let (payload, msg) = build_module(&elf, &stack, a.limits.as_deref())?;
+	write(&a.out, &payload)?;
+	Ok(msg)
+}
+
+/// the deepest stack of the given functions: (the deepest, each component function's)
+type StackOf<'a> = dyn Fn(&[String]) -> Res<(u32, BTreeMap<String, u32>)> + 'a;
+
+/// a 4-byte place in the image
+fn word_at(image: &[u8], off: u32) -> Res<u32> {
+	slice(image, off, 4).map(|w| rd32(w, 0)).map_err(|_| format!("a relocation at 0x{off:x}, outside the image"))
+}
+
+/// module's work on the ELF read: the image payload and the line of what it holds
+fn build_module(elf: &Elf, stack: &StackOf, limits: Option<&Path>) -> Res<(Vec<u8>, String)> {
 	if elf.typ != 2 {
 		return Err("not an executable (link it with module.ld)".into());
 	}
@@ -420,16 +440,20 @@ pub fn module(a: &ModuleArgs) -> Res<String> {
 	if secs.first().is_none_or(|s| s.addr != 0) {
 		return Err("the image must start at 0 (module.ld)".into());
 	}
-	let size = (secs.iter().map(|s| s.addr + s.size).max().unwrap_or(0) + 3) & !3;
-	if size > SLOT_IMAGE_MAX {
-		return Err(format!("image {size} bytes > a slot's {SLOT_IMAGE_MAX}"));
+	let mut end = 0u32;
+	for s in &secs {
+		end = end.max(s.addr.checked_add(s.size).ok_or_else(|| format!("{} ends past 4 GB", s.name))?);
 	}
+	if end > SLOT_IMAGE_MAX {
+		return Err(format!("image {end} bytes > a slot's {SLOT_IMAGE_MAX}"));
+	}
+	let size = end.next_multiple_of(4);
 	let mut image = vec![0u8; size as usize];
 	for s in &secs {
 		if s.typ != SHT_PROGBITS {
 			return Err(format!("{} is not PROGBITS", s.name));
 		}
-		image[s.addr as usize..(s.addr + s.size) as usize].copy_from_slice(&elf.b[s.off as usize..(s.off + s.size) as usize]);
+		image[s.addr as usize..(s.addr + s.size) as usize].copy_from_slice(elf.data(s)?);
 	}
 	// the relocations of the image's sections (-Wl,-q kept them; r_offset is the address)
 	let mut words_at: Vec<u32> = Vec::new();
@@ -442,7 +466,7 @@ pub fn module(a: &ModuleArgs) -> Res<String> {
 		if s.typ != SHT_REL {
 			continue;
 		}
-		let target = &elf.sh[s.info as usize];
+		let target = elf.sh.get(s.info as usize).ok_or_else(|| format!("{}: the relocations of no section", s.name))?;
 		if target.flags & SHF_ALLOC == 0 {
 			continue; // debug information
 		}
@@ -456,22 +480,23 @@ pub fn module(a: &ModuleArgs) -> Res<String> {
 				_ => Ok(()),
 			}
 		};
-		for k in 0..(s.size / 8) as usize {
-			let (off, info) = (rd32(&elf.b, s.off as usize + 8 * k), rd32(&elf.b, s.off as usize + 8 * k + 4));
+		for e in elf.data(s)?.as_chunks::<8>().0 {
+			let (off, info) = (rd32(e, 0), rd32(e, 4));
 			let (typ, symi) = (info & 0xff, info >> 8);
 			if typ == R_ARM_ABS32 {
 				undefined(symi)?;
 				if sym_of(symi).is_some_and(|sym| sym.shndx == SHN_ABS) {
 					continue; // an absolute value, not an address in the image
 				}
-				let w = rd32(&image, off as usize);
+				let w = word_at(&image, off)?;
 				if (w & !1) > size {
 					return Err(format!("the word at 0x{off:x} (0x{w:x}) points outside the image"));
 				}
 				words_at.push(off);
 			} else if typ == R_ARM_THM_MOVW_ABS_NC || typ == R_ARM_THM_MOVT_ABS {
 				undefined(symi)?;
-				let (hw1, hw2) = (u16_at(&image, off as usize) as u32, u16_at(&image, off as usize + 2) as u32);
+				let hw = word_at(&image, off)?;
+				let (hw1, hw2) = (hw & 0xffff, hw >> 16);
 				let is_movw = typ == R_ARM_THM_MOVW_ABS_NC;
 				let want = if is_movw { 0xf240 } else { 0xf2c0 };
 				if off % 2 != 0 || hw1 & 0xfbf0 != want || hw2 & 0x8000 != 0 {
@@ -535,7 +560,8 @@ pub fn module(a: &ModuleArgs) -> Res<String> {
 	}
 	let entry = elf.symbol("nsc_entry").filter(|e| e.typ == STT_FUNC).ok_or("no function nsc_entry")?;
 	// the component table: the one address inside nsc_entry (a literal, or a MOVW/MOVT pair)
-	let (lo, hi) = (entry.value & !1, (entry.value & !1) + entry.size);
+	let lo = entry.value & !1;
+	let hi = lo.checked_add(entry.size).ok_or("nsc_entry ends past 4 GB")?;
 	let words_set: BTreeSet<u32> = words_at.iter().copied().collect();
 	let mut lits: Vec<u32> = words_set.iter().filter(|&&o| lo <= o && o < hi).map(|&o| rd32(&image, o as usize)).collect();
 	lits.extend(pairs.iter().filter(|(wo, to, _)| lo <= *wo && *wo < hi && lo <= *to && *to < hi).map(|p| p.2));
@@ -555,17 +581,14 @@ pub fn module(a: &ModuleArgs) -> Res<String> {
 		.collect::<BTreeSet<_>>()
 		.into_iter()
 		.collect();
-	let (deepest, per_fn) = match &a.stack {
-		Some(s) => stack_of(&a.elf, &roots, s)?,
-		None => (0, BTreeMap::new()),
-	};
+	let (deepest, per_fn) = stack(&roots)?;
 	// stack_bytes: what the host's audio thread runs (nsc.h: everything but save_preset, which runs
 	// on any thread; load_preset, about 5 KB, included)
 	let stack = per_fn.iter().filter(|(k, _)| *k != "save_preset").map(|(_, v)| *v).max().unwrap_or(deepest);
-	if let Some(l) = &a.limits {
+	if let Some(l) = limits {
 		check_limits(l, d.hot, d.stream, d.bulk, stack, size)?;
 	}
-	let toolchain = toolchain_of(&elf);
+	let toolchain = toolchain_of(elf)?;
 	let id = c_string(&image, d.id)?;
 	let mut h = ModuleHeader {
 		abi: NSC_ABI,
@@ -591,7 +614,6 @@ pub fn module(a: &ModuleArgs) -> Res<String> {
 	put_field(&mut h.version, &c_string(&image, d.version)?)?;
 	let mut payload: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
 	payload.extend_from_slice(&image);
-	write(&a.out, &h.seal(&payload))?;
 	let text_bytes: u32 = secs.iter().filter(|s| s.name == ".text").map(|s| s.size).sum();
 	let other =
 		if kinds.is_empty() { "none".to_string() } else { kinds.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", ") };
@@ -611,7 +633,7 @@ pub fn module(a: &ModuleArgs) -> Res<String> {
 		by.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
 		msg += &format!("\n{id}: stack per function: {}", by.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", "));
 	}
-	Ok(msg)
+	Ok((h.seal(&payload), msg))
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Res<()> {
@@ -631,8 +653,9 @@ fn hex_field(m: &Value, key: &str) -> Res<u32> {
 	m.get(key).and_then(Value::as_str).and_then(|s| u32::from_str_radix(s, 16).ok()).ok_or_else(|| format!("the manifest's {key}"))
 }
 
-fn int_field(m: &Value, key: &str) -> Res<i64> {
-	m.get(key).and_then(Value::as_i64).ok_or_else(|| format!("the manifest's {key}"))
+/// an integer field that fits T
+fn int_field<T: TryFrom<i64>>(m: &Value, key: &str) -> Res<T> {
+	m.get(key).and_then(Value::as_i64).and_then(|v| T::try_from(v).ok()).ok_or_else(|| format!("the manifest's {key}"))
 }
 
 fn str_field<'a>(m: &'a Value, key: &str) -> Res<&'a str> {
@@ -667,13 +690,13 @@ pub fn host(a: &HostArgs) -> Res<String> {
 	}
 	let lib = read(&a.library)?;
 	let mut h = ModuleHeader {
-		abi: int_field(&m, "abi")? as u32,
+		abi: int_field(&m, "abi")?,
 		image_size: u32::try_from(lib.len()).map_err(|_| "a library over 4 GB")?,
-		hot_bytes: int_field(&m, "hot_bytes")? as u32,
-		stream_bytes: int_field(&m, "stream_bytes")? as u32,
-		bulk_bytes: int_field(&m, "bulk_bytes")? as u32,
-		max_voices: int_field(&m, "max_voices")? as i32,
-		channels: int_field(&m, "channels")? as i32,
+		hot_bytes: int_field(&m, "hot_bytes")?,
+		stream_bytes: int_field(&m, "stream_bytes")?,
+		bulk_bytes: int_field(&m, "bulk_bytes")?,
+		max_voices: int_field(&m, "max_voices")?,
+		channels: int_field(&m, "channels")?,
 		colour: m
 			.get("colour")
 			.and_then(Value::as_str)
@@ -952,6 +975,176 @@ mod tests {
 		] {
 			assert!(presets_package("preset-bad", &[("01-a", text)]).is_err(), "{what}");
 		}
+	}
+
+	/// A module's ELF as module.ld links one: .text (nsc_entry at 0: two instructions, then its literal,
+	/// the component table's address; then room for more), .rodata (at 32: the table, whose functions
+	/// are all nsc_entry; the descriptor at 100; its strings at 196), their relocations and symbols
+	/// (1 the table, 2 nsc_entry, then any more).
+	struct TestElf {
+		text: Vec<u8>,
+		rodata: Vec<u8>,
+		/// (offset, type, symbol): .text's, then .rodata's (their offsets the addresses)
+		rel_text: Vec<(u32, u32, u32)>,
+		rel_rodata: Vec<(u32, u32, u32)>,
+		/// (name, value, size, info, section)
+		syms: Vec<(&'static str, u32, u32, u8, u16)>,
+	}
+
+	const RODATA: u32 = 32;
+
+	impl TestElf {
+		fn new() -> TestElf {
+			let mut text = vec![0u8; RODATA as usize];
+			text[..4].copy_from_slice(&[0x00, 0x48, 0x70, 0x47]); // ldr r0, [pc, #0]; bx lr
+			text[4..8].copy_from_slice(&RODATA.to_le_bytes());
+			let (desc, strings) = (RODATA + 68, RODATA + 164);
+			let mut ro: Vec<u32> = vec![desc];
+			ro.extend([1u32; 16]); // (nsc_entry's address, its Thumb bit set)
+			let mut d = [0u32; 24];
+			(d[0], d[1], d[2], d[3], d[7], d[8]) = (awva_component::abi::NSC_MAGIC, NSC_ABI, strings, strings + 2, strings + 8, 0x1234);
+			(d[10], d[12], d[17]) = (1, 16, 1000);
+			ro.extend(d);
+			let mut rodata: Vec<u8> = ro.iter().flat_map(|w| w.to_le_bytes()).collect();
+			rodata.extend_from_slice(b"t\x00com.t\x001.0.0\x00");
+			let mut rel_rodata = vec![(RODATA, R_ARM_ABS32, 1)];
+			rel_rodata.extend((1..17).map(|i| (RODATA + 4 * i, R_ARM_ABS32, 2)));
+			rel_rodata.extend([2, 3, 7].map(|w| (desc + 4 * w, R_ARM_ABS32, 1)));
+			TestElf {
+				text,
+				rodata,
+				rel_text: vec![(4, R_ARM_ABS32, 1)],
+				rel_rodata,
+				syms: vec![("comp", RODATA, 68, 1, 2), ("nsc_entry", 1, 8, 0x12, 1)],
+			}
+		}
+
+		fn bytes(&self) -> Vec<u8> {
+			let mut b = vec![0u8; 52];
+			let put = |b: &mut Vec<u8>, data: &[u8]| -> (u32, u32) {
+				while !b.len().is_multiple_of(4) {
+					b.push(0);
+				}
+				let at = b.len() as u32;
+				b.extend_from_slice(data);
+				(at, data.len() as u32)
+			};
+			let rels =
+				|r: &[(u32, u32, u32)]| r.iter().flat_map(|&(o, t, s)| [o, s << 8 | t]).flat_map(u32::to_le_bytes).collect::<Vec<u8>>();
+			let mut strtab = vec![0u8];
+			let mut symtab = vec![0u8; 16];
+			for &(name, value, size, info, shndx) in &self.syms {
+				let n = strtab.len() as u32;
+				strtab.extend_from_slice(name.as_bytes());
+				strtab.push(0);
+				for w in [n, value, size] {
+					symtab.extend_from_slice(&w.to_le_bytes());
+				}
+				symtab.extend_from_slice(&[info, 0]);
+				symtab.extend_from_slice(&shndx.to_le_bytes());
+			}
+			let names = ["", ".text", ".rodata", ".rel.text", ".rel.rodata", ".symtab", ".strtab", ".shstrtab"];
+			let mut shstr = Vec::new();
+			let mut name_at = Vec::new();
+			for n in names {
+				name_at.push(shstr.len() as u32);
+				shstr.extend_from_slice(n.as_bytes());
+				shstr.push(0);
+			}
+			let text = put(&mut b, &self.text);
+			let rodata = put(&mut b, &self.rodata);
+			let rel_text = put(&mut b, &rels(&self.rel_text));
+			let rel_rodata = put(&mut b, &rels(&self.rel_rodata));
+			let sym = put(&mut b, &symtab);
+			let str_ = put(&mut b, &strtab);
+			let shs = put(&mut b, &shstr);
+			// (type, flags, addr, (offset, size), link, info)
+			type Sh = (u32, u32, u32, (u32, u32), u32, u32);
+			let sh: [Sh; 8] = [
+				(0, 0, 0, (0, 0), 0, 0),
+				(SHT_PROGBITS, SHF_ALLOC | 4, 0, text, 0, 0),
+				(SHT_PROGBITS, SHF_ALLOC, RODATA, rodata, 0, 0),
+				(SHT_REL, 0, 0, rel_text, 5, 1),
+				(SHT_REL, 0, 0, rel_rodata, 5, 2),
+				(SHT_SYMTAB, 0, 0, sym, 6, 2),
+				(3, 0, 0, str_, 0, 0),
+				(3, 0, 0, shs, 0, 0),
+			];
+			let shoff = put(&mut b, &[]).0;
+			for (i, (typ, flags, addr, (off, size), link, info)) in sh.into_iter().enumerate() {
+				for w in [name_at[i], typ, flags, addr, off, size, link, info, 4, 0] {
+					b.extend_from_slice(&w.to_le_bytes());
+				}
+			}
+			b[..8].copy_from_slice(b"\x7fELF\x01\x01\x01\x00");
+			let h16 = |b: &mut Vec<u8>, at: usize, v: u16| b[at..at + 2].copy_from_slice(&v.to_le_bytes());
+			h16(&mut b, 16, 2); // an executable
+			h16(&mut b, 18, 40); // ARM
+			b[20..24].copy_from_slice(&1u32.to_le_bytes());
+			b[32..36].copy_from_slice(&shoff.to_le_bytes());
+			h16(&mut b, 40, 52);
+			h16(&mut b, 46, 40);
+			h16(&mut b, 48, 8);
+			h16(&mut b, 50, 7);
+			b
+		}
+	}
+
+	fn no_stack_check(_: &[String]) -> Res<(u32, BTreeMap<String, u32>)> {
+		Ok((200, BTreeMap::from([("process".to_string(), 200)])))
+	}
+
+	/// module's work on these bytes: the image payload's header and payload
+	fn built(b: &[u8]) -> Res<(ModuleHeader, Vec<u8>)> {
+		let (p, _) = build_module(&Elf::parse(b)?, &no_stack_check, None)?;
+		Ok((ModuleHeader::read(&p), p[MODULE_HEADER..].to_vec()))
+	}
+
+	#[test]
+	fn a_module_is_its_image_and_its_relocations() {
+		let (h, payload) = built(&TestElf::new().bytes()).expect("a module");
+		assert_eq!((field_text(&h.id), field_text(&h.uid), field_text(&h.version)), ("t".into(), "com.t".into(), "1.0.0".into()));
+		assert_eq!((h.image_size, h.entry_offset, h.max_voices, h.channels, h.hot_bytes), (RODATA + 180, 1, 16, 1, 1000));
+		// the literal, the table's 17 words and the descriptor's 3 strings
+		assert_eq!(h.reloc_count, 1 + 17 + 3);
+		assert_eq!(check_relocs(&payload, h.reloc_count, h.image_size), Ok(()));
+	}
+
+	#[test]
+	fn a_malformed_elf_is_refused_never_a_panic() {
+		let good = TestElf::new().bytes();
+		let mut tried = 0;
+		let mut each = |b: &[u8]| {
+			let _ = built(b);
+			tried += 1;
+		};
+		for n in 0..good.len() {
+			each(&good[..n]);
+		}
+		for at in 0..good.len() {
+			for v in [0x00u8, 0xff, 0x7f, 0x80, good[at].wrapping_add(1)] {
+				let mut b = good.clone();
+				b[at] = v;
+				each(&b);
+			}
+		}
+		for at in (0..good.len() - 3).step_by(2) {
+			for v in [u32::MAX, 0x7fff_ffff, 0x8000_0000, 0xffff_fff0, good.len() as u32] {
+				let mut b = good.clone();
+				b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+				each(&b);
+			}
+		}
+		assert!(tried > 5000);
+	}
+
+	#[test]
+	fn a_manifest_number_that_doesnt_fit_its_field_is_refused() {
+		let m = json::parse(r#"{"hot_bytes": 5000000000, "channels": -1, "max_voices": 3000000000}"#).expect("JSON");
+		assert!(int_field::<u32>(&m, "hot_bytes").is_err(), "not truncated to 705032704");
+		assert!(int_field::<u32>(&m, "channels").is_err());
+		assert!(int_field::<i32>(&m, "max_voices").is_err());
+		assert_eq!(int_field::<i32>(&m, "channels"), Ok(-1));
 	}
 
 	#[test]
