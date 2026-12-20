@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
 name = "ioquay-sys"
-description = "ioquay (Sorbet AI's native audio and MIDI library, C) for Rust: built from its source, its C ABI declared"
+description = "ioquay (Sorbet AI's native audio and MIDI library, C) for Rust: built from its source by its own CMake build, its C API declared by bindgen from its headers"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,5 +10,13 @@ publish.workspace = true
 links = "ioquay"
 build = "build.rs"
 
+[features]
+# ioquay's test build instead of the library an app ships: what tests drive (ioquay_test.h: fake
+# endpoints, a test volume, late buffers, the MIDI test sinks) and the self-tests
+testing = []
+
 [build-dependencies]
 cmake.workspace = true
+bindgen.workspace = true
+# (MSVC's headers for libclang: where cc, which builds the C, finds them)
+cc = "1"

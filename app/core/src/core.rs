@@ -25,11 +25,15 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::audio::{AudioCallback, AudioConfig, AudioOut, AudioState, OutputDevice};
+use crate::audio::{AudioCallback, AudioConfig, AudioOut, AudioState};
+#[cfg(feature = "testing")]
+use crate::audio::{OutputDevice, Simulation};
 use crate::catalog::{Catalog, Engine};
 use crate::info::*;
 use crate::instance::Instance;
-use crate::json::{flag_of, num_of, str_of};
+use crate::json::flag_of;
+#[cfg(feature = "testing")]
+use crate::json::{num_of, str_of};
 use crate::midi::{MidiIn, SLOTS};
 use crate::offline::ump_words;
 use crate::platform::{AtomicF32, exe_dir, list_dir, make_dirs, now_ns, read_file, write_file};
@@ -55,17 +59,13 @@ pub struct Options {
 	/// every output sample as it goes to the device (after the safety chain and, in exclusive mode,
 	/// the Windows volume) into this WAV (float 32)
 	pub probe_wav: Option<PathBuf>,
-	/// with no_audio: apply an exclusive output's Windows volume at this level (tests: the level
-	/// matches shared's at that volume)
-	pub simulate_volume_db: Option<f64>,
-	/// with no_audio: the null sink as a fake endpoint on that bus ("bluetooth", "usb", "other"),
-	/// exclusive on request, periods 3 and 10 ms; simulate_wake_ms its least time between wake-ups
-	/// (tests: a Bluetooth endpoint's buffer raised on its late wake-ups)
-	pub simulate_bus: Option<String>,
-	pub simulate_wake_ms: f64,
-	/// with no_audio: a fake output list (the first the default); the one chosen plays as the fake
-	/// endpoint, on its bus
-	pub simulate_devices: Vec<OutputDevice>,
+	/// with no_audio, tests (the feature "testing"): the null sink as an endpoint: an exclusive
+	/// output's Windows volume applied at a level (it matches shared's at that volume); a fake
+	/// endpoint on a bus ("bluetooth", "usb", "other"), exclusive on request, periods 3 and 10 ms, a
+	/// least time between its wake-ups (a Bluetooth endpoint's buffer raised on its late wake-ups);
+	/// a fake output list (the first the default), the one chosen playing as the fake endpoint
+	#[cfg(feature = "testing")]
+	pub simulate: Simulation,
 	/// no MIDI ports opened
 	pub no_midi: bool,
 	/// with no_audio: the null sink's period (tests)
@@ -74,9 +74,9 @@ pub struct Options {
 
 impl Options {
 	/// from a JSON object (the tests' and the CLI's way to say them): "no_audio", "engines_dir",
-	/// "builtin_dir", "settings", "probe_wav", "simulate_volume_db", "simulate_bus",
-	/// "simulate_wake_ms", "simulate_devices": [{"id","name","bus"}...], "midi" (false: none),
-	/// "null_period"
+	/// "builtin_dir", "settings", "probe_wav", "midi" (false: none), "null_period"; with the feature
+	/// "testing", "simulate_volume_db", "simulate_bus", "simulate_wake_ms", "simulate_devices":
+	/// [{"id","name","bus"}...]
 	pub fn from_json(o: &Value) -> Self {
 		let path = |k: &str| o.get(k).and_then(Value::as_str).map(PathBuf::from);
 		Self {
@@ -85,23 +85,26 @@ impl Options {
 			builtin_dir: path("builtin_dir").filter(|p| !p.as_os_str().is_empty()),
 			settings: path("settings"),
 			probe_wav: path("probe_wav").filter(|p| !p.as_os_str().is_empty()),
-			simulate_volume_db: o.get("simulate_volume_db").and_then(Value::as_f64),
-			simulate_bus: o.get("simulate_bus").and_then(Value::as_str).map(String::from),
-			simulate_wake_ms: num_of(o, "simulate_wake_ms", 0.0),
-			simulate_devices: o
-				.get("simulate_devices")
-				.and_then(Value::as_array)
-				.map(|a| {
-					a.iter()
-						.map(|x| OutputDevice {
-							id: str_of(x, "id", ""),
-							name: str_of(x, "name", ""),
-							bus: str_of(x, "bus", "other"),
-							is_default: false,
-						})
-						.collect()
-				})
-				.unwrap_or_default(),
+			#[cfg(feature = "testing")]
+			simulate: Simulation {
+				volume_db: o.get("simulate_volume_db").and_then(Value::as_f64).map(|v| v as f32),
+				bus: str_of(o, "simulate_bus", ""),
+				wake_ms: num_of(o, "simulate_wake_ms", 0.0),
+				devices: o
+					.get("simulate_devices")
+					.and_then(Value::as_array)
+					.map(|a| {
+						a.iter()
+							.map(|x| OutputDevice {
+								id: str_of(x, "id", ""),
+								name: str_of(x, "name", ""),
+								bus: str_of(x, "bus", "other"),
+								is_default: false,
+							})
+							.collect()
+					})
+					.unwrap_or_default(),
+			},
 			no_midi: !flag_of(o, "midi", true),
 			null_period: o.get("null_period").and_then(Value::as_f64).map(|v| v as i32),
 		}
@@ -449,12 +452,10 @@ impl Core {
 		if let Some(f) = self.number::<i32>("exclusive_buffer") {
 			cfg.frames = f.max(0);
 		}
-		cfg.simulate_db = o.simulate_volume_db.map(|v| v as f32);
+		// (the null sink's only: ioquay's fake endpoints and test volume)
+		#[cfg(feature = "testing")]
 		if self.no_audio {
-			// (the null sink as a fake endpoint, tests: ioquay's)
-			cfg.simulate_bus = o.simulate_bus.clone().unwrap_or_default();
-			cfg.simulate_wake_ms = o.simulate_wake_ms;
-			cfg.simulate_devices = o.simulate_devices.clone();
+			cfg.simulate = o.simulate.clone();
 		}
 		// what earlier streams learned per endpoint: the exclusive buffer it sustains, or shared only
 		for (k, v) in &self.settings {

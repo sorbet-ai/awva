@@ -23,6 +23,11 @@ path = "src/bin/awva_app_cli.rs"
 name = "render_equal"
 path = "src/bin/render_equal.rs"
 
+[features]
+# ioquay's test build (ioquay-sys/testing): the null sink as an endpoint (Simulation: fake endpoints,
+# a test volume) and ioquay's self-test, for the tests; the app ships without it
+testing = ["ioquay-sys/testing"]
+
 [dependencies]
 awva-component.workspace = true
 awva-host.workspace = true
@@ -31,3 +36,7 @@ libloading.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 clap-sys.workspace = true
+
+[dev-dependencies]
+# (the tests build the core with its feature "testing")
+awva-core = { path = ".", features = ["testing"] }

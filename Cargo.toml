@@ -41,6 +41,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 libloading = "0.8"
 cmake = "0.1"
+# (libclang, loaded at build time: ioquay-sys's declarations from ioquay's headers)
+bindgen = { version = "0.73", default-features = false, features = ["runtime"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 # the app's binaries (Rust's float arithmetic is the same at any optimisation: the proofs hold the

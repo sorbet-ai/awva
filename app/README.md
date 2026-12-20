@@ -178,7 +178,9 @@ ctest --test-dir plugins/build -L app          # a smoke run, the app against ea
 
 (`plugins/build.sh app` builds the built-in engines and the core's executables alone, without the
 plugins.) Then the app (Rust: the toolchain of `../rust-toolchain.toml`, which rustup installs; macOS
-needs only the Command Line Tools, no Xcode; CMake, which builds ioquay), whose tests take the
+needs only the Command Line Tools, no Xcode; CMake, which builds ioquay; libclang, with which
+bindgen declares ioquay's API from its headers: LLVM's on Windows, the Command Line Tools' on macOS,
+libclang1 (clang's package) on Linux), whose tests take the
 built-in engines from `plugins/build/app/engines` (`AWVA_BUILTIN` another folder):
 
 ```
@@ -266,7 +268,9 @@ notary password notarytool's own prompt (a profile in the run's temporary keycha
     one written and one removed while the core runs), an MPE setup surviving an engine switch, a
     MIDI burst spread over the engine's steps, MIDI 1.0 to UMP, ioquay's self-test, exclusive mode's
     volume, a Bluetooth endpoint's buffer, the output chosen (a fake output list);
-  - `ioquay-sys`: its structures' layouts are the library's;
+  - `ioquay-sys`: its declarations are bindgen's from ioquay's headers, with their layout checks; the
+    tests link ioquay's test build (the feature `testing` of `ioquay-sys` and `awva-core`), the app
+    the library an app ships;
   - `awva-gen`: the generated tokens and icons are current (the app's and the editor's);
   - `tests/core.rs`: the UI's side of the core against the real core (null sink, a fake output
     list, no MIDI);

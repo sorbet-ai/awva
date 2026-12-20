@@ -18,6 +18,9 @@ use ioquay_sys as ioq;
 use crate::info::MidiPortInfo;
 use crate::offline::ump_words;
 
+/// ioquay's device slots (IOQ_MIDI_MAX)
+const IOQ_SLOTS: usize = ioq::IOQ_MIDI_MAX as usize;
+
 /// the app's input slots (each its own ring to the audio thread)
 pub const SLOTS: usize = 16;
 
@@ -27,7 +30,7 @@ pub type Sink = Box<dyn Fn(usize, &[u32], u64) + Send + Sync>;
 struct Shared {
 	sink: Sink,
 	/// ioquay's slot (0..63) to one of the app's SLOTS, -1 none
-	slot: [AtomicI32; ioq::IOQ_MIDI_MAX],
+	slot: [AtomicI32; IOQ_SLOTS],
 }
 
 pub struct MidiIn {
@@ -55,7 +58,7 @@ unsafe extern "C" fn ump(user: *mut c_void, words: *const u32, n: i32) -> i32 {
 	let sh = unsafe { &*(user as *const Shared) };
 	let (mut from, mut t_us) = (-1i32, 0i64);
 	// SAFETY: inside a sink call
-	if unsafe { ioq::ioq_midi_current(&mut from, &mut t_us) } == 0 || from < 0 || from as usize >= ioq::IOQ_MIDI_MAX {
+	if unsafe { ioq::ioq_midi_current(&mut from, &mut t_us) } == 0 || from < 0 || from as usize >= IOQ_SLOTS {
 		return 0;
 	}
 	let slot = sh.slot[from as usize].load(Ordering::Acquire);
@@ -192,7 +195,7 @@ impl MidiIn {
 	fn take(&self, ioq_slot: i32) -> bool {
 		let Some(sh) = &self.shared else { return false };
 		let Ok(i) = usize::try_from(ioq_slot) else { return false };
-		if i >= ioq::IOQ_MIDI_MAX {
+		if i >= IOQ_SLOTS {
 			return false;
 		}
 		if sh.slot[i].load(Ordering::Acquire) >= 0 {
@@ -214,7 +217,7 @@ impl MidiIn {
 	}
 	fn release(&self, ioq_slot: i32) {
 		if let (Some(sh), Ok(i)) = (&self.shared, usize::try_from(ioq_slot))
-			&& i < ioq::IOQ_MIDI_MAX
+			&& i < IOQ_SLOTS
 		{
 			sh.slot[i].store(-1, Ordering::Release);
 		}

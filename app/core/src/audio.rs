@@ -72,15 +72,9 @@ pub struct AudioConfig {
 	/// what earlier streams learned per endpoint (its id): the exclusive buffer it sustains, frames,
 	/// or -1 shared only (ioquay's Bluetooth policy)
 	pub learned: BTreeMap<String, i32>,
-	/// the null sink: apply an exclusive endpoint volume of this level (tests)
-	pub simulate_db: Option<f32>,
-	/// the null sink as a fake exclusive endpoint (tests): its bus ("bluetooth", "usb", "other"; ""
-	/// none), the least time between its wake-ups (ms: a late wake-up whenever a period is shorter)
-	pub simulate_bus: String,
-	pub simulate_wake_ms: f64,
-	/// the null sink's fake endpoint list (tests): devices() gives it, the first the default; the one
-	/// chosen (or the default) is the fake endpoint, on its bus
-	pub simulate_devices: Vec<OutputDevice>,
+	/// the null sink as an endpoint (tests)
+	#[cfg(feature = "testing")]
+	pub simulate: Simulation,
 }
 
 impl Default for AudioConfig {
@@ -90,12 +84,63 @@ impl Default for AudioConfig {
 			exclusive: false,
 			frames: 256,
 			learned: BTreeMap::new(),
-			simulate_db: None,
-			simulate_bus: String::new(),
-			simulate_wake_ms: 0.0,
-			simulate_devices: Vec::new(),
+			#[cfg(feature = "testing")]
+			simulate: Simulation::default(),
 		}
 	}
+}
+
+/// Tests (the feature "testing": ioquay's test build): the null sink as an endpoint, on ioquay's
+/// fake endpoints and test volume
+#[cfg(feature = "testing")]
+#[derive(Clone, Debug, Default)]
+pub struct Simulation {
+	/// apply an exclusive endpoint volume of this level
+	pub volume_db: Option<f32>,
+	/// a fake exclusive endpoint: its bus ("bluetooth", "usb", "other"; "" none), the least time
+	/// between its wake-ups (ms: a late wake-up whenever a period is shorter)
+	pub bus: String,
+	pub wake_ms: f64,
+	/// a fake endpoint list: devices() gives it, the first the default; the one chosen (or the
+	/// default) is the fake endpoint, on its bus
+	pub devices: Vec<OutputDevice>,
+}
+
+/// the null sink's simulation as ioquay's test setup of its stream, and the fake endpoint's name; its
+/// id and whether the output chosen is missing from the list into id and missing
+#[cfg(feature = "testing")]
+fn simulation(cfg: &AudioConfig, c: &mut ioq::ioq_stream_config, id: &mut String, missing: &mut bool) -> (ioq::ioq_test_stream, String) {
+	let sim = &cfg.simulate;
+	let mut t = ioq::ioq_test_stream::default();
+	let mut name = String::new();
+	if !sim.bus.is_empty() || !sim.devices.is_empty() {
+		// the fake endpoint: the one chosen from the fake list (or its first), else "fake-endpoint"
+		*id = "fake-endpoint".into();
+		let mut bus = bus_from_name(&sim.bus);
+		if let Some(first) = sim.devices.first() {
+			let mut d = first;
+			*missing = !cfg.device.is_empty();
+			for x in &sim.devices {
+				if !cfg.device.is_empty() && x.id == cfg.device {
+					d = x;
+					*missing = false;
+				}
+			}
+			id.clone_from(&d.id);
+			name.clone_from(&d.name);
+			bus = bus_from_name(&d.bus);
+		}
+		t.fake = 1;
+		t.bus = bus;
+		t.wake_us = (sim.wake_ms * 1000.0).round() as i32;
+		c.exclusive = cfg.exclusive as i32;
+		ioq::set_text(&mut c.device, id);
+	}
+	if let Some(db) = sim.volume_db {
+		t.volume_on = 1;
+		t.volume = if db >= 0.0 { 1.0 } else { 10.0f32.powf(db / 20.0) };
+	}
+	(t, name)
 }
 
 /// the stream as it is
@@ -163,6 +208,7 @@ fn bus_name(b: i32) -> &'static str {
 		_ => "other",
 	}
 }
+#[cfg(feature = "testing")]
 fn bus_from_name(s: &str) -> i32 {
 	match s {
 		"bluetooth" => ioq::IOQ_BUS_BLUETOOTH,
@@ -352,43 +398,23 @@ impl AudioOut {
 		let cfg = &self.config;
 		let mut c = ioq::ioq_stream_config { channels: 2, ..Default::default() };
 		let mut id = String::new();
-		let mut name = String::new();
 		let mut missing = false;
-		self.fake = self.null && (!cfg.simulate_bus.is_empty() || !cfg.simulate_devices.is_empty());
+		#[cfg(feature = "testing")]
+		let (test, name) = if self.null { simulation(cfg, &mut c, &mut id, &mut missing) } else { Default::default() };
+		#[cfg(feature = "testing")]
+		{
+			self.fake = test.fake != 0;
+		}
+		#[cfg(not(feature = "testing"))]
+		let name = String::new();
 		if self.null {
 			c.rate = self.rate;
 			c.period = cfg.frames;
-			if self.fake {
-				// the fake endpoint: the one chosen from the fake list (or its first), else "fake-endpoint"
-				id = "fake-endpoint".into();
-				let mut bus = bus_from_name(&cfg.simulate_bus);
-				if let Some(first) = cfg.simulate_devices.first() {
-					let mut d = first;
-					missing = !cfg.device.is_empty();
-					for x in &cfg.simulate_devices {
-						if !cfg.device.is_empty() && x.id == cfg.device {
-							d = x;
-							missing = false;
-						}
-					}
-					id = d.id.clone();
-					name = d.name.clone();
-					bus = bus_from_name(&d.bus);
-				}
-				c.fake = 1;
-				c.fake_bus = bus;
-				c.fake_wake_us = (cfg.simulate_wake_ms * 1000.0).round() as i32;
-				c.exclusive = cfg.exclusive as i32;
-				ioq::set_text(&mut c.device, &id);
-			} else {
+			if !self.fake {
 				c.null_device = 1;
 				if c.period <= 0 {
 					c.period = 256;
 				}
-			}
-			if let Some(db) = cfg.simulate_db {
-				c.test_volume_on = 1;
-				c.test_volume = if db >= 0.0 { 1.0 } else { 10.0f32.powf(db / 20.0) };
 			}
 		} else {
 			// the output chosen when it is there, else the default; the endpoint the policy is about
@@ -422,9 +448,14 @@ impl AudioOut {
 		self.glitch_seq = 0;
 		let mut ctx =
 			Box::new(Ctx { cb, l: vec![0.0; MAX_FRAMES], r: vec![0.0; MAX_FRAMES], tl: vec![0.0; MAX_FRAMES], tr: vec![0.0; MAX_FRAMES] });
-		let callbacks = ioq::ioq_callbacks { r#fn: Some(fill), post: Some(post), packet: None, user: (&mut *ctx as *mut Ctx).cast() };
+		let callbacks = ioq::ioq_callbacks { fn_: Some(fill), post: Some(post), packet: None, user: (&mut *ctx as *mut Ctx).cast() };
 		// SAFETY: the config and callbacks are valid; ctx outlives the stream (closed in stop())
-		self.s = unsafe { ioq::ioq_stream_open(&c, &callbacks) };
+		#[cfg(feature = "testing")]
+		let s = unsafe { ioq::ioq_test_stream_open(&c, &callbacks, &test) };
+		// SAFETY: as above
+		#[cfg(not(feature = "testing"))]
+		let s = unsafe { ioq::ioq_stream_open(&c, &callbacks) };
+		self.s = s;
 		self.ctx = Some(ctx);
 		if !self.s.is_null() {
 			// (the events from now on)
@@ -498,7 +529,11 @@ impl AudioOut {
 			i.exclusive_available = cfg!(windows) || self.fake;
 			i.message = message(&st);
 		}
-		if st.exclusive != 0 || (self.null && self.config.simulate_db.is_some()) {
+		#[cfg(feature = "testing")]
+		let simulated_volume = self.null && self.config.simulate.volume_db.is_some();
+		#[cfg(not(feature = "testing"))]
+		let simulated_volume = false;
+		if st.exclusive != 0 || simulated_volume {
 			i.volume = st.volume;
 		}
 		i
@@ -525,7 +560,10 @@ impl AudioOut {
 	/// every output endpoint (properties only: nothing opened, nothing played)
 	pub fn devices(&self) -> Vec<OutputDevice> {
 		if self.null {
-			let mut v = self.config.simulate_devices.clone();
+			#[cfg(feature = "testing")]
+			let mut v = self.config.simulate.devices.clone();
+			#[cfg(not(feature = "testing"))]
+			let mut v: Vec<OutputDevice> = Vec::new();
 			for (k, d) in v.iter_mut().enumerate() {
 				d.is_default = k == 0;
 			}
@@ -577,7 +615,7 @@ impl AudioOut {
 					continue;
 				}
 				let mut g = Glitch { ns: e.t_us as u64 * 1000, ..Default::default() };
-				match e.r#type {
+				match e.type_ {
 					ioq::IOQ_EV_LATE => (g.kind, g.dt_us) = (1, e.a as i64),
 					ioq::IOQ_EV_SLOW => (g.kind, g.render_us) = (2, e.a as i64),
 					ioq::IOQ_EV_STALL => (g.kind, g.dt_us) = (3, e.a as i64),
