@@ -30,7 +30,7 @@
 root="$PWD"
 case "$(uname -s)" in
 MINGW* | MSYS* | CYGWIN*)
-  need cmake ctest ninja clang git python cargo rustup curl unzip msiexec cygpath
+  need cmake ctest ninja clang git python cargo rustup curl msiexec cygpath
   platform=windows-x64 exe=app/build/awva/awva.exe cli=app/build/awva/awva_app_cli.exe
   ;;
 Darwin)

@@ -26,7 +26,7 @@ pinned() {
     mkdir "$t/x"
     case "$url" in
     *.tar.gz) tar -xzf "$t/archive" -C "$t/x" ;;
-    *) (cd "$t/x" && unzip -q ../archive) ;;
+    *) "$(command -v python3 || command -v python)" -I -m zipfile -e "$t/archive" "$t/x" ;; # (no unzip on GitHub's Windows runners)
     esac
     [ -f "$t/x/$file" ] || { rm -rf "$t"; echo "pinned: $name has no $file" >&2; return 1; }
     # (another run may have put it in place meanwhile: then that one stays)

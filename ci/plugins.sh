@@ -26,7 +26,7 @@ root="$PWD"
 xvfb=()
 case "$(uname -s)" in
 MINGW* | MSYS* | CYGWIN*)
-  need cmake ctest ninja clang git python cargo rustup curl unzip cygpath
+  need cmake ctest ninja clang git python cargo rustup curl cygpath
   platform=windows-x64
   ;;
 Darwin)
