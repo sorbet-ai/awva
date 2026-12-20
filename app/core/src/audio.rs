@@ -114,7 +114,7 @@ fn simulation(cfg: &AudioConfig, c: &mut ioq::ioq_stream_config, id: &mut String
 	if sim.bus.is_some() || !sim.devices.is_empty() {
 		// the fake endpoint: the one chosen from the fake list (or its first), else "fake-endpoint"
 		*id = "fake-endpoint".into();
-		let mut bus = ioquay_bus(sim.bus.unwrap_or_default());
+		let mut bus = sim.bus.unwrap_or_default().ioquay();
 		if let Some(first) = sim.devices.first() {
 			let mut d = first;
 			*missing = !cfg.device.is_empty();
@@ -126,7 +126,7 @@ fn simulation(cfg: &AudioConfig, c: &mut ioq::ioq_stream_config, id: &mut String
 			}
 			id.clone_from(&d.id);
 			name.clone_from(&d.name);
-			bus = ioquay_bus(d.bus);
+			bus = d.bus.ioquay();
 		}
 		t.fake = 1;
 		t.bus = bus;
@@ -189,7 +189,7 @@ impl Default for AudioState {
 			exclusive_available: false,
 			endpoint: String::new(),
 			missing: false,
-			bus: Bus::Other,
+			bus: Bus::UNKNOWN,
 			learned: Learned::Nothing,
 			glitches: 0,
 			recoveries: 0,
@@ -197,22 +197,7 @@ impl Default for AudioState {
 	}
 }
 
-// ioquay's numbers for a bus and for what a stream learned (its frames, -1 shared only, 0 nothing)
-fn bus_of(b: i32) -> Bus {
-	match b {
-		ioq::IOQ_BUS_BLUETOOTH => Bus::Bluetooth,
-		ioq::IOQ_BUS_USB => Bus::Usb,
-		_ => Bus::Other,
-	}
-}
-#[cfg(feature = "testing")]
-fn ioquay_bus(b: Bus) -> i32 {
-	match b {
-		Bus::Bluetooth => ioq::IOQ_BUS_BLUETOOTH,
-		Bus::Usb => ioq::IOQ_BUS_USB,
-		Bus::Other => ioq::IOQ_BUS_UNKNOWN,
-	}
-}
+// ioquay's number for what a stream learned (its frames, -1 shared only, 0 nothing)
 fn learned_of(n: i32) -> Learned {
 	match n {
 		..0 => Learned::SharedOnly,
@@ -535,7 +520,7 @@ impl AudioOut {
 				StreamState::Failed
 			};
 			i.endpoint = ioq::text(&st.device_id);
-			i.bus = bus_of(st.bus);
+			i.bus = Bus::of(st.bus);
 			i.learned = learned_of(st.learned);
 			i.exclusive_available = cfg!(windows) || self.fake;
 			i.message = message(&st);
@@ -586,7 +571,7 @@ impl AudioOut {
 		}
 		system_devices()
 			.iter()
-			.map(|d| OutputDevice { id: ioq::text(&d.id), name: ioq::text(&d.name), bus: bus_of(d.bus), is_default: d.is_default != 0 })
+			.map(|d| OutputDevice { id: ioq::text(&d.id), name: ioq::text(&d.name), bus: Bus::of(d.bus), is_default: d.is_default != 0 })
 			.collect()
 	}
 
@@ -662,7 +647,6 @@ fn message(st: &ioq::ioq_stream_status) -> String {
 /// plays, the device isn't taken): its bus and USB IDs, its native format, the shared and exclusive
 /// rates, its smallest and default periods (JSON)
 pub fn query_output_json() -> String {
-	const BUS: [&str; 8] = ["unknown", "usb", "bluetooth", "builtin", "hdmi", "virtual", "thunderbolt", "pci"];
 	if !ioq_ready(true) {
 		return "{\"error\":\"no default output\"}".into();
 	}
@@ -670,8 +654,7 @@ pub fn query_output_json() -> String {
 		if d.is_default == 0 {
 			continue;
 		}
-		let bus = usize::try_from(d.bus).ok().and_then(|b| BUS.get(b)).copied().unwrap_or("unknown");
-		let mut j = serde_json::json!({"name": ioq::text(&d.name), "id": ioq::text(&d.id), "bus": bus});
+		let mut j = serde_json::json!({"name": ioq::text(&d.name), "id": ioq::text(&d.id), "bus": Bus::of(d.bus).name()});
 		if d.usb_vid != 0 {
 			j["usb_vid"] = d.usb_vid.into();
 			j["usb_pid"] = d.usb_pid.into();

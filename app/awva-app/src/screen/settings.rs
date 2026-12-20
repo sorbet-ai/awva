@@ -74,7 +74,9 @@ impl Screen {
 			} else {
 				String::new()
 			};
-			format!("{} · {} {} · {} Hz{volume}", bus_name(a.bus), a.backend, a.mode.name(), a.rate)
+			let bus = bus_name(a.bus);
+			let bus = if bus.is_empty() { String::new() } else { format!("{bus} · ") };
+			format!("{bus}{} {} · {} Hz{volume}", a.backend, a.mode.name(), a.rate)
 		} else if a.message.is_empty() {
 			a.backend.clone()
 		} else {
@@ -109,7 +111,7 @@ impl Screen {
 				cx,
 			);
 			col = col.child(gap(theme::S2)).child(div().flex().gap(px(4.0)).child(shared).child(exclusive));
-			if wants_exclusive && a.bus == Bus::Bluetooth {
+			if wants_exclusive && a.bus == Bus::BLUETOOTH {
 				// (a Bluetooth output: no buffer offered it can't sustain; the app raises it on glitches)
 				col = col.child(gap(theme::S2));
 				if a.mode == AudioMode::Exclusive {

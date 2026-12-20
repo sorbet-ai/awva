@@ -4,6 +4,7 @@
 // What the core tells the UI: the catalog, the sound, the MIDI ports, the audio output, the delay,
 // the status. Plain values; serde for the CLI's JSON (awva_app_cli list) and the screenshots'
 // fixtures (app/awva-app/fixtures).
+use ioquay_sys as ioq;
 use serde::{Deserialize, Serialize};
 
 /// an engine of the catalog: a built-in or a package
@@ -151,14 +152,56 @@ impl AudioMode {
 	}
 }
 
-/// an output endpoint's bus
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum Bus {
-	Bluetooth,
-	Usb,
-	#[default]
-	Other,
+/// an output endpoint's bus: ioquay's number for it (IOQ_BUS_*), written as ioquay's key for it
+/// ("usb", "bluetooth", "builtin", ...: ioq_bus_name), shown as its text (ioq_bus_label)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Bus(i32);
+
+impl Bus {
+	pub const UNKNOWN: Bus = Bus(ioq::IOQ_BUS_UNKNOWN);
+	pub const USB: Bus = Bus(ioq::IOQ_BUS_USB);
+	pub const BLUETOOTH: Bus = Bus(ioq::IOQ_BUS_BLUETOOTH);
+	pub const BUILTIN: Bus = Bus(ioq::IOQ_BUS_BUILTIN);
+
+	/// ioquay's number (one that names no bus: unknown)
+	pub fn of(b: i32) -> Bus {
+		if bus_text(ioq::ioq_bus_name, b).is_some() { Bus(b) } else { Bus::UNKNOWN }
+	}
+	pub fn ioquay(self) -> i32 {
+		self.0
+	}
+	/// the key ("unknown", "usb", "bluetooth", ...)
+	pub fn name(self) -> &'static str {
+		bus_text(ioq::ioq_bus_name, self.0).unwrap_or("unknown")
+	}
+	/// the text to show ("USB", "Bluetooth", "built-in", ...)
+	pub fn label(self) -> &'static str {
+		bus_text(ioq::ioq_bus_label, self.0).unwrap_or("unknown")
+	}
+	/// the bus of a key
+	pub fn from_name(name: &str) -> Option<Bus> {
+		(0..).map_while(|b| bus_text(ioq::ioq_bus_name, b).map(|n| (b, n))).find(|&(_, n)| n == name).map(|(b, _)| Bus(b))
+	}
+}
+
+/// one of ioquay's texts of a bus (its static strings), None for no such bus
+fn bus_text(f: unsafe extern "C" fn(i32) -> *const std::ffi::c_char, bus: i32) -> Option<&'static str> {
+	// SAFETY: ioquay returns one of its static NUL-terminated strings, or NULL
+	let p = unsafe { f(bus) };
+	if p.is_null() { None } else { unsafe { std::ffi::CStr::from_ptr(p) }.to_str().ok() }
+}
+
+impl Serialize for Bus {
+	fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+		s.serialize_str(self.name())
+	}
+}
+
+impl<'de> Deserialize<'de> for Bus {
+	fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+		let name = String::deserialize(d)?;
+		Bus::from_name(&name).ok_or_else(|| serde::de::Error::custom(format!("no bus \"{name}\"")))
+	}
 }
 
 /// the UI's look: the system's, or light or dark
@@ -225,7 +268,7 @@ impl Default for AudioInfo {
 			frames: 128,
 			exclusive_available: false,
 			volume: -1.0,
-			bus: Bus::Other,
+			bus: Bus::UNKNOWN,
 			learned: Learned::Nothing,
 			chosen: String::new(),
 			missing: false,

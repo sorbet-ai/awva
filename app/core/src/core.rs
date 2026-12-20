@@ -63,7 +63,7 @@ pub struct Options {
 	pub probe_wav: Option<PathBuf>,
 	/// with no_audio, tests (the feature "testing"): the null sink as an endpoint: an exclusive
 	/// output's Windows volume applied at a level (it matches shared's at that volume); a fake
-	/// endpoint on a bus ("bluetooth", "usb", "other"), exclusive on request, periods 3 and 10 ms, a
+	/// endpoint on a bus (ioquay's key: "bluetooth", "usb", "builtin", ...), exclusive on request, periods 3 and 10 ms, a
 	/// least time between its wake-ups (a Bluetooth endpoint's buffer raised on its late wake-ups);
 	/// a fake output list (the first the default), the one chosen playing as the fake endpoint
 	#[cfg(feature = "testing")]

@@ -30,7 +30,7 @@ fn start(engines_dir: &std::path::Path) -> Core {
 		"builtin_dir": builtin,
 		"engines_dir": engines_dir,
 		"simulate_devices": [
-			{"id": "spk", "name": "Speakers", "bus": "other"},
+			{"id": "spk", "name": "Speakers", "bus": "builtin"},
 			{"id": "buds", "name": "Buds", "bus": "bluetooth"},
 		],
 	})))
@@ -120,7 +120,7 @@ fn the_core_as_the_screen_sees_it() {
 	let d = core!().audio_devices();
 	assert_eq!(d.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["Speakers", "Buds"]);
 	assert!(d[0].is_default);
-	assert_eq!(d[1].bus, Bus::Bluetooth);
+	assert_eq!(d[1].bus, Bus::BLUETOOTH);
 	assert!(core!().set_audio_device("buds").is_ok());
 	assert_eq!(core!().audio().device, "Buds");
 	assert_eq!(core!().audio().chosen, "buds");

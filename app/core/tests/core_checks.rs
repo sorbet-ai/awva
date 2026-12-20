@@ -506,7 +506,7 @@ fn bluetooth_checks(builtin: &Path, scratch: &Path) {
 			&& a.buffer == 960
 			&& lat.buffer_frames == 960
 			&& a.learned == Learned::Frames(960)
-			&& a.bus == Bus::Bluetooth
+			&& a.bus == Bus::BLUETOOTH
 			&& a.message.is_empty()
 			&& lat.recoveries == 1,
 		"Bluetooth, wakes every 20 ms: {a:?} {lat:?}"
@@ -554,7 +554,7 @@ fn bluetooth_checks(builtin: &Path, scratch: &Path) {
 fn output_device_checks(builtin: &Path, scratch: &Path) {
 	let settings = scratch.join("device-settings.json");
 	let _ = std::fs::remove_file(&settings);
-	let list = serde_json::json!([{"id": "speakers", "name": "Speakers", "bus": "other"}, {"id": "usb-dac", "name": "USB DAC", "bus": "usb"}, {"id": "buds", "name": "Buds", "bus": "bluetooth"}]);
+	let list = serde_json::json!([{"id": "speakers", "name": "Speakers", "bus": "builtin"}, {"id": "usb-dac", "name": "USB DAC", "bus": "usb"}, {"id": "buds", "name": "Buds", "bus": "bluetooth"}]);
 	let start_on = |devices: Value| {
 		let mut c = start(serde_json::json!({
 			"no_audio": true, "midi": false, "settings": settings, "builtin_dir": builtin, "engines_dir": scratch.join("none"), "simulate_devices": devices,
@@ -567,8 +567,8 @@ fn output_device_checks(builtin: &Path, scratch: &Path) {
 	let listed = d.len() == 3
 		&& d[0].name == "Speakers"
 		&& d[0].is_default
-		&& d[1].bus == Bus::Usb
-		&& d[2].bus == Bus::Bluetooth
+		&& d[1].bus == Bus::USB
+		&& d[2].bus == Bus::BLUETOOTH
 		&& !d[2].is_default;
 	let a = core.audio();
 	assert!(
@@ -581,21 +581,21 @@ fn output_device_checks(builtin: &Path, scratch: &Path) {
 	let st = core.status();
 	let a = core.audio();
 	assert!(
-		usb && a.device == "USB DAC" && a.bus == Bus::Usb && a.mode == AudioMode::Exclusive && a.buffer == 144 && st.master_db == -12.0,
+		usb && a.device == "USB DAC" && a.bus == Bus::USB && a.mode == AudioMode::Exclusive && a.buffer == 144 && st.master_db == -12.0,
 		"the USB DAC chosen plays exclusive at 144 frames, the level -12 dB: {a:?} {}",
 		st.master_db
 	);
 	let bt = core.set_audio_device("buds").is_ok();
 	let a = core.audio();
 	assert!(
-		bt && a.device == "Buds" && a.bus == Bus::Bluetooth && a.buffer == 480,
+		bt && a.device == "Buds" && a.bus == Bus::BLUETOOTH && a.buffer == 480,
 		"Bluetooth buds chosen: exclusive at the device's period at least: {a:?}"
 	);
 	assert!(core.set_audio_device("nosuch").is_err() && core.audio().device == "Buds", "an output not listed is refused");
 	core.stop();
 	assert_eq!(Settings::read(&settings).output_device, "buds", "the choice is kept in the settings");
 	// the next start, the buds gone: the default plays, and says so
-	let mut core = start_on(serde_json::json!([{"id": "speakers", "name": "Speakers", "bus": "other"}]));
+	let mut core = start_on(serde_json::json!([{"id": "speakers", "name": "Speakers", "bus": "builtin"}]));
 	let a = core.audio();
 	assert!(
 		a.device == "Speakers" && a.missing && a.chosen == "buds" && a.notice == "Buds isn't connected: playing the default",

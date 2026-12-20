@@ -5,8 +5,8 @@
 // IOQ_DIR another checkout of it) built by its own CMake build as its static library (the feature
 // "testing": its test build), and everything else taken from ioquay itself, so nothing of it is
 // written twice:
-//   - what the library needs from the system: its build's pkgconfig/Release/<library>.pc (Libs,
-//     Libs.private; Windows: runtime_dir and runtime_files, the Windows MIDI Services SDK's DLL and
+//   - what the library needs from the system: its build's pkgconfig/Release/<library>.pc (Libs: the
+//     library, then the system's libraries; Windows: runtime_dir and runtime_files, the Windows MIDI Services SDK's DLL and
 //     .pri, which go beside the executable: they are copied into the profile's folder,
 //     target/<profile>/, from which the app's bundle takes them);
 //   - its C API: declared by bindgen from its headers (libclang, loaded at build time).
@@ -32,15 +32,17 @@ fn main() {
 
 	// (always the release build of the C: the C runtime Rust links, and the speed of the audio thread)
 	let mut c = cmake::Config::new(&dir);
-	c.profile("Release").define("IOQ_SHARED", "OFF").define("IOQ_CHECK", "OFF").build_target(lib);
+	c.profile("Release").define("IOQ_TEST_BUILD", if testing { "ON" } else { "OFF" }).build_target(lib);
+	for off in ["IOQ_SHARED", "IOQ_OBJECTS", "IOQ_CHECK", "IOQ_INSTALL"] {
+		c.define(off, "OFF");
+	}
 	if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
 		c.define("CMAKE_OSX_DEPLOYMENT_TARGET", std::env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_else(|_| "11.0".into()));
 	}
 	let out = c.build().join("build");
 	let pc = PkgConfig::read(&out.join("pkgconfig/Release").join(format!("{pc}.pc")));
 	println!("cargo:rustc-link-search=native={}", pc.var("libdir"));
-	link(pc.field("Libs"), "static=");
-	link(pc.field("Libs.private"), "");
+	link(pc.field("Libs"), lib);
 	if let Some(files) = pc.vars.get("runtime_files") {
 		copy_beside_executables(Path::new(pc.var("runtime_dir")), files.split_whitespace());
 	}
@@ -146,15 +148,16 @@ impl PkgConfig {
 	}
 }
 
-/// a field's libraries for rustc: -l<name> (of kind `kind`: "static=", or "" the default) and
-/// -framework <name>; its -L is libdir, given apart
-fn link(libs: &str, kind: &str) {
+/// a field's libraries for rustc: -l<name> (the static library `lib` itself static, the system's
+/// the default kind) and -framework <name>; its -L is libdir, given apart
+fn link(libs: &str, lib: &str) {
 	let mut words = libs.split_whitespace();
 	while let Some(w) = words.next() {
 		if w == "-framework" {
 			let f = words.next().expect("a framework's name after -framework");
 			println!("cargo:rustc-link-lib=framework={f}");
 		} else if let Some(l) = w.strip_prefix("-l") {
+			let kind = if l == lib { "static=" } else { "" };
 			println!("cargo:rustc-link-lib={kind}{l}");
 		}
 	}

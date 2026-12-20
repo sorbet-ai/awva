@@ -52,13 +52,9 @@ pub fn rescan_keys() -> &'static str {
 	if cfg!(target_os = "macos") { "Cmd+R" } else { "Ctrl+R" }
 }
 
-/// a bus as the output list names it
+/// a bus as the output list and the settings show it: ioquay's text for it, nothing when unknown
 pub fn bus_name(bus: Bus) -> &'static str {
-	match bus {
-		Bus::Bluetooth => "Bluetooth",
-		Bus::Usb => "USB",
-		Bus::Other => "wired",
-	}
+	if bus == Bus::UNKNOWN { "" } else { bus.label() }
 }
 
 impl Screen {

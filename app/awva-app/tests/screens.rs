@@ -499,7 +499,7 @@ fn exclusive_output_and_a_bluetooth_one() {
 	// a Bluetooth output that plays shared: the reason in the footer, "Try exclusive again"
 	{
 		let mut st = fake.0.borrow_mut();
-		st.bus = Bus::Bluetooth;
+		st.bus = Bus::BLUETOOTH;
 		st.plays = Some(AudioMode::Shared);
 		st.audio_message = "Bluetooth glitched at every buffer: playing shared".into();
 	}
