@@ -437,3 +437,41 @@ fn values_written_before_the_first_block_take_effect_at_once() {
 		}
 	}
 }
+
+/// a delay or reverb turned off and on again before its memory was cleared never plays what it
+/// held: after the switch, silence in is silence out
+#[test]
+fn a_stage_turned_on_again_never_replays_old_audio() {
+	for stage in ["dlmix", "rvmix"] {
+		let mut f = Owned::new(48000);
+		for n in ["chmix", "rvmix", "dlmix"] {
+			f.set_param(idx(n), 0.0);
+		}
+		f.set_param(idx(stage), 1.0);
+		f.set_param(idx("dltime"), 400.0);
+		f.set_param(idx("dlfb"), 0.0);
+		f.set_param(idx("rvpre"), 150.0);
+		let mut r = Rng(31);
+		let (mut l, mut rr) = ([0.0; BLOCK], [0.0; BLOCK]);
+		for _ in 0..200 {
+			let input: [f32; BLOCK] = core::array::from_fn(|_| 0.5 * (2.0 * r.next() - 1.0));
+			f.process(&input, &mut l, &mut rr);
+		}
+		// off: silence in until the stage has stopped, then on again at once
+		f.set_param(idx(stage), 0.0);
+		let on = |f: &Fx| if stage == "dlmix" { f.core.on_delay } else { f.core.on_reverb };
+		let mut k = 0;
+		while on(&f) {
+			f.process(&[0.0; BLOCK], &mut l, &mut rr);
+			k += 1;
+			assert!(k < 2000, "{stage} never stopped");
+		}
+		f.set_param(idx(stage), 1.0);
+		let mut peak = 0.0f32;
+		for _ in 0..2000 {
+			f.process(&[0.0; BLOCK], &mut l, &mut rr);
+			peak = l.iter().chain(&rr).fold(peak, |p, x| p.max(x.abs()));
+		}
+		assert!(peak < 1e-6, "{stage}: {peak} after it was turned on again");
+	}
+}

@@ -1307,7 +1307,6 @@ impl Core {
 		let th = 0.125 * (1.0 + self.s[P_DL_PP]);
 		self.dl_a = sin2pi(th);
 		self.dl_b = sin2pi(0.25 - th);
-		self.clr_dl = -1;
 	}
 	fn start_reverb(&mut self) {
 		self.pd_t = clamp(self.s[P_RV_PRE] * 0.001 * self.sr2, 0.0, (PD_LEN - 4) as f32);
@@ -1318,8 +1317,6 @@ impl Core {
 		self.rv_k = self.rv_coefs();
 		let len = &self.rv_len;
 		self.rv_m = [len[RV_LAP1] as f32, len[RV_RAP1] as f32, len[RV_LD1] as f32, len[RV_RD1] as f32];
-		self.clr_pd = -1;
-		self.clr_rv = -1;
 	}
 	fn start_half(&mut self) {
 		self.hb_dn = HbState::default();
@@ -1378,8 +1375,10 @@ impl Core {
 		let ph = self.s[P_PH_MIX] > 0.0;
 		let ch = self.s[P_CH_MIX] > 0.0;
 		let tr = self.s[P_TR_DEPTH] > 0.0;
-		let dl = self.s[P_DL_MIX] > 0.0;
-		let rv = self.s[P_RV_MIX] > 0.0;
+		// (a stopped delay or reverb starts again only once its memory is clean: what it held before
+		// it stopped never plays; the clearing takes up to 20 blocks, 13 ms)
+		let dl = self.s[P_DL_MIX] > 0.0 && (self.on_delay || self.clr_dl < 0);
+		let rv = self.s[P_RV_MIX] > 0.0 && (self.on_reverb || (self.clr_rv < 0 && self.clr_pd < 0));
 		if dr && !self.on_drive {
 			self.start_drive();
 		}
