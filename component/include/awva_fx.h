@@ -24,7 +24,9 @@
  *                                      component's; nothing written: no effect). Above 48 kHz the
  *                                      effects run at a half or a quarter of r: the same sound
  *   awva_fx_reset(hot)                 back to silence, the parameters kept
- *   awva_fx_process(hot, in, l, r)     one block (l and r distinct; in may be either of them)
+ *   awva_fx_process(hot, in, l, r)     one block (l and r distinct; in may be either of them),
+ *                                      subnormals flushed inside (as a component's process), the
+ *                                      caller's floating-point mode restored
  *   awva_fx_set_param(hot, i, v)       a write by the one rule (NaN ignored, clamped, rounded unless
  *                                      continuous): 1 written, 0 not (NaN, no parameter i); every
  *                                      write is smoothed (~20 ms) by process, except before the

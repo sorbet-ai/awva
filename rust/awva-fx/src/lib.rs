@@ -58,6 +58,7 @@
 pub mod abi;
 
 use awva_component::abi::{NscParam, fnv1a};
+use awva_component::denormals::ScopedNoDenormals;
 use awva_component::shim::{MAX_RATE, MIN_RATE};
 use awva_dsp::math::{clamp, fmax, fmin, tan0};
 use awva_dsp::{ParamDesc, ParamKind, ParamText, write_rule};
@@ -1508,6 +1509,9 @@ impl Core {
 
 	// one block (Fx::process)
 	pub(crate) fn process(&mut self, values: &Values, input: &[f32; BLOCK], out_l: &mut [f32; BLOCK], out_r: &mut [f32; BLOCK]) {
+		// (subnormals flushed, as a component's process flushes them: a tail never slows the CPU,
+		// whatever the host's mode)
+		let _ftz = ScopedNoDenormals::new(true);
 		if self.stages == 0 {
 			self.m = *input;
 			self.block(values, out_l, out_r);

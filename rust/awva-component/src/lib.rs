@@ -20,7 +20,6 @@ pub mod shim;
 
 #[cfg(feature = "check")]
 pub mod check;
-#[cfg(feature = "pc")]
 pub mod denormals;
 #[cfg(feature = "pc")]
 pub mod midi;

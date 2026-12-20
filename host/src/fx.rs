@@ -1,14 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //! The master effects after the engine (awva-fx: the board's own), as every host plays them: the
-//! engine's block (mono, on both channels) in, stereo out, subnormals flushed as the component
-//! flushes its own. Their parameters are the board's (its parameter target 1): the same names,
+//! engine's block (mono, on both channels) in, stereo out (the effect flushes subnormals itself,
+//! as the component does). Their parameters are the board's (its parameter target 1): the same names,
 //! ranges and defaults, so a sound is the same on the board, in the app and in a DAW.
 //!
 //! A host keeps the values it shows itself (values(), set()): the audio thread's Fx applies the
 //! ones that changed before its next block (sync), so no other thread reads the effect.
 use awva_component::abi::{NSC_BLOCK, NscParam, fnv1a};
-use awva_component::denormals::ScopedNoDenormals;
 
 use crate::blocks::QUIET;
 use awva_fx::{Bulk, Stream};
@@ -122,7 +121,6 @@ impl Fx {
 	}
 	/// one block: the engine's (its first channel) through the effects into both channels
 	pub fn process(&mut self, out: &mut [[f32; NSC_BLOCK]; 2]) {
-		let _ftz = ScopedNoDenormals::new(true); // (as the component's process: the reverb's tail never slows the CPU)
 		let input = out[0];
 		let [l, r] = out;
 		self.fx.process(&input, l, r);

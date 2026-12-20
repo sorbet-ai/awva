@@ -556,3 +556,25 @@ fn every_rate_in_the_range_plays_and_others_are_refused() {
 		assert_eq!((0..NPARAM).map(|i| f.param(i)).collect::<Vec<_>>(), v);
 	}
 }
+
+/// the effect flushes subnormals itself, as a component does (a host that doesn't, a C program
+/// through the ABI, gets a reverb tail that never slows the CPU): a short plate rung by noise, then
+/// seconds of silence, leaves no subnormal in its ring or pre-delay
+#[test]
+fn a_tail_leaves_no_subnormals_whatever_the_hosts_mode() {
+	let mut f = Owned::new(48000);
+	f.set_param(idx("rvdecay"), 0.2);
+	let mut r = Rng(41);
+	let (mut l, mut rr) = ([0.0; BLOCK], [0.0; BLOCK]);
+	for _ in 0..100 {
+		let input: [f32; BLOCK] = core::array::from_fn(|_| 0.5 * (2.0 * r.next() - 1.0));
+		f.process(&input, &mut l, &mut rr);
+	}
+	for _ in 0..8 * 48000 / BLOCK {
+		f.process(&[0.0; BLOCK], &mut l, &mut rr);
+	}
+	// SAFETY: init wrote both regions
+	let (st, bk) = unsafe { (f._stream.assume_init_ref(), f._bulk.assume_init_ref()) };
+	let sub = st.pd.iter().chain(&bk.rv).filter(|x| x.is_subnormal()).count();
+	assert_eq!(sub, 0, "subnormals in the reverb's memory");
+}
