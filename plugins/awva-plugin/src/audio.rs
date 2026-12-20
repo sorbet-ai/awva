@@ -240,6 +240,8 @@ impl<'a> Audio<'a> {
 		unsafe {
 			match h.type_ {
 				CLAP_EVENT_NOTE_ON => self.note_on(c, h.time, &*p.cast::<clap_event_note>()),
+				// (a choke releases the note, as a note-off: nsc.h has no per-note stop at once, and a
+				// note already released goes on into its tail; lib.rs)
 				CLAP_EVENT_NOTE_OFF | CLAP_EVENT_NOTE_CHOKE => self.note_off(c, f, &*p.cast::<clap_event_note>()),
 				CLAP_EVENT_NOTE_EXPRESSION => self.expression(c, f, &*p.cast::<clap_event_note_expression>()),
 				CLAP_EVENT_MIDI => self.midi1(c, f, (*p.cast::<clap_event_midi>()).data),

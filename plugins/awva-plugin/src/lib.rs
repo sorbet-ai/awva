@@ -16,7 +16,10 @@
 //!             Controller 74 (the note's own timbre, bipolar: 0.5 is its centre). Volume, pan,
 //!             vibrato and expression aren't engine inputs. A NOTE_END comes when the component's
 //!             ended() hands the note back (its tail passed, the engine went idle, or a newer note
-//!             took its channel and key).
+//!             took its channel and key). A choke releases its notes as a note-off does (CLAP asks
+//!             for them to stop at once: the component has no call that stops one note at once,
+//!             and MIDI no message for it), so a choked note plays its release, and a choke of a
+//!             note already released changes nothing.
 //!   MIDI      MIDI 1.0 bytes as MIDI 1.0 in UMP (type 2); MIDI_MPE the same
 //!   MIDI2     UMP as it comes (types 4 and 2 play, the component ignores the others). The
 //!             preferred dialect: clap-wrapper's AU then asks its host for MIDI 2.0, and gives
