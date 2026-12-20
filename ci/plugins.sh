@@ -4,7 +4,7 @@
 #
 # Job "plugins" (Windows x64, macOS universal, Linux x64): the plugins (plugins/) on this commit's
 # engines, and the app's core against them (the app's UI, bundle and archive: job "app", ci/app.sh).
-#   1. The dependencies and the validators (plugins/fetch_deps.sh --validators: the submodules, the
+#   1. The dependencies and the validators (fetch_deps.sh --validators: the submodules, the
 #      SDKs, clap-validator built from its fork's source, pluginval).
 #   2. The plugin in Rust (plugins/awva-plugin and awva-host, host/: the hosts' workspace, its pinned
 #      Rust: rust-toolchain.toml): rustfmt, clippy, their tests; the plugins' third-party licences
@@ -49,7 +49,7 @@ tmp="$root/plugins/build/ci"
 mkdir -p "$root/dist"
 
 echo "::group::dependencies"
-plugins/fetch_deps.sh --validators
+./fetch_deps.sh --validators
 echo "::endgroup::"
 
 echo "::group::the plugin in Rust (rustfmt, clippy, its tests and awva-host's)"

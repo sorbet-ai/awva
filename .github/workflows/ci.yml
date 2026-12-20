@@ -106,7 +106,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v5 # (the submodules: ci/plugins.sh, through plugins/fetch_deps.sh)
+      - uses: actions/checkout@v5 # (the submodules: ci/plugins.sh, through fetch_deps.sh)
       - name: tools
         run: |
           if [ "$RUNNER_OS" = Windows ]; then command -v ninja || choco install ninja -y; fi
@@ -169,7 +169,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v5 # (the submodules: ci/app.sh, through plugins/fetch_deps.sh)
+      - uses: actions/checkout@v5 # (the submodules: ci/app.sh, through fetch_deps.sh)
       - name: tools
         run: |
           if [ "$RUNNER_OS" = Windows ]; then command -v ninja || choco install ninja -y; fi

@@ -4,7 +4,7 @@
 #
 # Job "app" (Windows x64, macOS universal, Linux x64): the standalone app (app/), in Rust: its core
 # (app/core, awva-core) and its UI on GPUI, on this commit's engines.
-#   1. The built-in engines and the core's awva_app_cli (plugins/fetch_deps.sh, plugins/build.sh app),
+#   1. The built-in engines and the core's awva_app_cli (fetch_deps.sh, plugins/build.sh app),
 #      and a smoke run of the live path (ctest app.smoke). The app's sound against the plugins'
 #      (app.<engine>.equals_plugin, bit for bit) is the job "plugins"' (ci/plugins.sh): it needs them.
 #   2. The app (app/, in the hosts' workspace: the pinned Rust of rust-toolchain.toml): rustfmt,
@@ -52,7 +52,7 @@ cmake --version | sed -n 1p
 tmp="$root/app/build/ci"
 
 echo "::group::the built-in engines and the core's CLI (plugins/build.sh app), a smoke run"
-plugins/fetch_deps.sh
+./fetch_deps.sh
 JOBS="$jobs" plugins/build.sh app
 ctest --test-dir plugins/build -R '^app\.smoke$' --output-on-failure
 echo "::endgroup::"

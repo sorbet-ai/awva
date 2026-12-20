@@ -1,6 +1,6 @@
 # The plugins' and the app's dependencies, Sorbet AI's forks pinned by commit. update = none: a
 # checkout that takes awva as a submodule (a firmware, recursively) never fetches them; the builds
-# that need them check them out themselves (plugins/fetch_deps.sh: git submodule update --init
+# that need them check them out themselves (fetch_deps.sh: git submodule update --init
 # --checkout <path>).
 [submodule "plugins/third_party/clap-wrapper"]
 	path = plugins/third_party/clap-wrapper

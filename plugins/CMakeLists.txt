@@ -58,7 +58,7 @@ set(VST3_SDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/deps/vst3sdk-3.8.0" CACHE PATH ""
 set(AUDIOUNIT_SDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/deps/AudioUnitSDK-1.1.0" CACHE PATH "")
 foreach(_d CLAP_SDK_ROOT VST3_SDK_ROOT)
   if(NOT EXISTS "${${_d}}")
-    message(FATAL_ERROR "${_d}=${${_d}} doesn't exist (./fetch_deps.sh)")
+    message(FATAL_ERROR "${_d}=${${_d}} doesn't exist (fetch_deps.sh, at the repository root)")
   endif()
 endforeach()
 

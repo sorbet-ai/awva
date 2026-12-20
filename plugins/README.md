@@ -106,7 +106,7 @@ You need CMake 3.25 or later, Ninja, Python 3, git and rustup (the plugins' Rust
 From the repository's root (a clone of github.com/sorbet-ai/awva):
 
 ```
-plugins/fetch_deps.sh --validators
+./fetch_deps.sh --validators
 plugins/build.sh all          # configure, build (plugins/build/), and run the proofs (ctest -L plugin)
 plugins/tools/validate.sh     # clap-validator, pluginval 10, and on macOS auval -strict
 plugins/tools/package.sh windows-x64   # or macos-universal, linux-x64: dist/awva-plugins-<version>-<platform>.zip

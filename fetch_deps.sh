@@ -2,10 +2,11 @@
 # SPDX-FileCopyrightText: 2026 Sorbet AI
 # SPDX-License-Identifier: Apache-2.0
 #
-# The plugins' and the app's dependencies, each into its own fresh directory under deps/ (this
-# directory's). Each is checked against the commit or SHA-256 pinned below. Downloads are data:
-# nothing here runs them; the build compiles the SDKs, and tools/validate.sh runs the validators.
-# awva itself (the engines, the SDK, the component) is this repository: nothing to fetch.
+# What the plugins and the app need beyond this repository, in one step (the engines, the SDK, the
+# component, awva-host and awva-package need nothing): the submodules, and the plugins' SDKs, each
+# into its own fresh directory under plugins/deps/. Each is checked against the commit or SHA-256
+# pinned below. Downloads are data: nothing here runs them; the build compiles the SDKs, and
+# plugins/tools/validate.sh runs the validators.
 #
 #   deps/clap-1.2.10           free-audio/clap 1.2.10                                       MIT
 #   deps/vst3sdk-3.8.0         steinbergmedia/vst3sdk v3.8.0_build_66 (clap-wrapper 0.17.0's;
@@ -16,7 +17,7 @@
 #                              third_party/clap-validator, Sorbet AI's fork            MIT
 #   deps/pluginval-1.0.4-<os>        Tracktion/pluginval v1.0.4 release                   GPLv3
 # clap-wrapper and clap-validator (plugins/third_party/) and ioquay (app/core/third_party/, with its
-# miniaudio fork) are git submodules, Sorbet AI's forks pinned by commit (docs/forked_dependencies.md),
+# miniaudio fork) are git submodules, Sorbet AI's forks pinned by commit (plugins/docs/forked_dependencies.md),
 # checked out here first: they are update = none in .gitmodules (a project that takes awva as a
 # submodule never fetches them), so with --checkout.
 # Each is fetched into <dir>.tmp and moved into place (again and again while Windows holds a file in
@@ -25,7 +26,8 @@
 # removed.
 # Usage: ./fetch_deps.sh [--validators] [--prune]
 set -euo pipefail
-HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+HERE="$ROOT/plugins"
 D="$HERE/deps"
 mkdir -p "$D"
 validators=0 prune=0
@@ -45,7 +47,6 @@ MINGW* | MSYS* | CYGWIN*) os=windows ;;
 *) os=linux ;;
 esac
 
-ROOT="$(cd "$HERE/.." && pwd)"
 git -C "$ROOT" -c core.autocrlf=false submodule update --init --checkout plugins/third_party/clap-wrapper plugins/third_party/clap-validator
 git -C "$ROOT" -c core.autocrlf=false submodule update --init --checkout --recursive app/core/third_party/ioquay # (the app's audio and MIDI, with its miniaudio fork)
 

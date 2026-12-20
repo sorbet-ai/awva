@@ -14,7 +14,7 @@
 # The plugins jobs (plugins-*: ci/plugins.sh) and the app's (app-*: ci/app.sh) run as on GitHub:
 # when the commit changes what they are built from since origin/main (ci/changes.sh), or when named.
 # A slot keeps the builds (the app's cargo target too) and the plugins' dependencies (the
-# submodules are checked out by plugins/fetch_deps.sh), so later builds are incremental.
+# submodules are checked out by fetch_deps.sh), so later builds are incremental.
 #
 # SIGNING=true signs the plugins' and the app's jobs' builds (plugins-*, app-*: tools/sign.sh) with
 # the credentials from fnox (the profile `git config ci.fnox-profile`, default "signing"; the Mac's

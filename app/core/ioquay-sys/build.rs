@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //
-// ioquay (../third_party/ioquay, a submodule pinned by commit: plugins/fetch_deps.sh checks it out;
+// ioquay (../third_party/ioquay, a submodule pinned by commit: fetch_deps.sh checks it out;
 // IOQ_DIR another checkout of it) built by its own CMake build as its static library (the feature
 // "testing": its test build), and everything else taken from ioquay itself, so nothing of it is
 // written twice:
@@ -24,7 +24,7 @@ fn main() {
 	}
 	assert!(
 		dir.join("third_party/miniaudio/miniaudio.h").exists(),
-		"{}: no ioquay with its miniaudio (plugins/fetch_deps.sh checks the submodules out)",
+		"{}: no ioquay with its miniaudio (fetch_deps.sh checks the submodules out)",
 		dir.display()
 	);
 	let testing = std::env::var_os("CARGO_FEATURE_TESTING").is_some();

@@ -1,6 +1,6 @@
 # Forked dependencies and their changes
 
-Two dependencies are Sorbet AI's forks, with fixes for bugs found while building and validating the awva plugins. Each is a git submodule under `plugins/third_party/` (`update = none`: `plugins/fetch_deps.sh` checks it out), pinned to a commit of its fork's `awva` branch. That branch is upstream's exact version plus the fixes, each with a test. The licences (MIT) and the authors are upstream's.
+Two dependencies are Sorbet AI's forks, with fixes for bugs found while building and validating the awva plugins. Each is a git submodule under `plugins/third_party/` (`update = none`: `fetch_deps.sh` checks it out), pinned to a commit of its fork's `awva` branch. That branch is upstream's exact version plus the fixes, each with a test. The licences (MIT) and the authors are upstream's.
 
 | dependency | fork | upstream base | pinned commit |
 |---|---|---|---|

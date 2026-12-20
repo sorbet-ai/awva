@@ -172,7 +172,7 @@ The built-in engines first, with the plugins (from the repository's root; they a
 libraries, built with the plugins' toolchain):
 
 ```
-plugins/fetch_deps.sh                          # the submodules (ioquay among them) and the SDKs
+./fetch_deps.sh                          # the submodules (ioquay among them) and the SDKs
 plugins/build.sh build                         # plugins/build/app: the built-in engines, awva_app_cli, render_equal
 ctest --test-dir plugins/build -L app          # a smoke run, the app against each plugin
 ```

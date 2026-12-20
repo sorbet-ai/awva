@@ -4,6 +4,8 @@
 
 Portable, expressive per-note sound engines for PCs and embedded devices. Each engine is one `no_std` Rust crate with no heap, no globals and no OS: the same code runs on a Cortex-M7-class MCU as a board module and on a desktop as a component library, behind one C ABI. The engines are played by MIDI 2.0 and MPE (and MIDI 1.0): one decoder reads both, each at its own resolution. (github.com/sorbet-ai/awva; ids under com.sorbet-ai.awva.)
 
+**Building:** the engines, the SDK, the component, awva-host and awva-package build from this checkout alone (`cargo`, or CMake for the SDK). The plugins and the app need one step first, `./fetch_deps.sh` (the submodules, Sorbet AI's pinned forks, and the plugins' SDKs).
+
 Ways to host and play them:
 
 - **On the PC, the SDK** (`sdk/`): one library per engine, MIDI in, the renderer, the shell, MIDI files.
@@ -37,10 +39,10 @@ Build and test on their own:
 cmake -S sdk -B build/sdk -G Ninja && cmake --build build/sdk && ctest --test-dir build/sdk
 ```
 
-The plugins and the app build on the engines of the same checkout, so an engine change reaches them in the same commit, with no pin to bump: their proofs check each plugin bit for bit against `awva_render` and the component, and the app against each plugin (`app.<engine>.equals_plugin`). Their dependencies (`plugins/fetch_deps.sh`: the CLAP, VST3 and AU SDKs; the submodules, Sorbet AI's forks of clap-wrapper, clap-validator and ioquay) are fetched only for them: the submodules are `update = none`, so a firmware that takes awva as a submodule, recursively, never fetches them.
+The plugins and the app build on the engines of the same checkout, so an engine change reaches them in the same commit, with no pin to bump: their proofs check each plugin bit for bit against `awva_render` and the component, and the app against each plugin (`app.<engine>.equals_plugin`). Their dependencies (`fetch_deps.sh`: the CLAP, VST3 and AU SDKs; the submodules, Sorbet AI's forks of clap-wrapper, clap-validator and ioquay) are fetched only for them: the submodules are `update = none`, so a firmware that takes awva as a submodule, recursively, never fetches them.
 
 ```
-plugins/fetch_deps.sh && plugins/build.sh all     # the plugins and the app's core, and the proofs
+./fetch_deps.sh && plugins/build.sh all   # the plugins and the app's core, and the proofs
 ci/plugins.sh                                     # everything the plugins job runs: the app built and tested too
 ```
 

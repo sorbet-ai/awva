@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # The validators on every built plugin, on this machine (Windows in Git Bash, macOS or Linux), from
-# ./fetch_deps.sh --validators:
+# fetch_deps.sh --validators, at the repository root:
 #   clap-validator       every test, on the .clap (Sorbet AI's fork of 0.4.1, built from the submodule
 #                        third_party/clap-validator: docs/forked_dependencies.md)
 #   pluginval 1.0.4      --strictness-level 10 --skip-gui-tests on the .vst3
@@ -35,7 +35,7 @@ Linux)
   ;;
 esac
 if [ ! -x "$CV" ] || [ ! -x "$PV" ]; then
-  echo "validate.sh: no validators in deps/ (./fetch_deps.sh --validators)" >&2
+  echo "validate.sh: no validators in deps/ (fetch_deps.sh --validators, at the repository root)" >&2
   exit 2
 fi
 engines=("$@")
