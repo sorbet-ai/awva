@@ -13,9 +13,10 @@ pub trait Backend {
 	fn catalog(&mut self) -> Vec<EngineInfo>;
 	fn engines_dir(&mut self) -> String;
 	fn rescan(&mut self) -> i32;
-	fn select_engine(&mut self, key: &str) -> bool;
+	/// Err: why it was refused (each action that can be)
+	fn select_engine(&mut self, key: &str) -> Result<(), String>;
 	fn sound(&mut self) -> Option<Sound>;
-	fn select_preset(&mut self, index: i32) -> bool;
+	fn select_preset(&mut self, index: i32) -> Result<(), String>;
 	fn set_param(&mut self, index: usize, value: f64);
 	fn set_mono(&mut self, on: bool);
 	fn panic(&mut self);
@@ -25,14 +26,13 @@ pub trait Backend {
 	fn midi_refresh(&mut self);
 	fn midi_enable(&mut self, name: &str, on: bool);
 	fn audio(&mut self) -> AudioInfo;
-	fn audio_restart(&mut self) -> bool;
-	fn set_audio_mode(&mut self, mode: &str, frames: i32) -> bool;
+	fn audio_restart(&mut self) -> Result<(), String>;
+	fn set_audio_mode(&mut self, mode: &str, frames: i32) -> Result<(), String>;
 	fn audio_devices(&mut self) -> Vec<OutputDeviceInfo>;
-	fn set_audio_device(&mut self, id: &str) -> bool;
+	fn set_audio_device(&mut self, id: &str) -> Result<(), String>;
 	fn latency(&mut self) -> LatencyInfo;
 	fn setting(&mut self, key: &str) -> String;
 	fn set_setting(&mut self, key: &str, value: &str);
-	fn last_error(&mut self) -> String;
 	fn stop(&mut self);
 }
 
@@ -46,17 +46,17 @@ impl Backend for Core {
 	fn rescan(&mut self) -> i32 {
 		Core::rescan(self)
 	}
-	fn select_engine(&mut self, key: &str) -> bool {
-		Core::select_engine(self, key).is_ok()
+	fn select_engine(&mut self, key: &str) -> Result<(), String> {
+		Core::select_engine(self, key)
 	}
 	fn sound(&mut self) -> Option<Sound> {
 		Core::sound(self)
 	}
-	fn select_preset(&mut self, index: i32) -> bool {
-		Core::select_preset(self, index).is_ok()
+	fn select_preset(&mut self, index: i32) -> Result<(), String> {
+		Core::select_preset(self, index)
 	}
 	fn set_param(&mut self, index: usize, value: f64) {
-		let _ = Core::set_param(self, index as i32, value as f32);
+		let _ = Core::set_param(self, index, value as f32); // (an index the sound has)
 	}
 	fn set_mono(&mut self, on: bool) {
 		Core::set_mono(self, on)
@@ -82,17 +82,17 @@ impl Backend for Core {
 	fn audio(&mut self) -> AudioInfo {
 		Core::audio(self)
 	}
-	fn audio_restart(&mut self) -> bool {
-		Core::restart_audio(self, false).is_ok()
+	fn audio_restart(&mut self) -> Result<(), String> {
+		Core::restart_audio(self, false)
 	}
-	fn set_audio_mode(&mut self, mode: &str, frames: i32) -> bool {
-		Core::set_audio_mode(self, mode, frames).is_ok()
+	fn set_audio_mode(&mut self, mode: &str, frames: i32) -> Result<(), String> {
+		Core::set_audio_mode(self, mode, frames)
 	}
 	fn audio_devices(&mut self) -> Vec<OutputDeviceInfo> {
 		Core::audio_devices(self)
 	}
-	fn set_audio_device(&mut self, id: &str) -> bool {
-		Core::set_audio_device(self, id).is_ok()
+	fn set_audio_device(&mut self, id: &str) -> Result<(), String> {
+		Core::set_audio_device(self, id)
 	}
 	fn latency(&mut self) -> LatencyInfo {
 		Core::latency(self)
@@ -102,9 +102,6 @@ impl Backend for Core {
 	}
 	fn set_setting(&mut self, key: &str, value: &str) {
 		Core::set_setting(self, key, value)
-	}
-	fn last_error(&mut self) -> String {
-		Core::last_error(self).to_string()
 	}
 	/// the core stopped: its threads joined, the probe file finished
 	fn stop(&mut self) {

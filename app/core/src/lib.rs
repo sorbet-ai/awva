@@ -40,3 +40,4 @@ pub mod wav;
 
 pub use crate::core::{Core, Options};
 pub use crate::info::*;
+pub use awva_host;

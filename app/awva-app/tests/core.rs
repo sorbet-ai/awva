@@ -75,19 +75,19 @@ fn the_core_as_the_screen_sees_it() {
 	assert_eq!(core!().audio().state, "null");
 
 	// an engine plays, with its presets and heroes
-	assert!(core!().select_engine("builtin:va"));
+	assert!(core!().select_engine("builtin:va").is_ok());
 	let s = core!().sound().expect("a sound");
 	assert_eq!(s.engine.title, "Virtual Analog");
 	assert!(!s.presets.is_empty());
 	assert!(!s.heroes.is_empty());
 	assert_eq!(s.params.last().expect("a parameter").name, "output");
-	assert!(!core!().select_engine("builtin:nosuch"));
-	assert!(core!().last_error().contains("no such engine"), "{}", core!().last_error());
+	let refused = core!().select_engine("builtin:nosuch");
+	assert!(refused.as_ref().is_err_and(|e| e.contains("no such engine")), "{refused:?}");
 
 	// a preset changes the values; the generation tells the UI to read them again
-	core!().select_engine("builtin:va");
+	core!().select_engine("builtin:va").expect("it plays");
 	let g0 = core!().status().generation;
-	assert!(core!().select_preset(1));
+	assert!(core!().select_preset(1).is_ok());
 	let st = wait_for(&mut c, |s| s.generation != g0);
 	assert_ne!(st.generation, g0);
 	assert_eq!(core!().sound().expect("a sound").preset, 1);
@@ -121,11 +121,11 @@ fn the_core_as_the_screen_sees_it() {
 	assert_eq!(d.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["Speakers", "Buds"]);
 	assert!(d[0].is_default);
 	assert_eq!(d[1].bus, "bluetooth");
-	assert!(core!().set_audio_device("buds"));
+	assert!(core!().set_audio_device("buds").is_ok());
 	assert_eq!(core!().audio().device, "Buds");
 	assert_eq!(core!().audio().chosen, "buds");
-	assert!(!core!().set_audio_device("nosuch"));
-	assert!(core!().set_audio_device(""));
+	assert!(core!().set_audio_device("nosuch").is_err());
+	assert!(core!().set_audio_device("").is_ok());
 	assert_eq!(core!().audio().device, "Speakers");
 
 	// settings round trip

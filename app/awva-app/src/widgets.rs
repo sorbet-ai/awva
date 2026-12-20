@@ -2,51 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The few painted controls the UI is made of (DESIGN.md, "Components"): the knob, the level with its
-// meter, a parameter's ribbon, and the figures they show. The screen (screen/) wires them to the
-// pointer and the keys.
+// meter, a parameter's ribbon, and the figures they show (a parameter's: awva-host's param, as the
+// plugins' editor shows them). The screen (screen/) wires them to the pointer and the keys.
 use std::f32::consts::PI;
 
 use gpui::{Bounds, Hsla, Pixels};
 
 use crate::icons::Pen;
 use crate::theme::{KNOB_STROKE, METER_STROKE, SLIDER_STROKE, c};
-
-/// a parameter's name as the UI shows it: `_` as a space
-pub fn param_label(name: &str) -> String {
-	name.replace('_', " ")
-}
-
-/// a value as a knob or a row shows it: whole steps, else to the precision its range needs
-pub fn format_value(v: f64, min: f64, max: f64, kind: i32) -> String {
-	if kind != 0 {
-		return format!("{}", v.round() as i64);
-	}
-	let span = (max - min).abs();
-	if span >= 100.0 {
-		format!("{v:.0}")
-	} else if span >= 10.0 {
-		format!("{v:.1}")
-	} else {
-		format!("{v:.2}")
-	}
-}
-
-/// 0 .. 1 along a parameter's range
-pub fn norm(v: f64, min: f64, max: f64) -> f64 {
-	let span = max - min;
-	if span == 0.0 { 0.0 } else { ((v - min) / span).clamp(0.0, 1.0) }
-}
-
-/// where a value's ribbon starts: the minimum, or zero for a range that crosses it
-pub fn origin(min: f64, max: f64) -> f64 {
-	if min < 0.0 && max > 0.0 { norm(0.0, min, max) } else { 0.0 }
-}
-
-/// a value set: clamped to its range, whole for steps and toggles
-pub fn settle(v: f64, min: f64, max: f64, kind: i32) -> f64 {
-	let v = v.clamp(min.min(max), max.max(min));
-	if kind != 0 { v.round() } else { v }
-}
 
 // --- the knob ------------------------------------------------------------------------------------
 
@@ -158,15 +121,7 @@ mod tests {
 
 	#[test]
 	fn values_as_shown() {
-		assert_eq!(format_value(0.954, 0.0, 1.0, 0), "0.95");
-		assert_eq!(format_value(34.04, 0.0, 50.0, 0), "34.0");
-		assert_eq!(format_value(440.4, 0.0, 1000.0, 0), "440");
-		assert_eq!(format_value(2.6, 0.0, 8.0, 1), "3");
-		assert_eq!(param_label("force_hi"), "force hi");
 		assert_eq!(level_text(-18.0), "-18 dB");
 		assert_eq!(level_text(-60.0), "off");
-		assert_eq!(settle(2.4, 0.0, 8.0, 1), 2.0);
-		assert_eq!(origin(-1.0, 1.0), 0.5);
-		assert_eq!(origin(0.0, 1.0), 0.0);
 	}
 }

@@ -5,8 +5,9 @@
 // live callback plays through), MIDI 1.0 bytes as UMP, and the MPE controller performance the
 // checks and smoke runs play.
 use crate::catalog::PresetEntry;
+use awva_host::Component;
+
 use crate::instance::Instance;
-use crate::nsc::Component;
 use crate::player::Player;
 use crate::safety::DELAY;
 
@@ -22,7 +23,7 @@ pub struct TimedUmp {
 /// frame 0's sample). safety false: the samples the Player gives the safety chain (the engine's, as
 /// the plugin's). None: the engine doesn't run at the rate, or refused the preset.
 pub fn render_offline(
-	c: &'static Component,
+	c: Component,
 	preset: Option<&PresetEntry>,
 	mono: bool,
 	events: &[TimedUmp],

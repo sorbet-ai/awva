@@ -1,4 +1,3 @@
-# the Rust builds (target/: cargo's; build/: the app's bundle, tools/package.sh)
-/target/
+# the app's bundle (tools/package.sh)
 /build/
 .DS_Store

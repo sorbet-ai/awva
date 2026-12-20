@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Sorbet AI
 # SPDX-License-Identifier: Apache-2.0
-# The app's Rust: the one the engines use (../rust/rust-toolchain.toml); rustup installs it on first use.
+# The hosts' Rust (Cargo.toml): the one the engines use (rust/rust-toolchain.toml); rustup installs it on first use.
 [toolchain]
 channel = "1.100.1"
 profile = "minimal"

@@ -7,15 +7,17 @@
 #   1. The built-in engines and the core's awva_app_cli (plugins/fetch_deps.sh, plugins/build.sh app),
 #      and a smoke run of the live path (ctest app.smoke). The app's sound against the plugins'
 #      (app.<engine>.equals_plugin, bit for bit) is the job "plugins"' (ci/plugins.sh): it needs them.
-#   2. The app (app/, the pinned Rust of app/rust-toolchain.toml): rustfmt, clippy, the tests: the
+#   2. The app (app/, in the hosts' workspace: the pinned Rust of rust-toolchain.toml): rustfmt,
+#      clippy, the tests: the
 #      core's own checks (awva-core: the safety chain, packages, MIDI, ioquay's self-test, the audio
 #      policy on fake endpoints); the design tokens and icons generated from their one source are
 #      current (awva-gen); the UI's side of the core (tests/core.rs: the null sink, no MIDI); the screen
 #      against a fixed core (tests/screens.rs): the screenshots against their goldens
-#      (app/awva-app/tests/goldens/<os>/; all of them into app/target/screens/<os>/), every window size
+#      (app/awva-app/tests/goldens/<os>/; all of them into target/screens/<os>/), every window size
 #      and state, the keys, the pointer.
-#   3. The third-party licences (tools/notices.sh app: cargo-about over app/Cargo.lock): every
-#      crate's licence known and accepted (tools/licences/about.toml), the notices for the bundle.
+#   3. The third-party licences (tools/notices.sh app: cargo-about over the app's crates in
+#      Cargo.lock): every crate's licence known and accepted (tools/licences/about.toml), the notices
+#      for the bundle.
 #   4. The app and its CLI built (macOS: arm64 and x86_64, joined), bundled, archived and its
 #      installer made (app/tools/package.sh: dist/awva-app-<version>-<platform>.*: Windows .zip and
 #      .msi, macOS .zip and .dmg, Linux .tar.gz; signed with SIGNING=true: tools/sign.sh); the
@@ -23,7 +25,7 @@
 #      attached, the app's signature checked) and its files against the bundle's; then a smoke run
 #      of the bundle: no audio device, no MIDI, no window (an engine fault or an early exit fails
 #      it); the CLI in the bundle lists the built-in engines.
-# Outputs: app/target/screens/, dist/.
+# Outputs: target/screens/, dist/.
 # Usage: ci/app.sh        JOBS: the build's parallel jobs (default: the CPU count)
 # shellcheck source=ci/lib.sh
 . "$(dirname "$0")/lib.sh"
@@ -55,20 +57,20 @@ JOBS="$jobs" plugins/build.sh app
 ctest --test-dir plugins/build -R '^app\.smoke$' --output-on-failure
 echo "::endgroup::"
 
-cd "$root/app"
-rustup toolchain install # (the pinned one, app/rust-toolchain.toml)
+rustup toolchain install # (the pinned one, rust-toolchain.toml)
 cargo --version
 export AWVA_BUILTIN="$root/plugins/build/app/engines"
+app=(-p awva-app -p awva-core -p ioquay-sys -p awva-gen)
 echo "::group::rustfmt, clippy"
-cargo fmt --check
-cargo clippy --workspace --all-targets --locked -j "$jobs" -- -D warnings
+cargo fmt --all --check
+cargo clippy "${app[@]}" --all-targets --locked -j "$jobs" -- -D warnings
 echo "::endgroup::"
 echo "::group::tests (the core's checks, the generated files, the UI's side of the core, the screen and its screenshots)"
-cargo test --workspace --release --locked -j "$jobs"
+cargo test "${app[@]}" --release --locked -j "$jobs"
 echo "::endgroup::"
 
 echo "::group::the third-party licences (cargo about: every crate's licence known and accepted)"
-"$root/tools/notices.sh" app
+tools/notices.sh app
 echo "::endgroup::"
 
 echo "::group::the app"
@@ -81,7 +83,6 @@ macos-universal)
   ;;
 *) cargo build --release --locked -j "$jobs" -p awva-app -p awva-core --bin awva --bin awva_app_cli ;;
 esac
-cd "$root"
 made_out="$(app/tools/package.sh "$platform")" # (its archives, a line each; macOS' bash 3.2 has no mapfile)
 made=()
 while IFS= read -r l; do made+=("$l"); done <<< "$made_out"

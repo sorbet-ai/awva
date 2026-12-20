@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //! The audio thread (the plugin active): CLAP notes, their expressions, MIDI 1.0 and MIDI 2.0 as
-//! UMP into the component's queue, each waiting for its 32-frame block; the blocks played out at any
-//! host block size (a late event to the next block); the NOTE_ENDs the component hands back;
-//! parameter values at their time; subnormals flushed.
+//! UMP into the instance's blocks (awva-host's: each event waits for its 32-frame block, played out
+//! at any host block size); the NOTE_ENDs the component hands back; parameter values at their time.
 use std::sync::atomic::Ordering;
 
 use clack_extensions::params::PluginAudioProcessorParams;
@@ -15,7 +14,9 @@ use clap_sys::events::{
 	clap_event_param_value,
 };
 
-use crate::component::{NSC_BLOCK, NscEvent, NscGlobals, NscVoice};
+use awva_host::Blocks;
+use awva_host::abi::{NscGlobals, NscVoice};
+
 use crate::plugin::{MainThread, Shared};
 use crate::ports::VoiceSource;
 
@@ -29,11 +30,6 @@ fn u16_of(v: f64) -> u32 {
 /// a UMP MIDI 2.0 channel voice message's first word
 fn w0_of(status: u8, ch: u8, d1: u8, d2: u8) -> u32 {
 	0x4000_0000 | ((status | ch) as u32) << 16 | (d1 as u32) << 8 | d2 as u32
-}
-/// a subnormal sample as zero, its sign kept: hosts and validators reject subnormals, and they are
-/// below anything audible (the engine's own arithmetic is left as it is: nsc.h)
-fn flush(x: f32) -> f32 {
-	if x != 0.0 && x.abs() < f32::MIN_POSITIVE { 0.0f32.copysign(x) } else { x }
 }
 
 /// a CLAP note, from its Note On to its NOTE_END
@@ -51,51 +47,46 @@ struct Note {
 const FREE: Note = Note { used: false, held: false, superseded: false, token: -1, id: -1, port: 0, channel: 0, key: 0 };
 const NOTES: usize = 128;
 
-/// an event waiting for its block
-#[derive(Clone, Copy)]
-struct Ev {
-	frame: u64,
-	w: [u32; 4],
-	note_id: i32,
-}
-const QUEUE: usize = 4096;
-const BLOCK_EVENTS: usize = 1024;
-
 /// The audio thread's part
 pub struct Audio<'a> {
 	s: &'a Shared<'a>,
-	frame: u64,  // frames processed since activation
-	blocks: u64, // blocks rendered
-	pos: usize,  // the next frame of buf to play (NSC_BLOCK: render one)
-	buf: [[f32; NSC_BLOCK]; 2],
-	queue: Box<[Ev]>, // a ring, in time order
-	head: usize,
-	count: usize,
-	block_ev: Box<[NscEvent]>,
+	/// the instance's time: its frames since activation, the events waiting for their blocks
+	blocks: Blocks,
 	notes: [Note; NOTES],
-	call_frame: u32, // the frame of the process() call being rendered
 	source: Option<VoiceSource>,
 	vc: Vec<NscVoice>,
 	g: NscGlobals,
 }
 
+/// the notes the component handed back since the last block: their NOTE_END, at frame t of the call
+fn ended_notes(s: &Shared, notes: &mut [Note; NOTES], t: u32, out: &mut Option<&mut OutputEvents>) {
+	use clack_plugin::events::event_types::NoteEndEvent;
+	let mut ids = [0i32; 32];
+	loop {
+		let got = s.inst.ended(&mut ids);
+		for &id in &ids[..got] {
+			for n in notes.iter_mut().filter(|n| n.used && n.token == id) {
+				if let Some(out) = out {
+					let _ = out.try_push(NoteEndEvent::new(t, Pckn::from_raw(n.port, n.channel, n.key, n.id)));
+				}
+				*n = FREE;
+			}
+		}
+		if got < ids.len() {
+			return;
+		}
+	}
+}
+
 impl<'a> Audio<'a> {
 	fn clear(&mut self) {
-		self.frame = 0;
-		self.blocks = 0;
-		self.pos = NSC_BLOCK;
-		self.head = 0;
-		self.count = 0;
+		self.blocks.clear();
 		self.notes = [FREE; NOTES];
 	}
 
 	// --- events ----------------------------------------------------------------------------------
 	fn push(&mut self, f: u64, w: [u32; 4], note_id: i32) {
-		if self.count == QUEUE {
-			return; // (4096 events ahead of the audio: dropped)
-		}
-		self.queue[(self.head + self.count) % QUEUE] = Ev { frame: f, w, note_id };
-		self.count += 1;
+		self.blocks.push(f, w, note_id); // (4096 events ahead of the audio: dropped)
 	}
 	fn midi1(&mut self, f: u64, m: [u8; 3]) {
 		let s = m[0] & 0xf0;
@@ -166,28 +157,6 @@ impl<'a> Audio<'a> {
 			}
 		}
 	}
-	/// the notes the component handed back since the last block: their NOTE_END, at frame t of the call
-	fn ended_notes(&mut self, t: u32, out: &mut Option<&mut OutputEvents>) {
-		use clack_plugin::events::event_types::NoteEndEvent;
-		let mut ids = [0i32; 32];
-		loop {
-			let got = self.s.inst.ended(&mut ids).max(0) as usize;
-			for &id in &ids[..got] {
-				for n in self.notes.iter_mut() {
-					if !n.used || n.token != id {
-						continue;
-					}
-					if let Some(out) = out {
-						let _ = out.try_push(NoteEndEvent::new(t, Pckn::from_raw(n.port, n.channel, n.key, n.id)));
-					}
-					*n = FREE;
-				}
-			}
-			if got < 32 {
-				return;
-			}
-		}
-	}
 	/// a note, its expression or MIDI, at frame start + its time
 	fn event(&mut self, start: u64, h: &clap_event_header) {
 		if h.space_id != CLAP_CORE_EVENT_SPACE_ID {
@@ -209,50 +178,24 @@ impl<'a> Audio<'a> {
 	}
 
 	// --- audio -----------------------------------------------------------------------------------
-	fn render_block(&mut self, out: &mut Option<&mut OutputEvents>) {
-		let b0 = self.blocks * NSC_BLOCK as u64;
-		let mut n = 0;
-		while self.count > 0 && n < BLOCK_EVENTS {
-			let e = self.queue[self.head];
-			if e.frame >= b0 + NSC_BLOCK as u64 {
-				break;
-			}
-			// (an event that came after its block was rendered: before this block, a late event, -31 .. -1)
-			let f = e.frame as i64 - b0 as i64;
-			self.block_ev[n] = NscEvent { frame: f as i32, note_id: e.note_id, words: e.w };
-			n += 1;
-			self.head = (self.head + 1) % QUEUE;
-			self.count -= 1;
-		}
-		if let Some(src) = self.source {
-			// SAFETY: the test host's callback, with nv voices to fill (voice_controls.h)
-			unsafe { (src.block)(src.ctx, self.blocks, self.vc.as_mut_ptr(), self.s.nv, &mut self.g) };
-			self.s.inst.process_voices(&self.vc, &self.g, &mut self.buf);
-		} else {
-			// (a block a call: the engine's own, as the events are queued)
-			self.s.inst.process(&self.block_ev[..n], &mut self.buf);
-			self.ended_notes(self.call_frame, out);
-		}
-		if self.s.d().channels < 2 {
-			self.buf[1] = self.buf[0];
-		}
-		self.blocks += 1;
-		self.pos = 0;
-	}
-	/// frames from .. to of the host's two channels
+	/// frames from .. to of the host's two channels (distinct buffers of at least `to` frames)
 	fn render(&mut self, l: *mut f32, r: *mut f32, from: u32, to: u32, out: &mut Option<&mut OutputEvents>) {
-		for i in from..to {
-			if self.pos == NSC_BLOCK {
-				self.call_frame = i;
-				self.render_block(out);
+		let n = (to - from) as usize;
+		// SAFETY: the host's two channels: distinct buffers of frames_count frames (process() checked)
+		let (l, r) =
+			unsafe { (std::slice::from_raw_parts_mut(l.add(from as usize), n), std::slice::from_raw_parts_mut(r.add(from as usize), n)) };
+		let (s, notes, source, vc, g) = (self.s, &mut self.notes, self.source, &mut self.vc, &mut self.g);
+		self.blocks.play(l, r, |i, block, events, buf| {
+			if let Some(src) = source {
+				// SAFETY: the test host's callback, with nv voices to fill (voice_controls.h)
+				unsafe { (src.block)(src.ctx, block, vc.as_mut_ptr(), s.nv, g) };
+				s.inst.process_voices(vc, g, buf);
+			} else {
+				// (a block a call: the engine's own, as the events are queued)
+				s.inst.process(events, buf);
+				ended_notes(s, notes, from + i as u32, out);
 			}
-			// SAFETY: the host's buffers hold frames_count frames (process() checked them)
-			unsafe {
-				*l.add(i as usize) = flush(self.buf[0][self.pos]);
-				*r.add(i as usize) = flush(self.buf[1][self.pos]);
-			}
-			self.pos += 1;
-		}
+		});
 	}
 	/// a loaded preset or state, applied before the block: the host is told on the main thread
 	fn apply_pending(&self) {
@@ -277,36 +220,24 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 		}
 		if new_sr != s.sr.load(Ordering::Acquire) {
 			// init at the new rate (nsc.h): the preset, the values and mono again
-			let preset = s.inst.preset();
-			let values: Vec<f32> = (0..s.num_params()).map(|i| s.inst.param(i)).collect();
-			if s.inst.init(new_sr, s.nv) != 0 {
+			if !s.inst.reinit(new_sr, s.nv, s.mono.load(Ordering::Acquire)) {
 				return Err(PluginError::Message("the component refused the sample rate"));
 			}
 			s.sr.store(new_sr, Ordering::Release);
-			s.apply(preset, s.mono.load(Ordering::Acquire) as i32, |i| values[i]);
 		} else {
 			s.inst.reset();
 		}
 		let source = *s.source.lock().unwrap_or_else(|e| e.into_inner());
-		let mut a = Audio {
+		let a = Audio {
 			s,
-			frame: 0,
-			blocks: 0,
-			pos: NSC_BLOCK,
-			buf: [[0.0; NSC_BLOCK]; 2],
-			queue: vec![Ev { frame: 0, w: [0; 4], note_id: -1 }; QUEUE].into_boxed_slice(),
-			head: 0,
-			count: 0,
-			block_ev: vec![NscEvent { frame: 0, note_id: -1, words: [0; 4] }; BLOCK_EVENTS].into_boxed_slice(),
+			blocks: Blocks::default(),
 			notes: [FREE; NOTES],
-			call_frame: 0,
 			source,
 			// SAFETY: plain numbers, all zero (nsc_voice{} as the C++ host value-initializes it)
 			vc: vec![unsafe { std::mem::zeroed::<NscVoice>() }; s.nv as usize],
 			// SAFETY: as vc
 			g: unsafe { std::mem::zeroed::<NscGlobals>() },
 		};
-		a.clear();
 		s.active.store(true, Ordering::Release);
 		Ok(a)
 	}
@@ -319,7 +250,10 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 		}
 		// SAFETY: two channels' pointers (checked above)
 		let (l, r) = unsafe { (*outs[0].data32, *outs[0].data32.add(1)) };
-		let start = self.frame; // the call's first frame: its events' times count from it
+		if l.is_null() || r.is_null() || l == r {
+			return Err(PluginError::Message("no stereo output"));
+		}
+		let start = self.blocks.frame(); // the call's first frame: its events' times count from it
 		let mut out = Some(events.output);
 		self.apply_pending();
 		if let Some(o) = out.as_deref_mut() {
@@ -352,7 +286,6 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 			self.s.param(v.param_id, v.value);
 		}
 		self.render(l, r, done, n, &mut out);
-		self.frame = start + n as u64;
 		Ok(ProcessStatus::Continue)
 	}
 

@@ -5,10 +5,9 @@
 # Build and test the awva plugins and the app's core natively, on this repository's engines.
 #   Windows (Git Bash): clang with Visual Studio's libraries (found with vswhere)
 #   macOS:              Xcode's clang; cmake and ninja from Homebrew (/opt/homebrew/bin)
-# Usage: ./build.sh [build|test|all|bench|cli|app] [ctest arguments...]     (build dir: plugins/build/)
+# Usage: ./build.sh [build|test|all|bench|app] [ctest arguments...]     (build dir: plugins/build/)
 #   JOBS: the build's parallel jobs (default: ninja's)
 #   bench: the CPU load and latency table and its check (awva_bench: build/bench/table.md)
-#   cli:   the app's awva_app_cli and the built-in engines only (build/app; the CLI from the app's Rust core)
 #   app:   the built-in engines, the app's core's awva_app_cli and render_equal (build/app), no
 #          plugin (ci/app.sh)
 set -euo pipefail
@@ -47,10 +46,6 @@ if [ "$what" = build ] || [ "$what" = all ]; then
 fi
 if [ "$what" = test ] || [ "$what" = all ]; then
   in_env "ctest --test-dir build -L plugin --output-on-failure $*"
-fi
-if [ "$what" = cli ]; then
-  in_env "cmake -S . -B build $gen -DCMAKE_BUILD_TYPE=Release"
-  in_env "cmake --build build $j --target awva_app_cli"
 fi
 if [ "$what" = app ]; then
   in_env "cmake -S . -B build $gen -DCMAKE_BUILD_TYPE=Release"

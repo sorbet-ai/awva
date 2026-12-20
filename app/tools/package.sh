@@ -4,9 +4,9 @@
 #
 # The app as people get it: its bundle (the app, the CLI, the built-in engines beside them, LICENSE,
 # NOTICE and THIRD-PARTY-NOTICES.txt) and the bundle's archive and installer, from the app's build
-# (app/target: the app and awva_app_cli, the core inside each), the built-in engines
+# (target/: the app and awva_app_cli, the core inside each), the built-in engines
 # (plugins/build/app/engines: plugins/build.sh app) and the third-party notices
-# (app/target/THIRD-PARTY-NOTICES.txt: tools/notices.sh app).
+# (app/build/THIRD-PARTY-NOTICES.txt: tools/notices.sh app).
 #   windows-x64      app/build/awva/: awva.exe, awva_app_cli.exe, the Windows MIDI Services SDK's DLL
 #                    and .pri (MIDI 2.0: ioquay-sys puts them beside the executables), engines/*.dll,
 #                    the Microsoft C++ runtime app-local (msvcp140, vcruntime140, vcruntime140_1:
@@ -22,16 +22,16 @@
 # Signing (tools/sign.sh): with SIGNING=true, Authenticode (the binaries, then the .msi) and
 # Developer ID (the bundle, then the .dmg, notarized, both stapled); else macOS ad hoc.
 # The app finds the engines beside it (macOS: ../Resources/engines), and so does the CLI.
-# Usage: app/tools/package.sh <platform> [ui]   ui: the app's executable (default app/target/release/awva,
-#        macOS app/target/universal/awva; the CLI beside it). Prints the archives' paths (from the
+# Usage: app/tools/package.sh <platform> [ui]   ui: the app's executable (default target/release/awva,
+#        macOS target/universal/awva; the CLI beside it). Prints the archives' paths (from the
 #        repository's root).
 set -euo pipefail
 platform="$1"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 engines="$root/plugins/build/app/engines"
 out="$root/app/build"
-version="$(sed -n 's/^version = "\([0-9.]*\)".*/\1/p' "$root/app/Cargo.toml" | head -1)"
-notices="$root/app/target/THIRD-PARTY-NOTICES.txt"
+version="$("$root/tools/version.sh")"
+notices="$root/app/build/THIRD-PARTY-NOTICES.txt"
 [ -s "$notices" ] || { echo "package.sh: no $notices (tools/notices.sh app makes it)" >&2; exit 1; }
 sign="$root/tools/sign.sh"
 # shellcheck source=tools/pinned.sh
@@ -47,7 +47,7 @@ wix() {
 }
 case "$platform" in
 windows-x64)
-  ui="${2:-$root/app/target/release/awva.exe}"
+  ui="${2:-$root/target/release/awva.exe}"
   bin="$(dirname "$ui")"
   b="$out/awva"
   rm -rf "$b"
@@ -79,7 +79,7 @@ windows-x64)
   echo "$m"
   ;;
 macos-universal)
-  ui="${2:-$root/app/target/universal/awva}"
+  ui="${2:-$root/target/universal/awva}"
   b="$out/awva.app"
   rm -rf "$b"
   mkdir -p "$b/Contents/MacOS" "$b/Contents/Resources/engines"
@@ -146,7 +146,7 @@ END
   echo "$d"
   ;;
 linux-x64)
-  ui="${2:-$root/app/target/release/awva}"
+  ui="${2:-$root/target/release/awva}"
   b="$out/awva"
   rm -rf "$b"
   mkdir -p "$b/engines"

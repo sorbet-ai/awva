@@ -91,7 +91,8 @@ clone() { # dir marker url tag commit [submodule...]: the submodules at the comm
   place "$dir" "$marker"
 }
 # a zip archive into the current directory: unzip, or Python's zipfile where there is no unzip (the
-# Windows runners' Git Bash had none from late 2026)
+# Windows runners' Git Bash has none). Not zipfile everywhere: it drops the files' modes (pluginval's
+# executable bit on Linux and macOS) and a bundle's symbolic links
 unpack() {
   if command -v unzip > /dev/null; then
     unzip -q "$1"

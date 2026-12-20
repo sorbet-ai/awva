@@ -32,7 +32,7 @@ default="format test-ubuntu sanitizers rust test-windows test-macos"
 if [ "$(cd "$(dirname "$0")/.." && ci/changes.sh 2> /dev/null)" = plugins=true ]; then
   default="$default plugins-linux plugins-windows plugins-macos app-linux app-windows app-macos"
 fi
-keep="/build /plugins/build /plugins/deps /app/target"
+keep="/build /plugins/build /plugins/deps /target"
 signing="${SIGNING:-false}"
 unset SIGNING
 ci_init "$all" "$default" "$@"

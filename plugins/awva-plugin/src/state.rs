@@ -8,18 +8,22 @@ use std::ffi::{CStr, CString};
 use std::io::{Read, Write};
 use std::sync::atomic::Ordering;
 
+use serde_json::{Value, json};
+
 use clack_extensions::preset_discovery::HostPresetLoad;
 use clack_extensions::preset_discovery::prelude::*;
 use clack_extensions::state::PluginStateImpl;
 use clack_plugin::prelude::*;
 use clack_plugin::stream::{InputStream, OutputStream};
 
-use crate::component::{Component, Instance, text};
+use awva_host::{Component, Instance, cstr, text};
+
 use crate::plugin::{MainThread, VENDOR};
-use crate::ports::gfmt;
 
 /// the most a state or a preset file may be (anything bigger isn't ours)
 const MAX_TEXT: usize = 1 << 20;
+/// the plugin's own key in its state, beside the sound's (a preset reader skips it)
+const PLUGIN_KEY: &str = "awva-plugin";
 
 impl MainThread<'_> {
 	/// a preset file's values (every parameter; output: keep_output), read into the scratch instance
@@ -28,12 +32,12 @@ impl MainThread<'_> {
 		let s = self.shared;
 		let mut scratch = self.scratch.borrow_mut();
 		let sx = scratch.get_or_insert_with(|| Instance::new(s.c()));
-		if sx.init(s.sr.load(Ordering::Acquire), s.nv) != 0 || sx.load_preset(json) != 1 {
+		if !sx.init(s.sr.load(Ordering::Acquire), s.nv) || sx.load_preset(json).is_err() {
 			return None;
 		}
-		let mut values: Vec<f32> = (0..s.num_params()).map(|i| sx.param(i)).collect();
-		if s.out_index >= 0 {
-			values[s.out_index as usize] = keep_output;
+		let mut values = sx.values();
+		if let Some(o) = s.out_index {
+			values[o] = keep_output;
 		}
 		Some(values)
 	}
@@ -43,13 +47,13 @@ impl MainThread<'_> {
 		let s = self.shared;
 		let Some(values) = self.read_preset(json, output) else { return false };
 		if !s.active.load(Ordering::Acquire) {
-			let _ = s.inst.load_preset(json);
-			if s.out_index >= 0 {
-				let _ = s.inst.set_param(s.out_index, output);
+			let _ = s.inst.load_preset(json); // (read above: it loads)
+			if let Some(o) = s.out_index {
+				s.inst.set_param(o, output);
 			}
 			if leg >= 0 {
 				s.mono.store(leg != 0, Ordering::Release);
-				let _ = s.inst.mode(crate::component::NSC_MODE_MONO, leg);
+				s.inst.set_mono(leg != 0);
 			}
 			self.rescan_values();
 			return true;
@@ -57,46 +61,26 @@ impl MainThread<'_> {
 		self.load_values(-1, leg, &values);
 		true
 	}
-	/// the state: the sound as the component writes it (awva-preset/1), and the plugin's own key
+	/// the state: the sound as the component writes it (awva-preset/1), with the plugin's own key
 	pub fn save(&self) -> Vec<u8> {
 		let s = self.shared;
-		let mut out = vec![0u8; 16384];
 		let f = s.factory.load(Ordering::Acquire);
-		let title = if f >= 0 && f < s.d().num_presets { text(s.c().presets()[f as usize].name) } else { text(s.d().name) };
-		let title = CString::new(title).unwrap_or_default();
-		let n = s.inst.save_preset(&title, &mut out);
-		out.truncate(n);
-		let Some(close) = out.iter().rposition(|&b| b == b'}') else { return Vec::new() };
-		if n == 0 {
-			return Vec::new();
-		}
-		let output = if s.out_index >= 0 { s.inst.param(s.out_index) } else { 1.0 };
-		let extra = format!(
-			",\n  \"awva-plugin\": {{\"output\": {}, \"mono\": {}, \"factory_preset\": {}}}\n",
-			gfmt(output as f64, 9),
-			s.mono.load(Ordering::Acquire),
-			f
-		);
-		let mut last = close; // (after the last value, before the closing brace)
-		while last > 0 && matches!(out[last - 1], b'\n' | b' ' | b'\r') {
-			last -= 1;
-		}
-		let mut r = out[..last].to_vec();
-		r.extend_from_slice(extra.as_bytes());
-		r.extend_from_slice(&out[close..]);
-		r
+		let title = usize::try_from(f).ok().and_then(|f| s.c().presets().get(f)).map_or(s.c().name(), |p| text(p.name));
+		let Ok(Value::Object(mut sound)) = serde_json::from_slice(&s.inst.save_preset(title)) else { return Vec::new() };
+		let output = s.out_index.map_or(1.0, |o| s.inst.param(o));
+		sound.insert(PLUGIN_KEY.into(), json!({"output": output, "mono": s.mono.load(Ordering::Acquire), "factory_preset": f}));
+		serde_json::to_vec_pretty(&sound).unwrap_or_default()
 	}
 	/// a state into the plugin: false if it isn't this engine's
 	pub fn load(&self, st: &[u8]) -> bool {
 		let s = self.shared;
-		let (mut output, mut leg, mut fac) = (1.0f32, 0, -1);
-		if let Some(at) = find_last(st, b"\"awva-plugin\"") {
-			let Some((o, l, f)) = plugin_key(&st[at..]) else { return false };
-			(output, leg, fac) = (o, (l == "true") as i32, f);
-		}
-		if fac < 0 || fac >= s.d().num_presets {
-			fac = -1;
-		}
+		let Ok(Value::Object(sound)) = serde_json::from_slice(st) else { return false };
+		let own = sound.get(PLUGIN_KEY);
+		let field = |k: &str| own.and_then(|o| o.get(k));
+		let output = field("output").and_then(Value::as_f64).map_or(1.0, |v| v as f32);
+		let leg = field("mono").and_then(Value::as_bool).unwrap_or(false) as i32;
+		let fac =
+			field("factory_preset").and_then(Value::as_i64).filter(|&f| f >= 0 && f < s.d().num_presets as i64).map_or(-1, |f| f as i32);
 		// a sound made from a factory preset: restored the way it was made, the preset by its index
 		// (so the component has it as its preset again: its heroes, preset()) and then the values
 		// that differ from it, as edits after it
@@ -105,7 +89,7 @@ impl MainThread<'_> {
 			if let Some(sx) = self.scratch.borrow().as_ref() {
 				sx.set_preset(fac);
 				for (i, v) in values.iter_mut().enumerate() {
-					if i as i32 != s.out_index && sx.param(i as i32).to_bits() == v.to_bits() {
+					if Some(i) != s.out_index && sx.param(i).to_bits() == v.to_bits() {
 						*v = f32::NAN; // (the preset's own)
 					}
 				}
@@ -125,62 +109,6 @@ impl MainThread<'_> {
 		s.factory.store(fac, Ordering::Release);
 		true
 	}
-}
-
-fn find_last(hay: &[u8], needle: &[u8]) -> Option<usize> {
-	(0..=hay.len().saturating_sub(needle.len())).rev().find(|&i| hay[i..].starts_with(needle))
-}
-
-/// the plugin's own key, read as `sscanf("\"awva-plugin\": {\"output\": %f, \"mono\": %7[a-z],
-/// \"factory_preset\": %d}")` reads it (a space: any whitespace, or none)
-fn plugin_key(t: &[u8]) -> Option<(f32, String, i32)> {
-	let t = std::str::from_utf8(t).ok()?;
-	let mut r = t;
-	let lit = |r: &mut &str, l: &str| -> Option<()> {
-		*r = r.strip_prefix(l)?;
-		Some(())
-	};
-	let ws = |r: &mut &str| *r = r.trim_start();
-	lit(&mut r, "\"awva-plugin\":")?;
-	ws(&mut r);
-	lit(&mut r, "{\"output\":")?;
-	ws(&mut r);
-	let n = number_len(r, true);
-	let output: f32 = r[..n].parse().ok()?;
-	r = &r[n..];
-	lit(&mut r, ",")?;
-	ws(&mut r);
-	lit(&mut r, "\"mono\":")?;
-	ws(&mut r);
-	let n = r.bytes().take(7).take_while(|b| b.is_ascii_lowercase()).count();
-	if n == 0 {
-		return None;
-	}
-	let mono = r[..n].to_string();
-	r = &r[n..];
-	lit(&mut r, ",")?;
-	ws(&mut r);
-	lit(&mut r, "\"factory_preset\":")?;
-	ws(&mut r);
-	let n = number_len(r, false);
-	let fac: i32 = r[..n].parse().ok()?;
-	Some((output, mono, fac))
-}
-
-/// the length of the number at the start of t (a float's, or an integer's)
-fn number_len(t: &str, float: bool) -> usize {
-	let b = t.as_bytes();
-	let mut n = 0;
-	if n < b.len() && (b[n] == b'-' || b[n] == b'+') {
-		n += 1;
-	}
-	while n < b.len() && (b[n].is_ascii_digit() || (float && matches!(b[n], b'.' | b'e' | b'E'))) {
-		if float && matches!(b[n], b'e' | b'E') && n + 1 < b.len() && matches!(b[n + 1], b'-' | b'+') {
-			n += 1;
-		}
-		n += 1;
-	}
-	n
 }
 
 impl PluginStateImpl for MainThread<'_> {
@@ -284,7 +212,7 @@ impl<'a> ProviderImpl<'a> for Provider<'a> {
 			// (the load key: the index, zero-padded, so a host or clap-wrapper that sorts the keys as
 			// text lists the presets in their order: "007" before "010")
 			let key = CString::new(format!("{i:03}")).unwrap_or_default();
-			let name = crate::component::cstr(p.name);
+			let name = cstr(p.name);
 			if r.begin_preset(name, Some(&key)).is_err() {
 				break;
 			}
@@ -313,27 +241,5 @@ impl PresetDiscoveryFactoryImpl for Presets {
 				.map_err(|_| PluginError::Message("the host refused the location"))?;
 			Ok(Provider { c, plugin_id })
 		}))
-	}
-}
-
-#[cfg(test)]
-mod tests {
-	use super::{find_last, plugin_key};
-
-	#[test]
-	fn the_plugin_key_reads_as_sscanf_does() {
-		let t = b"{\n  \"x\": 1,\n  \"awva-plugin\": {\"output\": 0.800000012, \"mono\": true, \"factory_preset\": 3}\n}";
-		let at = find_last(t, b"\"awva-plugin\"").expect("the key");
-		assert_eq!(plugin_key(&t[at..]), Some((0.8, "true".to_string(), 3)));
-		// (a space of the format: any whitespace, or none)
-		assert_eq!(
-			plugin_key(b"\"awva-plugin\":{\"output\":1,\"mono\":false,\"factory_preset\":-1}"),
-			Some((1.0, "false".to_string(), -1))
-		);
-		assert_eq!(plugin_key(b"\"awva-plugin\": {\"output\": 1, \"mono\": 1, \"factory_preset\": 0}"), None);
-		assert_eq!(
-			plugin_key(b"\"awva-plugin\": {\"output\": 2e-1, \"mono\": false, \"factory_preset\": 0}"),
-			Some((0.2, "false".to_string(), 0))
-		);
 	}
 }

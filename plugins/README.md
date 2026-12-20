@@ -19,11 +19,12 @@
   an NSView on macOS, an X11 window on Linux, on a thread of its own there), painted on the CPU
   with tiny-skia, its type set from DM Sans by rustybuzz, the same pixels on every OS. Its changes
   reach the host as CLAP gestures and values (so a DAW records them as automation), through the
-  VST3's and the AU's views as well (clap-wrapper). The design tokens are generated with the app's
-  from one file (`../app/design/tokens.json` -> `awva-plugin/src/editor/tokens.rs`); the font
+  VST3's and the AU's views as well (clap-wrapper). The design tokens and the parameters' icons are
+  the app's, from one source (awva-host's `design`, generated from `../app/design/tokens.json` and
+  `../assets/icons`), and so are the hero knobs, the values' text and the ribbons; the font
   (DM Sans, OFL) and the logo are in the binary, and nothing is installed. The theme follows the OS unless chosen in the editor (on Linux the
-  OS's is taken as light), for every awva plugin (`<app data>/awva/plugin-editor.json`;
-  Linux: `~/.config/awva/plugin-editor.json`). `ctest -R editor_shot` renders it offscreen in both
+  OS's is taken as light), for every awva plugin (`plugin-editor.json` in awva's folder, the app's:
+  `%APPDATA%\awva`, `~/Library/Application Support/awva`, `~/.local/share/awva`). `ctest -R editor_shot` renders it offscreen in both
   themes (`build/editor_shots/`: awva-plugin's example `editor_shot`).
 - **Presets:** each engine's factory presets, in their order, in every format:
   - CLAP: preset-discovery, with the factory presets as the plugin's location, and preset-load;
@@ -97,7 +98,7 @@ A state from another engine, or text that isn't a preset, is refused.
 
 ## Building
 
-You need CMake 3.25 or later, Ninja, Python 3, git and rustup (the plugins' Rust is pinned by `rust-toolchain.toml`, which rustup installs; the validators need Rust 1.95 or later), plus one of:
+You need CMake 3.25 or later, Ninja, Python 3, git and rustup (the plugins' Rust, the hosts' workspace's, is pinned by `../rust-toolchain.toml`, which rustup installs; the validators need Rust 1.95 or later), plus one of:
 - **Windows:** Visual Studio 2022 (its libraries) and LLVM clang.
 - **macOS:** Xcode's command line tools and Homebrew's cmake and ninja.
 - **Linux:** clang, pkg-config and the X11 headers (Ubuntu: `ninja-build clang pkg-config libx11-dev`, and at run time `libx11-xcb1 libxkbcommon-x11-0`; `xvfb` to run the proofs and pluginval without a display).
@@ -232,7 +233,7 @@ Until then, the macOS bundles are signed ad hoc (with the hardened runtime, as a
 
 ## Releases
 
-A tag `v<version>` must match both `project(... VERSION ...)` in `plugins/CMakeLists.txt` and the app's version in `app/Cargo.toml` (`ci/release.sh`). It publishes a GitHub release, "awva v<version>", with:
+A tag `v<version>` must match awva's version, the hosts' workspace's in `../Cargo.toml` (the plugins' and the app's: `plugins/CMakeLists.txt` reads it; `ci/release.sh`). It publishes a GitHub release, "awva v<version>", with:
 - `awva-plugins-<version>-windows-x64.zip` (CLAP, VST3);
 - `awva-plugins-<version>-macos-universal.zip` (CLAP, VST3, AU);
 - `awva-plugins-<version>-linux-x64.zip` (CLAP, VST3);

@@ -28,16 +28,18 @@ use serde_json::Value;
 use crate::audio::{AudioCallback, AudioConfig, AudioOut, AudioState, OutputDevice};
 use crate::catalog::{Catalog, Engine};
 use crate::info::*;
-use crate::instance::{Instance, View};
-use crate::json::{flag_of, jnum, jstr, num_of, str_of};
+use crate::instance::Instance;
+use crate::json::{flag_of, num_of, str_of};
 use crate::midi::{MidiIn, SLOTS};
-use crate::nsc::{NSC_BLOCK, NSC_MAX_HEROES, cstr};
 use crate::offline::ump_words;
-use crate::platform::{AtomicF32, Ring, app_data_dir, exe_dir, list_dir, make_dirs, now_ns, read_file, write_file};
+use crate::platform::{AtomicF32, exe_dir, list_dir, make_dirs, now_ns, read_file, write_file};
 use crate::player::Player;
 use crate::safety::{MASTER_MAX_DB, MASTER_MIN_DB, START_DEFAULT_DB, START_MAX_DB};
 use crate::spread::StepSpread;
 use crate::wav::WavWriter;
+use awva_host::abi::NSC_BLOCK;
+use awva_host::paths::data_dir;
+use awva_host::{Ring, View, text};
 
 /// how the core starts (every field optional: Options::default() is the app's)
 #[derive(Clone, Debug, Default)]
@@ -108,7 +110,7 @@ impl Options {
 
 /// the UI thread's commands to the audio thread
 enum Cmd {
-	SetParam(i32, f32),
+	SetParam(usize, f32),
 	SetPreset(i32),
 	LoadText(String),
 	Mono(bool),
@@ -132,8 +134,9 @@ struct MidiEv {
 
 #[derive(Clone, Copy, Default)]
 struct Batched {
-	f: u64,
 	ns: u64,
+	/// its place in the batch: messages of one time keep their order
+	seq: u32,
 	w: [u32; 4],
 }
 
@@ -207,9 +210,7 @@ impl Shared {
 			c => {
 				let Some(i) = p.inst.as_mut() else { return };
 				match c {
-					Cmd::SetParam(k, v) => {
-						let _ = i.set_param(k, v);
-					}
+					Cmd::SetParam(k, v) => i.set_param(k, v),
 					Cmd::SetPreset(k) => {
 						i.set_preset(k);
 						self.generation.fetch_add(1, Ordering::SeqCst);
@@ -236,23 +237,18 @@ impl Shared {
 		for ring in &self.rings {
 			while k < BATCH {
 				let Some(e) = ring.pop() else { break };
-				a.batch[k] = Batched { f: base, ns: e.ns, w: e.w };
+				a.batch[k] = Batched { ns: e.ns, seq: k as u32, w: e.w };
 				k += 1;
 			}
 		}
-		// (in arrival order, across the ports: an insertion sort, nothing allocated)
-		for i in 1..k {
-			let mut j = i;
-			while j > 0 && a.batch[j].ns < a.batch[j - 1].ns {
-				a.batch.swap(j, j - 1);
-				j -= 1;
-			}
-		}
+		// (in arrival order, across the ports; a port's own in its order: the keys are unique, so the
+		// sort in place, which allocates nothing, keeps it)
+		a.batch[..k].sort_unstable_by_key(|b| (b.ns, b.seq));
 		let rate = a.rate;
 		let step = ((rate + 499) / 500) as u64; // (the engine's 2 ms step, frames)
 		for i in 0..k {
 			let b = a.batch[i];
-			let f = a.spread.place(b.f, step); // (spread.rs: at most PER_STEP a step)
+			let f = a.spread.place(base, step); // (spread.rs: at most PER_STEP a step)
 			a.player.event(f, &b.w);
 			// measured: from the message's time to its frame's time in this output stream
 			let at = host_ns as f64 + (f as f64 - base as f64) * 1e9 / rate as f64;
@@ -354,30 +350,10 @@ pub struct Core {
 	master_db: f32,
 	lat_last: LatWindow,
 	probe_th: Option<JoinHandle<()>>,
-	error: String,
 }
 
 fn lines(s: &str) -> Vec<String> {
 	s.split('\n').filter(|l| !l.is_empty()).map(String::from).collect()
-}
-
-/// C's atoi: leading digits (after a sign), 0 when none
-fn atoi(s: &str) -> i32 {
-	let t = s.trim_start();
-	let (neg, d) = match t.as_bytes().first() {
-		Some(b'-') => (true, &t[1..]),
-		Some(b'+') => (false, &t[1..]),
-		_ => (false, t),
-	};
-	let digits: String = d.chars().take_while(char::is_ascii_digit).collect();
-	let v = digits.parse::<i64>().unwrap_or(0);
-	(if neg { -v } else { v }).clamp(i32::MIN as i64, i32::MAX as i64) as i32
-}
-
-/// C's atof, as far as the settings need it: a number at the start, 0 when none
-fn atof(s: &str) -> f64 {
-	let t = s.trim();
-	(1..=t.len()).rev().find_map(|n| t.get(..n).and_then(|p| p.parse::<f64>().ok())).unwrap_or(0.0)
 }
 
 impl Core {
@@ -441,7 +417,6 @@ impl Core {
 			master_db: START_DEFAULT_DB,
 			lat_last: LatWindow::default(),
 			probe_th: None,
-			error: String::new(),
 		};
 		c.begin(o);
 		Ok(c)
@@ -451,14 +426,14 @@ impl Core {
 		self.settings_path = match &o.settings {
 			Some(p) if p.as_os_str().is_empty() => None,
 			Some(p) => Some(p.clone()),
-			None => Some(app_data_dir().join("settings.json")),
+			None => Some(data_dir().join("settings.json")),
 		};
 		self.load_settings();
 		self.builtin_dir = o.builtin_dir.clone().unwrap_or_else(|| {
 			let d = exe_dir().join("engines");
 			if list_dir(&d, false).is_empty() { exe_dir().join("..").join("Resources/engines") } else { d }
 		});
-		self.user_dir = o.engines_dir.clone().unwrap_or_else(|| app_data_dir().join("engines"));
+		self.user_dir = o.engines_dir.clone().unwrap_or_else(|| data_dir().join("engines"));
 		make_dirs(&self.user_dir);
 		self.catalog.scan(&self.builtin_dir, &self.user_dir);
 		self.folder = Catalog::signature(&self.user_dir);
@@ -471,8 +446,8 @@ impl Core {
 			frames: 256, // (exclusive: 256 frames, about 5 ms, unless chosen; 0 is the device's smallest)
 			..Default::default()
 		};
-		if !self.setting("exclusive_buffer").is_empty() {
-			cfg.frames = atoi(&self.setting("exclusive_buffer")).max(0);
+		if let Some(f) = self.number::<i32>("exclusive_buffer") {
+			cfg.frames = f.max(0);
 		}
 		cfg.simulate_db = o.simulate_volume_db.map(|v| v as f32);
 		if self.no_audio {
@@ -484,9 +459,9 @@ impl Core {
 		// what earlier streams learned per endpoint: the exclusive buffer it sustains, or shared only
 		for (k, v) in &self.settings {
 			if let Some(ep) = k.strip_prefix(LEARNED)
-				&& !v.is_empty()
+				&& let Some(frames) = if v == "shared" { Some(-1) } else { v.parse().ok() }
 			{
-				cfg.learned.insert(ep.to_string(), if v == "shared" { -1 } else { atoi(v) });
+				cfg.learned.insert(ep.to_string(), frames);
 			}
 		}
 		if self.no_audio
@@ -501,10 +476,7 @@ impl Core {
 			self.rate = 48000;
 		}
 		self.audio = Some(audio);
-		let mut db = START_DEFAULT_DB;
-		if !self.setting("master_db").is_empty() {
-			db = (atof(&self.setting("master_db")) as f32).min(START_MAX_DB);
-		}
+		let db = self.number::<f32>("master_db").map_or(START_DEFAULT_DB, |db| db.min(START_MAX_DB));
 		{
 			let mut a = self.shared.side();
 			a.rate = self.rate;
@@ -516,17 +488,15 @@ impl Core {
 
 		// the sound: the last engine and preset, else the first engine
 		let key = self.setting("engine");
-		let saved_preset = self.setting("preset");
+		let saved_preset = self.number::<i32>("preset");
 		let e = match self.catalog.find(&key) {
 			Some(e) if e.ok => Some(e.key.clone()),
 			_ => self.catalog.engines().iter().find(|x| x.ok).map(|x| x.key.clone()),
 		};
 		if let Some(k) = e {
 			let _ = self.select_engine(&k);
-			let p = atoi(&saved_preset);
-			let n = self.engine.as_ref().map_or(0, |e| e.presets.len()) as i32;
-			if !saved_preset.is_empty() && key == k && p >= 0 && p < n {
-				let _ = self.select_preset(p);
+			if let Some(p) = saved_preset.filter(|_| key == k) {
+				let _ = self.select_preset(p); // (one the engine no longer has: refused, its default kept)
 			}
 		}
 
@@ -625,24 +595,15 @@ impl Core {
 		}
 	}
 
-	fn fail(&mut self, why: String) -> Result<(), String> {
-		self.error = why.clone();
-		Err(why)
-	}
-	/// what the last refused call said
-	pub fn last_error(&self) -> &str {
-		&self.error
-	}
-
 	/// play an engine by its catalog key; Err: unknown or refused
 	pub fn select_engine(&mut self, key: &str) -> Result<(), String> {
 		self.drain_rets();
 		let Some(e) = self.catalog.find(key).filter(|e| e.ok).cloned() else {
-			return self.fail(format!("no such engine, or it was refused: {key}"));
+			return Err(format!("no such engine, or it was refused: {key}"));
 		};
 		let mut inst = Instance::new(e.comp());
 		if !inst.init(self.rate) {
-			return self.fail(format!("this engine doesn't run at {} Hz", self.rate));
+			return Err(format!("this engine doesn't run at {} Hz", self.rate));
 		}
 		let mut preset = -1;
 		let fp = inst.preset();
@@ -673,14 +634,14 @@ impl Core {
 
 	/// a presets-only package plays a built-in engine's library (not stopped like a package's own)
 	fn is_builtin_comp(&self, e: &Engine) -> bool {
-		self.catalog.engines().iter().any(|b| b.is_builtin() && b.c.is_some() && b.c.map(|c| c as *const _) == e.c.map(|c| c as *const _))
+		self.catalog.engines().iter().any(|b| b.is_builtin() && b.c.is_some() && b.c == e.c)
 	}
 
 	/// a preset of the list sound() gives; Err: no such preset
 	pub fn select_preset(&mut self, i: i32) -> Result<(), String> {
 		let p = match (&self.engine, &self.ui) {
 			(Some(e), Some(_)) if i >= 0 && (i as usize) < e.presets.len() => e.presets[i as usize].clone(),
-			_ => return self.fail("no such preset".into()),
+			_ => return Err("no such preset".into()),
 		};
 		if p.factory >= 0 {
 			self.send(Cmd::SetPreset(p.factory));
@@ -691,20 +652,13 @@ impl Core {
 		self.set_setting("preset", &i.to_string());
 		Ok(())
 	}
-	pub fn set_param(&mut self, i: i32, v: f32) -> Result<(), String> {
+	pub fn set_param(&mut self, i: usize, v: f32) -> Result<(), String> {
 		match &self.ui {
-			Some(u) if i >= 0 && i < u.c.num_params() => {
+			Some(u) if i < u.c.params().len() => {
 				self.send(Cmd::SetParam(i, v));
 				Ok(())
 			}
-			_ => self.fail("no such parameter".into()),
-		}
-	}
-	/// a parameter's value now (any thread's call of the component)
-	pub fn param(&self, i: i32) -> f32 {
-		match &self.ui {
-			Some(u) if i >= 0 && i < u.c.num_params() => u.param(i),
-			_ => 0.0,
+			_ => Err("no such parameter".into()),
 		}
 	}
 	pub fn set_mono(&mut self, on: bool) {
@@ -720,28 +674,18 @@ impl Core {
 		let db = db.clamp(MASTER_MIN_DB, MASTER_MAX_DB);
 		self.master_db = db;
 		self.send(Cmd::Master(db));
-		self.set_setting("master_db", &jnum(db as f64));
+		self.set_setting("master_db", &db.to_string());
 	}
 
-	fn heroes(&self) -> Vec<String> {
+	/// the knobs: a preset file's own heroes, else the factory preset's, else the engine's (awva-host's,
+	/// as the plugins' editor's)
+	fn heroes(&self) -> Vec<usize> {
 		let (Some(u), Some(e)) = (&self.ui, &self.engine) else { return Vec::new() };
-		let d = u.c.desc();
-		let p = usize::try_from(self.preset).ok().and_then(|i| e.presets.get(i));
-		if let Some(p) = p
-			&& p.factory < 0
-			&& !p.heroes.is_empty()
-		{
-			return p.heroes.clone();
+		let c = u.c;
+		match usize::try_from(self.preset).ok().and_then(|i| e.presets.get(i)) {
+			Some(p) if p.factory < 0 && !p.heroes.is_empty() => c.heroes(p.heroes.iter().map(String::as_str)),
+			p => c.heroes(c.hero_names(p.map_or(-1, |p| p.factory))),
 		}
-		let mut h = &d.heroes;
-		if let Some(p) = p
-			&& p.factory >= 0
-			&& let Some(fp) = u.c.presets().get(p.factory as usize)
-			&& !fp.heroes[0].is_null()
-		{
-			h = &fp.heroes;
-		}
-		h.iter().take(NSC_MAX_HEROES).take_while(|x| !x.is_null()).map(|&x| cstr(x).to_string()).collect()
 	}
 
 	/// the sound: its engine, presets, the preset chosen, heroes, parameters; None: none plays
@@ -749,7 +693,7 @@ impl Core {
 		self.drain_rets();
 		let (Some(e), Some(u)) = (&self.engine, &self.ui) else { return None };
 		let c = u.c;
-		let heroes = self.heroes().iter().filter_map(|h| u.param_index(h)).map(|k| k as usize).collect();
+		let heroes = self.heroes();
 		Some(Sound {
 			engine: SoundEngine {
 				key: e.key.clone(),
@@ -768,16 +712,16 @@ impl Core {
 				.iter()
 				.enumerate()
 				.map(|(i, p)| ParamInfo {
-					name: cstr(p.name).into(),
-					group: cstr(p.group).into(),
+					name: text(p.name).into(),
+					group: text(p.group).into(),
 					min: p.min as f64,
 					max: p.max as f64,
 					kind: p.kind,
 					def: p.def as f64,
-					value: u.param(i as i32) as f64,
-					label: cstr(p.label).into(),
-					hover: cstr(p.hover).into(),
-					icon: cstr(p.icon).into(),
+					value: u.param(i) as f64,
+					label: text(p.label).into(),
+					hover: text(p.hover).into(),
+					icon: text(p.icon).into(),
 				})
 				.collect(),
 			mono: self.mono,
@@ -967,7 +911,7 @@ impl Core {
 				}
 			}
 			if name.is_empty() {
-				return self.fail("no such output".into());
+				return Err("no such output".into());
 			}
 		}
 		self.config.device = id.to_string();
@@ -1027,7 +971,7 @@ impl Core {
 				a.recoveries
 			));
 		}
-		let path = app_data_dir().join("audio.log");
+		let path = data_dir().join("audio.log");
 		let mut old = read_file(&path, 1 << 20).unwrap_or_default();
 		if old.len() > 1 << 19 {
 			old = old[old.len() - (1 << 18)..].to_vec(); // (the last 256 KB kept)
@@ -1102,7 +1046,7 @@ impl Core {
 	/// or the default playing changed): the level at -12 dB at most, as at the start
 	pub fn restart_audio(&mut self, new_device: bool) -> Result<(), String> {
 		if self.audio.is_none() {
-			return self.fail("not started".into());
+			return Err("not started".into());
 		}
 		let before = self.audio_state(); // (the counts carry over a restart)
 		self.glitches_base = before.glitches;
@@ -1125,7 +1069,7 @@ impl Core {
 					&& !i.reinit(r)
 				{
 					drop(a);
-					return self.fail(format!("the engine doesn't run at {r} Hz"));
+					return Err(format!("the engine doesn't run at {r} Hz"));
 				}
 				self.rate = r;
 				a.rate = r;
@@ -1139,7 +1083,7 @@ impl Core {
 		}
 		if lowered {
 			self.master_db = START_MAX_DB;
-			self.set_setting("master_db", &jnum(START_MAX_DB as f64));
+			self.set_setting("master_db", &START_MAX_DB.to_string());
 		}
 		self.start_audio();
 		Ok(())
@@ -1171,6 +1115,10 @@ impl Core {
 	pub fn setting(&self, k: &str) -> String {
 		self.settings.get(k).cloned().unwrap_or_default()
 	}
+	/// a setting that is a number; None when unset, or not one
+	fn number<T: std::str::FromStr>(&self, k: &str) -> Option<T> {
+		self.settings.get(k).and_then(|v| v.parse().ok())
+	}
 	pub fn set_setting(&mut self, k: &str, v: &str) {
 		self.settings.insert(k.to_string(), v.to_string());
 		self.save_settings();
@@ -1182,13 +1130,7 @@ impl Core {
 	}
 	fn save_settings(&self) {
 		let Some(path) = &self.settings_path else { return };
-		let mut s = String::from("{");
-		for (i, (a, b)) in self.settings.iter().enumerate() {
-			s.push_str(if i > 0 { "," } else { "" });
-			s.push_str(&format!("\n  {}: {}", jstr(a), jstr(b)));
-		}
-		s.push_str("\n}\n");
-		write_file(path, s.as_bytes());
+		write_file(path, &serde_json::to_vec_pretty(&self.settings).unwrap_or_default());
 	}
 	fn load_settings(&mut self) {
 		let Some(path) = &self.settings_path else { return };

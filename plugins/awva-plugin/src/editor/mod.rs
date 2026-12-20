@@ -9,21 +9,21 @@
 //!   header   the logo, the engine's title, the preset picker (previous, the name, next), the theme
 //!   body     the sound's name, the engine's summary, the hero knobs four to a row, "Every parameter"
 //!            (grouped slider rows, then mono); the body scrolls. Each parameter shows its icon by
-//!            its name (awva's assets/icons: param_icons.rs), and its label and hover text as a
+//!            its name (awva's assets/icons: awva-host's design), and its label and hover text as a
 //!            tooltip when the pointer rests on it
 //!   footer   the voices playing, mono
 //!   menu     the presets, over the body
 pub mod canvas;
-#[rustfmt::skip]
-pub mod param_icons;
-#[rustfmt::skip]
-pub mod tokens;
 pub mod window;
 
 use std::f32::consts::PI;
 
-use crate::component::{Component, NSC_MAX_HEROES, NSC_PARAM_CONTINUOUS, NSC_PARAM_TOGGLE, NscParam, text};
-use tokens::{self as t, Colors, TypeToken};
+use awva_host::abi::{NSC_PARAM_CONTINUOUS, NscParam};
+use awva_host::component::NSC_PARAM_TOGGLE;
+use awva_host::design::tokens::{self as t, Colors, TypeToken};
+use awva_host::design::{MODIFIER_KNOCKOUT, Shape, param_icon};
+use awva_host::param::{self, label};
+use awva_host::{Component, text};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -95,24 +95,9 @@ const SWEEP: f32 = PI * 1.5;
 /// ticks (30 a second) the pointer rests before a tooltip
 const TIP_TICKS: i32 = 10;
 
-fn label_of(name: &str) -> String {
-	name.replace('_', " ")
-}
-
-/// C's "%.<prec>f" (Rust's formatting rounds the same: to the nearest, ties of the exact value to even)
+/// a value as the knob or the row shows it (awva-host's, as the app shows it)
 fn format_value(v: f32, p: &NscParam) -> String {
-	if p.kind != NSC_PARAM_CONTINUOUS {
-		return format!("{}", (v as f64).round() as i64);
-	}
-	let span = (p.max - p.min).abs();
-	let prec = if span >= 100.0 {
-		0
-	} else if span >= 10.0 {
-		1
-	} else {
-		2
-	};
-	format!("{:.*}", prec, v as f64)
+	param::format_value(v as f64, p.min as f64, p.max as f64, p.kind)
 }
 
 fn with_alpha(argb: u32, a: f32) -> u32 {
@@ -159,37 +144,18 @@ fn wrap(c: &mut dyn Canvas, s: &str, ty: &TypeToken, w: f32) -> Vec<String> {
 	lines
 }
 
-/// one icon's shapes (param_icons.rs) at x, y, k points a grid unit
-fn draw_shapes(c: &mut dyn Canvas, s: &[f32], x: f32, y: f32, k: f32, col: u32) {
-	let mut pts = Vec::new();
-	let mut i = 0;
-	while i < s.len() {
-		match s[i] as i32 {
-			0 => {
-				let n = s[i + 1] as usize;
-				pts.clear();
-				for j in 0..n {
-					pts.push(x + s[i + 2 + 2 * j] * k);
-					pts.push(y + s[i + 3 + 2 * j] * k);
-				}
+/// an icon's shapes (awva-host's design) at x, y, k points a grid unit
+fn draw_shapes(c: &mut dyn Canvas, shapes: impl Iterator<Item = Shape>, x: f32, y: f32, k: f32, col: u32) {
+	for s in shapes {
+		match s {
+			Shape::Polyline(xy) => {
+				let pts: Vec<f32> = xy.iter().flat_map(|p| [x + p[0] * k, y + p[1] * k]).collect();
 				c.polyline(&pts, col, 1.5 * k);
-				i += 2 + 2 * n;
 			}
-			kind => {
-				if kind == 1 {
-					c.arc(x + s[i + 1] * k, y + s[i + 2] * k, s[i + 3] * k, 0.0, 2.0 * PI, col, 1.5 * k);
-				} else {
-					c.disc(x + s[i + 1] * k, y + s[i + 2] * k, s[i + 3] * k, col);
-				}
-				i += 4;
-			}
+			Shape::Circle { cx, cy, r } => c.arc(x + cx * k, y + cy * k, r * k, 0.0, 2.0 * PI, col, 1.5 * k),
+			Shape::Disc { cx, cy, r } => c.disc(x + cx * k, y + cy * k, r * k, col),
 		}
 	}
-}
-
-/// an icon's shapes by its name ("level", "mod-pedal")
-fn icon(name: &str) -> Option<&'static [f32]> {
-	param_icons::SHAPES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -307,41 +273,20 @@ impl Editor {
 		self.h.component().params()
 	}
 
+	/// the knobs: the preset's heroes, else the engine's (awva-host's, as the app's)
 	fn heroes(&self) -> Vec<i32> {
 		let c = self.h.component();
-		let d = c.desc();
-		let mut names = &d.heroes;
-		let p = self.h.preset();
-		if p >= 0 && p < d.num_presets && !c.presets()[p as usize].heroes[0].is_null() {
-			names = &c.presets()[p as usize].heroes;
-		}
-		let params = c.params();
-		let mut v = Vec::new();
-		for n in names.iter().take(NSC_MAX_HEROES).take_while(|n| !n.is_null()) {
-			let name = text(*n);
-			for (i, p) in params.iter().enumerate() {
-				if text(p.name) == name {
-					v.push(i as i32);
-				}
-			}
-		}
-		if v.is_empty() {
-			v = (0..params.len().min(8) as i32).collect();
-		}
-		v
+		c.heroes(c.hero_names(self.h.preset())).into_iter().map(|i| i as i32).collect()
 	}
 
 	fn norm(&self, i: i32) -> f32 {
 		let p = &self.params()[i as usize];
-		if p.max > p.min { ((self.h.value(i) - p.min) / (p.max - p.min)).clamp(0.0, 1.0) } else { 0.0 }
+		param::norm(self.h.value(i) as f64, p.min as f64, p.max as f64) as f32
 	}
 	fn set_norm(&mut self, i: i32, n: f32) {
 		let p = &self.params()[i as usize];
-		let mut v = p.min + n.clamp(0.0, 1.0) * (p.max - p.min);
-		if p.kind != NSC_PARAM_CONTINUOUS {
-			v = v.round();
-		}
-		self.h.set(i, v);
+		let v = p.min as f64 + n.clamp(0.0, 1.0) as f64 * (p.max - p.min) as f64;
+		self.h.set(i, param::settle(v, p.min as f64, p.max as f64, p.kind) as f32);
 	}
 
 	// --- painting --------------------------------------------------------------------------------
@@ -350,19 +295,12 @@ impl Editor {
 	/// square: the concept, then a knockout of the background at (19, 19) r 5.5 and the modifier;
 	/// nothing for none (an engine built without its text) or an unknown one
 	fn paint_icon(c: &mut dyn Canvas, name: &str, x: f32, y: f32, size: f32, fg: u32, bg: u32) {
-		if name.is_empty() {
-			return;
-		}
-		let (base, modifier) = match name.split_once('+') {
-			Some((b, m)) => (b, Some(m)),
-			None => (name, None),
-		};
-		let Some(b) = icon(base) else { return };
+		let Some((concept, modifier)) = param_icon(name) else { return };
 		let k = size / 24.0;
-		draw_shapes(c, b, x, y, k, fg);
-		let Some(m) = modifier else { return };
-		if let Some(m) = icon(&format!("mod-{m}")) {
-			c.disc(x + 19.0 * k, y + 19.0 * k, 5.5 * k, bg);
+		draw_shapes(c, concept, x, y, k, fg);
+		if let Some(m) = modifier {
+			let (kx, ky, kr) = MODIFIER_KNOCKOUT;
+			c.disc(x + kx * k, y + ky * k, kr * k, bg);
 			draw_shapes(c, m, x, y, k, fg);
 		}
 	}
@@ -381,12 +319,12 @@ impl Editor {
 		let k = self.colors();
 		let (pad_x, pad_y) = (10.0, t::S2);
 		let inner = t::TIP_WIDTH - 2.0 * pad_x;
-		let lines = wrap(c, hover, &t::TYPE_SMALL, inner);
-		let mut tw = if label.is_empty() { 0.0 } else { inner.min(c.text_width(label, &t::TYPE_SMALL_STRONG)) };
+		let lines = wrap(c, hover, &t::SMALL, inner);
+		let mut tw = if label.is_empty() { 0.0 } else { inner.min(c.text_width(label, &t::SMALL_STRONG)) };
 		for l in &lines {
-			tw = tw.max(inner.min(c.text_width(l, &t::TYPE_SMALL)));
+			tw = tw.max(inner.min(c.text_width(l, &t::SMALL)));
 		}
-		let lh = t::TYPE_SMALL.line;
+		let lh = t::SMALL.line;
 		let bw = tw + 2.0 * pad_x + 1.0;
 		let bh = (lines.len() + if label.is_empty() { 0 } else { 1 }) as f32 * lh + 2.0 * pad_y;
 		let x = self.tip_anchor.x.clamp(t::S2, t::S2.max(self.w - bw - t::S2));
@@ -404,11 +342,11 @@ impl Editor {
 		c.stroke(bx, k.hairline, 1.0, t::RADIUS_SMALL);
 		let mut ty = y + pad_y;
 		if !label.is_empty() {
-			c.text(label, Rect::new(x + pad_x, ty, tw + 1.0, lh), &t::TYPE_SMALL_STRONG, k.text1, Align::Left);
+			c.text(label, Rect::new(x + pad_x, ty, tw + 1.0, lh), &t::SMALL_STRONG, k.text1, Align::Left);
 			ty += lh;
 		}
 		for l in &lines {
-			c.text(l, Rect::new(x + pad_x, ty, tw + 1.0, lh), &t::TYPE_SMALL, k.text1, Align::Left);
+			c.text(l, Rect::new(x + pad_x, ty, tw + 1.0, lh), &t::SMALL, k.text1, Align::Left);
 			ty += lh;
 		}
 	}
@@ -419,7 +357,7 @@ impl Editor {
 		let size = t::KNOB;
 		let (cx, cy, rad) = (r.x + r.w / 2.0, r.y + size / 2.0, size / 2.0 - t::KNOB_STROKE / 2.0 - 1.0);
 		let v = self.norm(i);
-		let from = if p.min < 0.0 && p.max > 0.0 { (0.0 - p.min) / (p.max - p.min) } else { 0.0 };
+		let from = param::origin(p.min as f64, p.max as f64) as f32;
 		c.arc(cx, cy, rad, START, SWEEP, k.bg3, t::KNOB_STROKE);
 		let (a, b) = (from.min(v), from.max(v));
 		if b - a > 0.001 {
@@ -429,7 +367,7 @@ impl Editor {
 		let pr = rad - t::KNOB_STROKE - 3.0;
 		let col = if active { k.text1 } else { k.text2 };
 		c.line(cx + ang.cos() * (pr - 7.0), cy + ang.sin() * (pr - 7.0), cx + ang.cos() * pr, cy + ang.sin() * pr, col, 2.5);
-		c.text(&format_value(self.h.value(i), p), Rect::new(cx - 30.0, cy - 9.0, 60.0, 18.0), &t::TYPE_VALUE, col, Align::Center);
+		c.text(&format_value(self.h.value(i), p), Rect::new(cx - 30.0, cy - 9.0, 60.0, 18.0), &t::VALUE, col, Align::Center);
 		self.paint_label(c, Rect::new(r.x - 4.0, r.y + size + t::S1, r.w + 8.0, 18.0), i);
 	}
 
@@ -437,15 +375,15 @@ impl Editor {
 	fn paint_label(&mut self, c: &mut dyn Canvas, r: Rect, i: i32) {
 		let k = self.colors();
 		let p = &self.params()[i as usize];
-		let name = label_of(text(p.name));
+		let name = label(text(p.name));
 		let icon_name = text(p.icon);
 		let iw = if icon_name.is_empty() { 0.0 } else { t::ICON_SMALL + 5.0 };
-		let tw = (r.w - iw).min(c.text_width(&name, &t::TYPE_BODY));
+		let tw = (r.w - iw).min(c.text_width(&name, &t::BODY));
 		let x = r.x + (r.w - iw - tw) / 2.0;
 		if !icon_name.is_empty() {
 			Self::paint_icon(c, icon_name, x, r.y + (r.h - t::ICON_SMALL) / 2.0, t::ICON_SMALL, k.text2, k.bg0);
 		}
-		c.text(&name, Rect::new(x + iw, r.y, tw + 1.0, r.h), &t::TYPE_BODY, k.text2, Align::Left);
+		c.text(&name, Rect::new(x + iw, r.y, tw + 1.0, r.h), &t::BODY, k.text2, Align::Left);
 		self.targets.push(Target { kind: Hit::Param, r, index: i });
 	}
 
@@ -459,9 +397,9 @@ impl Editor {
 		let p = &self.params()[i as usize];
 		Self::paint_icon(c, text(p.icon), r.x, r.y + (r.h - t::ICON_ROW) / 2.0, t::ICON_ROW, k.text2, k.bg0);
 		c.text(
-			&label_of(text(p.name)),
+			&label(text(p.name)),
 			Rect::new(r.x + t::ICON_ROW + 8.0, r.y, 180.0 - t::ICON_ROW - 8.0, r.h),
-			&t::TYPE_BODY,
+			&t::BODY,
 			k.text2,
 			Align::Left,
 		);
@@ -474,13 +412,13 @@ impl Editor {
 			self.targets.push(Target { kind: Hit::Toggle, r: sw, index: i });
 		} else {
 			let v = self.norm(i);
-			let from = if p.min < 0.0 && p.max > 0.0 { (0.0 - p.min) / (p.max - p.min) } else { 0.0 };
+			let from = param::origin(p.min as f64, p.max as f64) as f32;
 			c.line(s.x + 2.0, y, s.x + s.w - 2.0, y, k.bg3, t::SLIDER_STROKE);
 			let (a, b) = (from.min(v), from.max(v));
 			c.line(s.x + 2.0 + (s.w - 4.0) * a, y, s.x + 2.0 + (s.w - 4.0) * b, y, k.sage, t::SLIDER_STROKE);
 			self.targets.push(Target { kind: Hit::Slider, r: s, index: i });
 		}
-		c.text(&format_value(self.h.value(i), p), Rect::new(r.x + r.w - 64.0, r.y, 64.0, r.h), &t::TYPE_VALUE, k.text2, Align::Right);
+		c.text(&format_value(self.h.value(i), p), Rect::new(r.x + r.w - 64.0, r.y, 64.0, r.h), &t::VALUE, k.text2, Align::Right);
 	}
 
 	fn paint_menu(&mut self, c: &mut dyn Canvas) {
@@ -510,7 +448,7 @@ impl Editor {
 			if i as i32 == self.h.preset() {
 				c.disc(r.x + 8.0, r.y + r.h / 2.0, 3.0, k.sage);
 			}
-			c.text(text(p.name), Rect::new(r.x + 18.0, r.y, r.w - 24.0, r.h), &t::TYPE_BODY, k.text1, Align::Left);
+			c.text(text(p.name), Rect::new(r.x + 18.0, r.y, r.w - 24.0, r.h), &t::BODY, k.text1, Align::Left);
 			self.targets.push(Target { kind: Hit::MenuItem, r, index: i as i32 });
 		}
 		c.pop_clip();
@@ -532,8 +470,8 @@ impl Editor {
 		c.logo(Rect::new(t::S4, hy - 11.0, logo_w, 22.0));
 		let mut x = t::S4 + logo_w + t::S5;
 		let name = text(d.name);
-		let tw = 220.0f32.min(c.text_width(name, &t::TYPE_TITLE));
-		c.text(name, Rect::new(x, 0.0, tw, t::HEADER), &t::TYPE_TITLE, k.text2, Align::Left);
+		let tw = 220.0f32.min(c.text_width(name, &t::TITLE));
+		c.text(name, Rect::new(x, 0.0, tw, t::HEADER), &t::TITLE, k.text2, Align::Left);
 		x += tw + t::S4;
 		let presets = d.num_presets > 0;
 		let (hx, hyv) = (self.hover_x, self.hover_y);
@@ -556,10 +494,10 @@ impl Editor {
 			"Default"
 		};
 		let extra = if presets { 20.0 } else { 0.0 };
-		let pw = 220.0f32.min(c.text_width(pname, &t::TYPE_TITLE)) + 20.0 + extra;
+		let pw = 220.0f32.min(c.text_width(pname, &t::TITLE)) + 20.0 + extra;
 		let pick = Rect::new(x, hy - 17.0, pw, 34.0);
 		button(c, &mut self.targets, Hit::Preset, pick);
-		c.text(pname, Rect::new(pick.x + 10.0, pick.y, pw - 20.0 - extra, pick.h), &t::TYPE_TITLE, k.text1, Align::Left);
+		c.text(pname, Rect::new(pick.x + 10.0, pick.y, pw - 20.0 - extra, pick.h), &t::TITLE, k.text1, Align::Left);
 		if presets {
 			chevron(c, pick.x + pw - 18.0, hy, 0, k.text3);
 		}
@@ -582,10 +520,10 @@ impl Editor {
 		let bx = t::S6.max((w - colw) / 2.0);
 		let mut y = body.y + t::S5 - self.scroll;
 		let title = if p >= 0 && p < d.num_presets { text(comp.presets()[p as usize].name) } else { text(d.name) };
-		c.text(title, Rect::new(bx, y, w - bx - t::S5, t::TYPE_SOUND.line), &t::TYPE_SOUND, k.text1, Align::Left);
-		y += t::TYPE_SOUND.line + t::S1;
-		c.text(text(d.summary), Rect::new(bx, y, w - bx - t::S5, t::TYPE_BODY.line), &t::TYPE_BODY, k.text2, Align::Left);
-		y += t::TYPE_BODY.line + t::S6;
+		c.text(title, Rect::new(bx, y, w - bx - t::S5, t::SOUND.line), &t::SOUND, k.text1, Align::Left);
+		y += t::SOUND.line + t::S1;
+		c.text(text(d.summary), Rect::new(bx, y, w - bx - t::S5, t::BODY.line), &t::BODY, k.text2, Align::Left);
+		y += t::BODY.line + t::S6;
 		let hs = self.heroes();
 		let cell = t::KNOB + 24.0;
 		let per_row = 1.max(4.min(((w - 2.0 * bx + t::S6) / (cell + t::S6)) as i32)) as usize;
@@ -607,9 +545,9 @@ impl Editor {
 		let rows = hs.len().div_ceil(per_row);
 		y += rows as f32 * (t::KNOB + t::S1 + 18.0) + rows.saturating_sub(1) as f32 * t::S5 + t::S6;
 		// every parameter
-		let allw = c.text_width("Every parameter", &t::TYPE_BODY_STRONG);
+		let allw = c.text_width("Every parameter", &t::BODY_STRONG);
 		let all = Rect::new(bx, y, allw + 24.0, 22.0);
-		c.text("Every parameter", Rect::new(bx, y, allw + 4.0, 22.0), &t::TYPE_BODY_STRONG, k.text2, Align::Left);
+		c.text("Every parameter", Rect::new(bx, y, allw + 4.0, 22.0), &t::BODY_STRONG, k.text2, Align::Left);
 		chevron(c, bx + allw + 12.0, y + 11.0, if self.all { 0 } else { 1 }, k.text3);
 		self.targets.push(Target { kind: Hit::All, r: all, index: -1 });
 		y += 22.0;
@@ -622,23 +560,17 @@ impl Editor {
 				if group != Some(g) {
 					group = Some(g);
 					y += t::S4;
-					c.text(
-						if g.is_empty() { "general" } else { g },
-						Rect::new(bx, y, rw, t::TYPE_MICRO.line),
-						&t::TYPE_MICRO,
-						k.text3,
-						Align::Left,
-					);
-					y += t::TYPE_MICRO.line + t::S1;
+					c.text(if g.is_empty() { "general" } else { g }, Rect::new(bx, y, rw, t::MICRO.line), &t::MICRO, k.text3, Align::Left);
+					y += t::MICRO.line + t::S1;
 				}
 				self.paint_slider_row(c, Rect::new(bx, y, rw, t::ROW), i as i32);
 				y += t::ROW;
 			}
 			y += t::S4;
-			c.text("play", Rect::new(bx, y, rw, t::TYPE_MICRO.line), &t::TYPE_MICRO, k.text3, Align::Left);
-			y += t::TYPE_MICRO.line + t::S1;
+			c.text("play", Rect::new(bx, y, rw, t::MICRO.line), &t::MICRO, k.text3, Align::Left);
+			y += t::MICRO.line + t::S1;
 			Self::paint_icon(c, "mono", bx, y + (t::ROW - t::ICON_ROW) / 2.0, t::ICON_ROW, k.text2, k.bg0);
-			c.text("mono", Rect::new(bx + t::ICON_ROW + 8.0, y, 180.0 - t::ICON_ROW - 8.0, t::ROW), &t::TYPE_BODY, k.text2, Align::Left);
+			c.text("mono", Rect::new(bx + t::ICON_ROW + 8.0, y, 180.0 - t::ICON_ROW - 8.0, t::ROW), &t::BODY, k.text2, Align::Left);
 			let sw = Rect::new(bx + 180.0, y + t::ROW / 2.0 - 9.0, 32.0, 18.0);
 			Self::switch(c, k, sw, self.h.mono());
 			self.targets.push(Target { kind: Hit::Mono, r: sw, index: -1 });
@@ -654,14 +586,8 @@ impl Editor {
 		let voices = self.h.voices();
 		let f = format!("{} voice{} playing{}", voices, if voices == 1 { "" } else { "s" }, if self.h.mono() { " · mono" } else { "" });
 		c.disc(t::S4 + 3.0, fy + t::FOOTER / 2.0, 3.0, if voices > 0 { k.blue } else { k.text3 });
-		c.text(&f, Rect::new(t::S4 + 12.0, fy, w / 2.0, t::FOOTER), &t::TYPE_SMALL, k.text3, Align::Left);
-		c.text(
-			&format!("awva {}", text(d.version)),
-			Rect::new(w / 2.0, fy, w / 2.0 - t::S4, t::FOOTER),
-			&t::TYPE_SMALL,
-			k.text3,
-			Align::Right,
-		);
+		c.text(&f, Rect::new(t::S4 + 12.0, fy, w / 2.0, t::FOOTER), &t::SMALL, k.text3, Align::Left);
+		c.text(&format!("awva {}", text(d.version)), Rect::new(w / 2.0, fy, w / 2.0 - t::S4, t::FOOTER), &t::SMALL, k.text3, Align::Right);
 
 		if self.menu && d.num_presets > 0 {
 			self.paint_menu(c);
@@ -855,9 +781,10 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
+	use awva_host::Instance;
+
 	use super::canvas::Measure;
 	use super::*;
-	use crate::component::Instance;
 
 	/// a host on the va engine's component: its values set, its gestures counted
 	struct H {
@@ -872,13 +799,13 @@ mod tests {
 			self.inst.preset()
 		}
 		fn value(&self, i: i32) -> f32 {
-			self.inst.param(i)
+			self.inst.param(i as usize)
 		}
 		fn begin(&mut self, _: i32) {
 			self.gestures.set(self.gestures.get() + 1);
 		}
 		fn set(&mut self, i: i32, v: f32) {
-			let _ = self.inst.set_param(i, v);
+			self.inst.set_param(i as usize, v);
 		}
 		fn end(&mut self, _: i32) {}
 		fn select_preset(&mut self, i: i32) {
@@ -901,8 +828,8 @@ mod tests {
 	}
 
 	fn editor() -> (Editor, std::rc::Rc<std::cell::Cell<i32>>) {
-		let inst = Instance::new(Component(&awva_va::awva_va_full));
-		let _ = inst.init(48000, 10);
+		let inst = Instance::new(Component::new(&awva_va::awva_va_full).expect("va"));
+		inst.init(48000, 10);
 		let g = std::rc::Rc::new(std::cell::Cell::new(0));
 		let mut e = Editor::new(Box::new(H { inst, gestures: g.clone() }));
 		e.paint(&mut Measure, 760.0, 480.0);
@@ -912,7 +839,7 @@ mod tests {
 	fn first_knob() -> (f32, f32) {
 		let colw = 4.0 * (t::KNOB + 24.0) + 3.0 * t::S6 + 120.0;
 		let bx = t::S6.max((760.0 - colw) / 2.0);
-		let y0 = t::HEADER + t::S5 + t::TYPE_SOUND.line + t::S1 + t::TYPE_BODY.line + t::S6;
+		let y0 = t::HEADER + t::S5 + t::SOUND.line + t::S1 + t::BODY.line + t::S6;
 		(bx + (t::KNOB + 24.0) / 2.0, y0 + t::KNOB / 2.0)
 	}
 

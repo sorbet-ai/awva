@@ -1,17 +1,17 @@
 # SPDX-FileCopyrightText: 2026 Sorbet AI
 # SPDX-License-Identifier: Apache-2.0
 #
-# The awva app's core is Rust: the crate awva-core (this folder; Cargo.toml), in the app's cargo
-# workspace (../Cargo.toml). The plugins' build (the same toolchain and awva) makes what the app's
+# The awva app's core is Rust: the crate awva-core (this folder; Cargo.toml), in the hosts' cargo
+# workspace (../../Cargo.toml). The plugins' build (the same toolchain and awva) makes what the app's
 # checks need from it, so the app plays what the plugins play:
 #   app/engines/<id>.*     the built-in engines: awva's package libraries (package_lib_<id>: the board's
 #                          MIDI table sizes, the PC image a package carries), beside the app
 #   app/awva_app_cli, app/render_equal   the core's CLI and the app-against-plugin check (cargo build
-#                          -p awva-core, with the app's pinned Rust: ../rust-toolchain.toml; this PC's
-#                          processor only)
+#                          -p awva-core, with the hosts' pinned Rust: ../../rust-toolchain.toml; this
+#                          PC's processor only)
 #   ctest -L app           app.<engine>.equals_plugin: every engine's output in the app's core against
 #                          its CLAP's, bit for bit; app.smoke: the live path on the null sink
-# Targets: awva_app (all of it), awva_app_cli (the same: the CLI with the engines it lists).
+# Target: awva_app (all of it).
 #   AWVA_CARGO        cargo (default: found on the PATH, then ~/.cargo/bin)
 #   AWVA_CARGO_JOBS   cargo's parallel jobs (default 4)
 set(AWVA_APP_OUT "${CMAKE_BINARY_DIR}/app")
@@ -38,16 +38,15 @@ if(NOT AWVA_CARGO)
   message(FATAL_ERROR "no cargo: the app's core is Rust (rustup.rs; AWVA_CARGO=<path>)")
 endif()
 set(AWVA_CARGO_JOBS 4 CACHE STRING "cargo's parallel jobs")
-set(_cargo_out "${CMAKE_CURRENT_SOURCE_DIR}/../target/release")
+set(_cargo_out "${AWVA_DIR}/target/release")
 set(_exe "${CMAKE_EXECUTABLE_SUFFIX}")
 add_custom_target(awva_app_rust ALL
   COMMAND "${AWVA_CARGO}" build --release --locked -p awva-core --bins -j ${AWVA_CARGO_JOBS}
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${AWVA_APP_OUT}"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_cargo_out}/awva_app_cli${_exe}" "${_cargo_out}/render_equal${_exe}" "${AWVA_APP_OUT}/"
   BYPRODUCTS "${AWVA_APP_OUT}/awva_app_cli${_exe}" "${AWVA_APP_OUT}/render_equal${_exe}"
-  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.." USES_TERMINAL VERBATIM)
+  WORKING_DIRECTORY "${AWVA_DIR}" USES_TERMINAL VERBATIM)
 add_custom_target(awva_app ALL DEPENDS awva_app_engines awva_app_rust)
-add_custom_target(awva_app_cli DEPENDS awva_app_engines awva_app_rust)
 
 add_test(NAME app.smoke COMMAND "${AWVA_APP_OUT}/awva_app_cli${_exe}" smoke --engine builtin:va --seconds 3 --probe "${CMAKE_CURRENT_BINARY_DIR}/smoke.wav"
   --builtin "${AWVA_APP_OUT}/engines" --engines "${CMAKE_CURRENT_BINARY_DIR}/no-packages")

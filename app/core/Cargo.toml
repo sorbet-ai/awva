@@ -24,6 +24,8 @@ name = "render_equal"
 path = "src/bin/render_equal.rs"
 
 [dependencies]
+awva-component.workspace = true
+awva-host.workspace = true
 ioquay-sys = { path = "ioquay-sys" }
 libloading.workspace = true
 serde.workspace = true

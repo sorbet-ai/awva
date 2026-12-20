@@ -1,0 +1,68 @@
+# SPDX-FileCopyrightText: 2026 Sorbet AI
+# SPDX-License-Identifier: Apache-2.0
+#
+# The hosts in Rust: one workspace, so one version (the release's: its tag is v<version>), one
+# lock, one toolchain (rust-toolchain.toml). The engines (rust/) are a workspace of their own: they
+# build for the board too (rust/Cargo.toml).
+#   host/                  awva-host: a component as a host has it (nsc.h): its descriptor, an
+#                          instance played in 32-frame blocks, the parameters as people see them;
+#                          the plugins and the app are built on it, so they play the same
+#   plugins/awva-plugin    the plugins: any engine's component as a CLAP (clack), its editor
+#                          (baseview, tiny-skia); clap-wrapper makes the VST3 and the AU
+#                          (plugins/README.md)
+#   app/awva-app           the app (the binary `awva`): the window, the screen, over the core
+#   app/core               awva-core: the engines and packages, the sound, MIDI in, audio out, the
+#                          safety chain, the settings; awva_app_cli (app/README.md)
+#   app/core/ioquay-sys    ioquay (C: the audio and MIDI) built and declared
+#   app/awva-gen           the design tokens and the parameters' icons, generated from their one source
+[workspace]
+resolver = "3"
+members = ["host", "plugins/awva-plugin", "app/awva-app", "app/awva-gen", "app/core", "app/core/ioquay-sys"]
+exclude = ["rust"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+awva-component = { path = "rust/awva-component" }
+awva-host = { path = "host" }
+clap-sys = "=0.5.0"
+# GPUI, pinned to one commit of its repository (main, 2026-12-18): 0.3.0 wakes an idle window on
+# every vblank on Windows (gpui #740), fixed on main by #757 and not released yet. A bump is its
+# own change, with the screenshots and ci/local.sh on every OS.
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "edf25d5cdbacf1faa3eaf9cd4923fc40fde7d798" }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "edf25d5cdbacf1faa3eaf9cd4923fc40fde7d798", default-features = false, features = ["font-kit", "image", "wayland", "x11"] }
+serde = { version = "1", features = ["derive"] }
+# (an object's keys in their order, and every number read back exactly: the plugins' state, the
+# app's settings and generated files)
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+libloading = "0.8"
+cmake = "0.1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# the app's binaries (Rust's float arithmetic is the same at any optimisation: the proofs hold the
+# engines' output bit for bit in every profile)
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+panic = "abort"
+strip = "symbols"
+debug = false
+
+# the plugins' static libraries (plugins/CMakeLists.txt links them): the link-time optimisation over
+# the whole library leaves in each engine's only what its clap_entry reaches, so it is a fifth of
+# its size and links fast
+[profile.plugin]
+inherits = "release"
+lto = "fat"
+strip = "none"
+incremental = false
+
+# the tests' builds: the dependencies optimized (GPUI's screenshots, the engines' renders at release
+# speed)
+[profile.dev.package."*"]
+opt-level = 2

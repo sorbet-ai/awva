@@ -6,15 +6,16 @@ same design is what the plugins show in a DAW, drawn natively (`DESIGN.md`).
 
 - **`core/`**: the engine hosting, packages, presets, MIDI in, audio out, the safety chain and the
   settings, in Rust (the crate `awva-core`), and `awva_app_cli`. It loads the engines through their C
-  ABI (`component/include/nsc/nsc.h`, ABI 8), and drives them exactly as the plugins do, so the app
-  plays what the plugins play: `ctest -L app` (the plugins' build) checks every engine's output
+  ABI (`component/include/nsc/nsc.h`, ABI 8), and drives them through awva-host (`../host`), as the
+  plugins do, so the app plays what the plugins play: `ctest -L app` (the plugins' build) checks every engine's output
   against its CLAP's, bit for bit. Audio and MIDI are ioquay's (C, `core/third_party/ioquay`),
   through `core/ioquay-sys`.
 - **`awva-app/`**: the UI, in Rust on [GPUI](https://github.com/zed-industries/gpui) (pinned by
-  commit in `Cargo.toml`). It calls the core directly and holds no logic: what it shows comes from
+  commit in the hosts' workspace, `../Cargo.toml`, with the plugins: one version, one lock). It calls the core directly and holds no logic: what it shows comes from
   the core, and what the user does goes to the core.
 - **`awva-gen/`**: the design tokens (`design/tokens.json`) and the parameters' icons
-  (`../assets/icons`) as the app's Rust and the plugins' editor's C++, from their one source.
+  (`../assets/icons`) as awva-host's `design` (the app's and the plugins' editor's) and the plugins'
+  test hosts' C++, from their one source.
 
 ## What it does
 
@@ -141,7 +142,7 @@ A package is written as `<name>.awvapkg.tmp` and then renamed, so the app never 
    package is built with awva's own sdk and packager (`build/iterate`).
 2. It checks the package as the app plays it (`awva_app_cli check`: every preset finite and
    sounding), and compares it with the built-in engine, preset by preset. The CLI is
-   `plugins/build/app/awva_app_cli`, built first (`plugins/build.sh cli`) when it isn't and the
+   `plugins/build/app/awva_app_cli`, built first (`plugins/build.sh app`) when it isn't and the
    engines have no uncommitted change, so its built-ins are the app's, never the change.
 
 The running app lists the package within two seconds, because it scans the folder again whenever
@@ -176,17 +177,17 @@ ctest --test-dir plugins/build -L app          # a smoke run, the app against ea
 ```
 
 (`plugins/build.sh app` builds the built-in engines and the core's executables alone, without the
-plugins.) Then the app (Rust: the toolchain of `rust-toolchain.toml`, which rustup installs; macOS
+plugins.) Then the app (Rust: the toolchain of `../rust-toolchain.toml`, which rustup installs; macOS
 needs only the Command Line Tools, no Xcode; CMake, which builds ioquay), whose tests take the
 built-in engines from `plugins/build/app/engines` (`AWVA_BUILTIN` another folder):
 
 ```
-cd app
-cargo test --workspace --release       # the core's checks, the generated files, the screen
-cargo build --release                  # target/release/awva and awva_app_cli (put engines/ beside them)
-../tools/notices.sh app                # target/THIRD-PARTY-NOTICES.txt (the bundle's; below)
-tools/package.sh windows-x64           # app/build/awva/, dist/awva-app-<version>-windows-x64.zip and .msi
-tools/package.sh macos-universal       # app/build/awva.app, dist/...-macos-universal.zip and .dmg (from
+# (in the repository's root: the hosts' workspace)
+cargo test -p awva-app -p awva-core -p awva-gen --release   # the core's checks, the generated files, the screen
+cargo build --release -p awva-app -p awva-core   # target/release/awva and awva_app_cli (put engines/ beside them)
+tools/notices.sh app                   # app/build/THIRD-PARTY-NOTICES.txt (the bundle's; below)
+app/tools/package.sh windows-x64       # app/build/awva/, dist/awva-app-<version>-windows-x64.zip and .msi
+app/tools/package.sh macos-universal   # app/build/awva.app, dist/...-macos-universal.zip and .dmg (from
                                        # target/universal/awva: ci/app.sh builds both architectures
                                        # and joins them)
 ```
@@ -219,7 +220,7 @@ has `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES.txt`.
 
 ### Third-party licences
 
-`../tools/notices.sh app` writes `target/THIRD-PARTY-NOTICES.txt` from `Cargo.lock` with cargo-about
+`../tools/notices.sh app` writes `build/THIRD-PARTY-NOTICES.txt` from `../Cargo.lock` with cargo-about
 (its release binary, pinned): every crate the app links on any platform it ships for, its licence and
 the licence's text, and the parts that are not Rust (`../tools/licences/app.hbs`). A crate whose
 licence cannot be read, or is not one `../tools/licences/about.toml` accepts, fails it, and with it

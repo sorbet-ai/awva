@@ -3,6 +3,7 @@
 //
 // The sound: its name, the engine's summary, the heroes (the preset's own, else the engine's; eight
 // at most) four to a row, and "Every parameter": the grouped slider rows, then "play" (mono).
+use awva_core::awva_host::param;
 use gpui::prelude::*;
 use gpui::{AnyElement, ElementId, SharedString, Window, div, px};
 
@@ -10,7 +11,6 @@ use super::{Screen, act};
 use crate::core::Sound;
 use crate::icons::{self, Icon};
 use crate::theme::{self, Colors, text};
-use crate::widgets;
 
 /// the sound's column at most: four knobs and their gaps, and room
 const COLUMN: f32 = 4.0 * (theme::KNOB + 24.0) + 3.0 * theme::S6 + 120.0;
@@ -28,7 +28,7 @@ impl Screen {
 				.child(text(div(), theme::BODY, k.text2).child(self.k.message.clone().unwrap_or_else(|| "No engine to play.".into())))
 				.into_any_element();
 		};
-		let heroes: Vec<usize> = if s.heroes.is_empty() { (0..s.params.len().min(8)).collect() } else { s.heroes.clone() };
+		let heroes = s.heroes.clone(); // (the core's: the preset's, else the engine's, else the first eight)
 		let mut col = div()
 			.flex()
 			.flex_col()
@@ -186,7 +186,7 @@ impl Screen {
 				text(div(), theme::BODY, k.text2)
 					.w(px(ROW_NAME - theme::ICON_ROW - theme::S2 - 4.0))
 					.truncate()
-					.child(widgets::param_label(&p.name)),
+					.child(param::label(&p.name)),
 			);
 		let name = self.with_tip(name, &sid, p, k, cx);
 		let control = if p.kind == 2 {
@@ -214,7 +214,7 @@ impl Screen {
 					.flex_none()
 					.flex()
 					.justify_end()
-					.child(widgets::format_value(p.value, p.min, p.max, p.kind)),
+					.child(param::format_value(p.value, p.min, p.max, p.kind)),
 			)
 			.into_any_element()
 	}

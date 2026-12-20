@@ -87,9 +87,8 @@ draws those two without it.
 - **Parameter icon**: every parameter leads its name with its icon, the engine's (awva
   `assets/icons`, `docs/icons.md`: a concept, or a concept with a modifier mark over a knockout of the
   background): 14 px under a knob, 16 px in a row, in the name's colour (text2), 1.5 lines on the
-  24 grid with round ends and joins. `awva-gen` turns awva's SVGs (`assets/icons`) into the
-  app's `awva-app/src/param_icons.rs` and the editor's `plugins/awva-plugin/src/editor/param_icons.rs` (a
-  test fails if either is stale), so both draw the same shapes. An engine without its text shows no icon.
+  24 grid with round ends and joins. `awva-gen` turns awva's SVGs (`assets/icons`) into awva-host's
+  `host/src/design/icons.rs` (a test fails if it is stale), which the app and the editor both draw. An engine without its text shows no icon.
 - **Parameter tooltip**: resting 350 ms on a knob, a switch or a row's name shows the parameter's
   label (`small`, 600) and its hover text (`small`) under it: bg1, hairline, shadow, radiusSmall,
   at most 300 px wide; it goes when the pointer leaves or presses.
@@ -190,10 +189,9 @@ Sans by rustybuzz; one layout and painting code (`editor/mod.rs`, through a smal
 same pixels on every OS. Each window has its own class, so any number of awva plugins share a host
 safely.
 
-The tokens of section 2 have one source, `design/tokens.json`: `cargo run -p awva-gen` (in app/)
-writes the app's `awva-app/src/tokens.rs` and the editor's `plugins/awva-plugin/src/editor/tokens.rs`
-from it (and the plugins' test hosts' `plugins/tests/design_tokens.h`), and a test fails if any is
-stale. The editor embeds DM Sans and the logo, so it looks
+The tokens of section 2 have one source, `design/tokens.json`: `cargo run -p awva-gen` writes
+awva-host's `host/src/design/tokens.rs` from it, which the app and the editor both take (and the
+plugins' test hosts' `plugins/tests/design_tokens.h`), and a test fails if either is stale. The editor embeds DM Sans and the logo, so it looks
 the same in every host and installs nothing.
 
 | plugin editor | light | dark |

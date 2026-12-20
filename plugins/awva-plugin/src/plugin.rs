@@ -7,12 +7,13 @@
 //!   Audio        an active plugin's audio thread: notes, blocks, process() (audio.rs)
 use std::cell::{Cell, RefCell};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
+use awva_host::abi::NscDesc;
+use awva_host::{Component, Instance, Ring};
 use clack_extensions::params::{HostParams, ParamRescanFlags};
 use clack_plugin::prelude::*;
 
-use crate::component::{Component, Instance, NscDesc};
 use crate::gui::Gui;
 use crate::ports::VoiceSource;
 
@@ -21,7 +22,8 @@ pub const MAX_VOICES: i32 = 10;
 /// the mono parameter's id (an engine parameter's id is FNV-1a of its name: never 1, the tests check)
 pub const MONO_ID: u32 = 1;
 pub const VENDOR: &str = "Sorbet AI";
-pub const VERSION: &str = "0.1.0";
+/// the plugins' version: awva's (Cargo.toml)
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// f32 values in atomics (a value as its bits; NaN: none)
 pub fn load_f32(a: &AtomicU32) -> f32 {
@@ -50,52 +52,6 @@ pub struct GuiEv {
 	pub id: u32,
 	pub value: f64,
 }
-pub const GUI_RING: usize = 512;
-
-/// The editor's changes, its thread -> the audio thread (or the params flush): one producer, one
-/// consumer, no lock (a slot's fields are atomics, published by w and freed by r)
-pub struct GuiRing {
-	slots: Box<[(AtomicU32, AtomicU32, AtomicU64)]>, // kind, id, value's bits
-	w: AtomicUsize,
-	r: AtomicUsize,
-}
-
-impl GuiRing {
-	fn new() -> GuiRing {
-		GuiRing {
-			slots: (0..GUI_RING).map(|_| (AtomicU32::new(0), AtomicU32::new(0), AtomicU64::new(0))).collect(),
-			w: AtomicUsize::new(0),
-			r: AtomicUsize::new(0),
-		}
-	}
-	/// false when 512 are waiting (dropped)
-	pub fn push(&self, e: GuiEv) -> bool {
-		let w = self.w.load(Ordering::Relaxed);
-		if w.wrapping_sub(self.r.load(Ordering::Acquire)) == GUI_RING {
-			return false;
-		}
-		let s = &self.slots[w % GUI_RING];
-		s.0.store(e.kind as u32, Ordering::Relaxed);
-		s.1.store(e.id, Ordering::Relaxed);
-		s.2.store(e.value.to_bits(), Ordering::Relaxed);
-		self.w.store(w.wrapping_add(1), Ordering::Release);
-		true
-	}
-	pub fn pop(&self) -> Option<GuiEv> {
-		let r = self.r.load(Ordering::Relaxed);
-		if r == self.w.load(Ordering::Acquire) {
-			return None;
-		}
-		let s = &self.slots[r % GUI_RING];
-		let e = GuiEv {
-			kind: s.0.load(Ordering::Relaxed) as u16,
-			id: s.1.load(Ordering::Relaxed),
-			value: f64::from_bits(s.2.load(Ordering::Relaxed)),
-		};
-		self.r.store(r.wrapping_add(1), Ordering::Release);
-		Some(e)
-	}
-}
 
 /// What every thread of the plugin sees
 pub struct Shared<'a> {
@@ -107,12 +63,13 @@ pub struct Shared<'a> {
 	pub mono: AtomicBool,
 	/// the factory preset the sound started from (preset-load, or a state); -1: none
 	pub factory: AtomicI32,
-	/// the component's "output" parameter (not a preset's: the state keeps it); -1: none
-	pub out_index: i32,
+	/// the component's "output" parameter (not a preset's: the state keeps it)
+	pub out_index: Option<usize>,
 	pub pending: Pending,
 	/// the audio thread applied a loaded preset or state: the host reads the values again
 	pub rescan: AtomicBool,
-	pub gui: GuiRing,
+	/// the editor's changes, its thread -> the audio thread (or the params flush); 512 ahead: dropped
+	pub gui: Ring<GuiEv>,
 	/// the editor's values not yet applied (NaN: none)
 	pub gui_val: Box<[AtomicU32]>,
 	/// a preset the editor chose, for the main thread (-1: none)
@@ -130,7 +87,7 @@ impl<'a> Shared<'a> {
 		let d = c.desc();
 		let nv = MAX_VOICES.min(d.max_voices);
 		let inst = Instance::new(c);
-		let _ = inst.init(48000, nv); // (48 kHz: in every engine's range)
+		inst.init(48000, nv); // (48 kHz: in every engine's range)
 		let n = c.params().len();
 		Shared {
 			host,
@@ -139,10 +96,10 @@ impl<'a> Shared<'a> {
 			active: AtomicBool::new(false),
 			mono: AtomicBool::new(false),
 			factory: AtomicI32::new(inst.preset()), // (the preset init() leaves: the engine's default, -1 for none)
-			out_index: c.params().iter().position(|p| crate::component::text(p.name) == "output").map_or(-1, |i| i as i32),
+			out_index: c.param_named("output"),
 			pending: Pending { st: AtomicI32::new(0), preset: AtomicI32::new(-1), mono: AtomicI32::new(-1), values: nan_values(n) },
 			rescan: AtomicBool::new(false),
-			gui: GuiRing::new(),
+			gui: Ring::new(512),
 			gui_val: nan_values(n),
 			gui_preset: AtomicI32::new(-1),
 			next_token: AtomicI32::new(0),
@@ -156,12 +113,12 @@ impl<'a> Shared<'a> {
 	pub fn d(&self) -> &'static NscDesc {
 		self.inst.c.desc()
 	}
-	pub fn num_params(&self) -> i32 {
-		self.c().params().len() as i32
+	pub fn num_params(&self) -> usize {
+		self.c().params().len()
 	}
-	/// a parameter's index by its id; -1 for none (and for mono)
-	pub fn index_of(&self, id: u32) -> i32 {
-		if id == MONO_ID { -1 } else { self.c().param_index(id) }
+	/// a parameter's index by its id (None for mono)
+	pub fn index_of(&self, id: u32) -> Option<usize> {
+		if id == MONO_ID { None } else { self.c().param_index(id) }
 	}
 
 	/// a preset, mono and values (NaN: unchanged) into the instance: the audio thread, or the main
@@ -172,12 +129,12 @@ impl<'a> Shared<'a> {
 		}
 		if leg >= 0 {
 			self.mono.store(leg != 0, Ordering::Release);
-			let _ = self.inst.mode(crate::component::NSC_MODE_MONO, leg);
+			self.inst.set_mono(leg != 0);
 		}
 		for i in 0..self.num_params() {
-			let v = values(i as usize);
+			let v = values(i);
 			if !v.is_nan() {
-				let _ = self.inst.set_param(i, v);
+				self.inst.set_param(i, v);
 			}
 		}
 	}
@@ -194,11 +151,10 @@ impl<'a> Shared<'a> {
 	}
 	/// a value as the host should see it: the editor's not yet applied, then a loaded state not yet
 	/// applied, then the instance's
-	pub fn value(&self, i: i32) -> f64 {
-		let k = i as usize;
+	pub fn value(&self, k: usize) -> f64 {
 		let g = load_f32(&self.gui_val[k]);
 		if !g.is_nan() {
-			if self.inst.param(i) != g {
+			if self.inst.param(k) != g {
 				return g as f64;
 			}
 			store_f32(&self.gui_val[k], f32::NAN); // (applied)
@@ -209,7 +165,7 @@ impl<'a> Shared<'a> {
 				return v as f64;
 			}
 		}
-		self.inst.param(i) as f64
+		self.inst.param(k) as f64
 	}
 	pub fn mono_value(&self) -> f64 {
 		let m = self.pending.mono.load(Ordering::Acquire);
@@ -219,19 +175,18 @@ impl<'a> Shared<'a> {
 		if self.mono.load(Ordering::Acquire) { 1.0 } else { 0.0 }
 	}
 	pub fn output_now(&self) -> f32 {
-		if self.out_index >= 0 { self.value(self.out_index) as f32 } else { 1.0 }
+		self.out_index.map_or(1.0, |i| self.value(i) as f32)
 	}
 	/// a parameter change (the audio thread, or the main thread while inactive)
 	pub fn param(&self, id: u32, value: f64) {
 		if id == MONO_ID {
 			let on = value >= 0.5;
 			self.mono.store(on, Ordering::Release);
-			let _ = self.inst.mode(crate::component::NSC_MODE_MONO, on as i32);
+			self.inst.set_mono(on);
 			return;
 		}
-		let i = self.index_of(id);
-		if i >= 0 {
-			let _ = self.inst.set_param(i, value as f32);
+		if let Some(i) = self.index_of(id) {
+			self.inst.set_param(i, value as f32);
 		}
 	}
 
@@ -269,7 +224,7 @@ impl<'a> Shared<'a> {
 	// --- the editor's changes -----------------------------------------------------------------
 	/// the editor's thread: a gesture or a value for the host, which is asked for a flush
 	pub fn gui_push(&self, kind: u16, id: u32, value: f64) {
-		if !self.gui.push(GuiEv { kind, id, value }) {
+		if self.gui.push(GuiEv { kind, id, value }).is_err() {
 			return; // (512 ahead of the host: dropped)
 		}
 		if let Some(hp) = self.host.get_extension::<HostParams>() {
@@ -317,7 +272,7 @@ impl<'a> MainThread<'a> {
 			scratch: RefCell::new(None),
 			gui: RefCell::new(None),
 			gui_scale: Cell::new(1.0),
-			gui_size: Cell::new((crate::editor::tokens::EDITOR_WIDTH as f32, crate::editor::tokens::EDITOR_HEIGHT as f32)),
+			gui_size: Cell::new((awva_host::design::tokens::EDITOR_WIDTH as f32, awva_host::design::tokens::EDITOR_HEIGHT as f32)),
 		}
 	}
 	pub fn rescan_values(&self) {

@@ -12,14 +12,16 @@ publish.workspace = true
 test = true
 
 [dependencies]
-awva-component = { path = "../../rust/awva-component" }
+awva-component.workspace = true
+awva-host.workspace = true
 clack-plugin = "=0.2.0"
 clack-extensions = { version = "=0.2.0", features = ["clack-plugin", "audio-ports", "clap-wrapper", "gui", "note-ports", "params", "preset-discovery", "raw-window-handle_06", "state", "tail", "voice-info"] }
 baseview = "=0.4.2"
 softbuffer = { version = "=0.4.8", default-features = false, features = ["x11", "x11-dlopen"] }
 tiny-skia = { version = "=0.12.0", default-features = false, features = ["std", "simd", "png-format"] }
 rustybuzz = "=0.20.1"
-clap-sys = "=0.5.0"
+clap-sys.workspace = true
+serde_json.workspace = true
 keyboard-types = { version = "0.8.3", default-features = false }
 raw-window-handle = "0.6.2"
 

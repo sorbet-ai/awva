@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # The third-party notices of what awva ships, for its archives:
-#   app       app/target/THIRD-PARTY-NOTICES.txt       (the app's binary, app/Cargo.lock)
-#   plugins   plugins/build/THIRD-PARTY-NOTICES.txt    (every plugin's binary, plugins/Cargo.lock)
+#   app       app/build/THIRD-PARTY-NOTICES.txt        (the app's binary: awva-app's crates)
+#   plugins   plugins/build/THIRD-PARTY-NOTICES.txt    (every plugin's binary: awva-plugin's crates)
+# (the crates of the hosts' workspace, Cargo.lock)
 # Each has every Rust crate the binary links on any platform awva ships for, with its licence's text
 # (cargo-about), then the typeface's licence (DM Sans, in both), after what tools/licences/<what>.hbs
 # says of the parts that are not Rust. It fails, naming the crate, when a crate's licence cannot be
@@ -20,8 +21,8 @@ cd "$(dirname "$0")/.."
 . tools/pinned.sh
 what="${1:?usage: tools/notices.sh app|plugins}"
 case "$what" in
-app) ws=app crate=awva-app out=app/target/THIRD-PARTY-NOTICES.txt ;;
-plugins) ws=plugins crate=awva-plugin out=plugins/build/THIRD-PARTY-NOTICES.txt ;;
+app) crate=app/awva-app out=app/build/THIRD-PARTY-NOTICES.txt ;;
+plugins) crate=plugins/awva-plugin out=plugins/build/THIRD-PARTY-NOTICES.txt ;;
 *)
   echo "notices.sh: no $what (app, plugins)" >&2
   exit 2
@@ -46,14 +47,10 @@ config="$(mktemp)"
 trap 'rm -f "$config"' EXIT
 cat tools/licences/about.toml > "$config"
 if [ -f "tools/licences/$what.toml" ]; then cat "tools/licences/$what.toml" >> "$config"; fi
-# in the workspace (its pinned Rust): the crates of every target, then the notices from them alone (no
-# network: the same text each run)
-root="$PWD"
-(
-  cd "$ws"
-  cargo fetch --locked --quiet
-  "$about" generate --fail --frozen -m "$crate/Cargo.toml" -c "$config" "$root/tools/licences/$what.hbs" -o "$root/$out"
-)
+# in the workspace (its pinned Rust): the crates of every target, then the notices of the binary's
+# crates alone (no network: the same text each run)
+cargo fetch --locked --quiet
+"$about" generate --fail --frozen -m "$crate/Cargo.toml" -c "$config" "tools/licences/$what.hbs" -o "$out"
 # the typeface's licence, which goes with every copy of the font (the app's UI and the plugins'
 # editor have it in their binaries)
 {

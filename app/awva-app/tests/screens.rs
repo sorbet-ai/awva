@@ -3,7 +3,7 @@
 //
 // The screen against a fixed core (fake.rs: the real core's catalog and sounds), drawn by the OS's
 // own renderer without a window (Direct3D 11, Metal, wgpu) and text system:
-//   - the screenshots (DESIGN.md's states, both themes) into target/screens/<os>/, each against its
+//   - the screenshots (DESIGN.md's states, both themes) into the workspace's target/screens/<os>/, each against its
 //     golden (tests/goldens/<os>/: AWVA_UPDATE_GOLDENS=1 writes them), and checked for what must be
 //     in them (the window's colour, the knobs' sage);
 //   - three window sizes (the 720 x 440 minimum, the default, a large one) in both themes, with
@@ -184,9 +184,9 @@ fn differ(a: &RgbaImage, b: &RgbaImage) -> f64 {
 	n as f64 / (a.width() * a.height()) as f64
 }
 
-/// the screenshot into target/screens/<os>/<name>.png, against its golden
+/// the screenshot into the workspace's target/screens/<os>/<name>.png, against its golden
 fn check(name: &str, img: &RgbaImage) {
-	let out = crate_dir().join("../target/screens").join(os());
+	let out = crate_dir().join("../../target/screens").join(os());
 	std::fs::create_dir_all(&out).expect("the screens folder");
 	img.save(out.join(format!("{name}.png"))).expect("a screenshot written");
 	let golden = crate_dir().join("tests/goldens").join(os()).join(format!("{name}.png"));
@@ -417,6 +417,7 @@ fn the_engine_menu_plays_an_engine_and_refuses_a_broken_package() {
 	let mut s = open(&fake, 1040.0, 640.0, false, CHROME);
 	s.update(|x| x.k.select_engine("package:sax-old"));
 	assert!(fake.calls().iter().any(|c| c == "engine package:sax-old"));
+	assert!(s.read(|x| x.k.message.clone()).is_some_and(|m| !m.is_empty()), "a refused package says why");
 	s.update(|x| x.k.select_engine("builtin:va"));
 	assert!(fake.calls().iter().any(|c| c == "engine builtin:va"));
 	s.update(|x| x.k.step(1));

@@ -11,10 +11,12 @@ use clack_extensions::gui::{GuiApiType, GuiConfiguration, GuiResizeHints, GuiSiz
 use clack_plugin::prelude::*;
 use clap_sys::events::{CLAP_EVENT_PARAM_GESTURE_BEGIN, CLAP_EVENT_PARAM_GESTURE_END, CLAP_EVENT_PARAM_VALUE};
 
-use crate::component::{Component, NSC_PARAM_CONTINUOUS};
-use crate::editor::tokens as t;
+use awva_host::Component;
+use awva_host::param::settle;
+
 use crate::editor::window::{EditorWindow, PIXELS, Scale};
 use crate::plugin::{MONO_ID, MainThread, Shared};
+use awva_host::design::tokens as t;
 
 #[cfg(target_os = "windows")]
 const API: GuiApiType<'static> = GuiApiType::WIN32;
@@ -24,29 +26,18 @@ const API: GuiApiType<'static> = GuiApiType::COCOA;
 const API: GuiApiType<'static> = GuiApiType::X11;
 
 /// the editor's theme choice ("system", "light", "dark"), the user's for every awva plugin:
-/// <app data>/awva/plugin-editor.json
-fn theme_file() -> Option<std::path::PathBuf> {
-	let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
-	if cfg!(target_os = "windows") {
-		env("APPDATA").map(|b| b.join("awva").join("plugin-editor.json"))
-	} else if cfg!(target_os = "macos") {
-		env("HOME").map(|h| h.join("Library/Application Support/awva/plugin-editor.json"))
-	} else {
-		env("XDG_CONFIG_HOME")
-			.map(|c| c.join("awva/plugin-editor.json"))
-			.or_else(|| env("HOME").map(|h| h.join(".config/awva/plugin-editor.json")))
-	}
+/// <awva's folder>/plugin-editor.json (awva-host's data_dir, the app's too)
+fn theme_file() -> std::path::PathBuf {
+	awva_host::paths::data_dir().join("plugin-editor.json")
 }
 fn read_theme() -> String {
-	let t = theme_file().and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
-	let t = String::from_utf8_lossy(&t[..t.len().min(255)]).into_owned();
-	["light", "dark"].into_iter().find(|k| t.contains(&format!("\"{k}\""))).unwrap_or("system").to_string()
+	let v: Option<serde_json::Value> = std::fs::read(theme_file()).ok().and_then(|t| serde_json::from_slice(&t).ok());
+	let t = v.as_ref().and_then(|v| v["theme"].as_str()).unwrap_or("system");
+	if t == "light" || t == "dark" { t } else { "system" }.to_string()
 }
 fn write_theme(theme: &str) {
 	// (no awva folder yet: the choice lasts for this session)
-	if let Some(f) = theme_file() {
-		let _ = std::fs::write(f, format!("{{\"theme\": \"{theme}\"}}\n"));
-	}
+	let _ = std::fs::write(theme_file(), serde_json::json!({"theme": theme}).to_string());
 }
 
 /// the OS's appearance: dark or not (Linux: light)
@@ -117,17 +108,14 @@ impl crate::editor::Host for Link {
 		self.s().factory.load(Ordering::Acquire)
 	}
 	fn value(&self, i: i32) -> f32 {
-		self.s().value(i) as f32
+		self.s().value(i as usize) as f32
 	}
 	fn begin(&mut self, i: i32) {
 		self.s().gui_push(CLAP_EVENT_PARAM_GESTURE_BEGIN, self.id(i), 0.0);
 	}
 	fn set(&mut self, i: i32, v: f32) {
 		let p = &self.s().c().params()[i as usize];
-		let mut v = v.clamp(p.min, p.max);
-		if p.kind != NSC_PARAM_CONTINUOUS {
-			v = v.round();
-		}
+		let v = settle(v as f64, p.min as f64, p.max as f64, p.kind) as f32;
 		crate::plugin::store_f32(&self.s().gui_val[i as usize], v);
 		self.s().gui_push(CLAP_EVENT_PARAM_VALUE, p.id, v as f64);
 	}
@@ -135,18 +123,10 @@ impl crate::editor::Host for Link {
 		self.s().gui_push(CLAP_EVENT_PARAM_GESTURE_END, self.id(i), 0.0);
 	}
 	fn select_preset(&mut self, i: i32) {
+		// (loaded by the main thread, at the host's callback: the editor's thread may be its own)
 		let s = self.s();
-		if cfg!(target_os = "linux") {
-			// (the editor's thread is its own: the main thread loads it, at the host's callback)
-			s.gui_preset.store(i, Ordering::Release);
-			s.host.request_callback();
-			return;
-		}
-		// (Windows, macOS: baseview runs the editor on the host's main thread)
-		// SAFETY: this is the main thread
-		let host = unsafe { s.host.as_main_thread_unchecked() };
-		s.load_values(&host, i, -1, &[]);
-		s.factory.store(i, Ordering::Release);
+		s.gui_preset.store(i, Ordering::Release);
+		s.host.request_callback();
 	}
 	fn mono(&self) -> bool {
 		self.s().mono.load(Ordering::Acquire)

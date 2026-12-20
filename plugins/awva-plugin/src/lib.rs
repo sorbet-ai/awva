@@ -41,8 +41,7 @@
 //! Output: stereo (a mono engine on both channels), at unity (awva's output is nominal +-1),
 //! subnormals flushed.
 //!
-//! The parts:
-//!   component.rs   the component and an instance of it
+//! The parts (the component, its instance and its blocks are awva-host's, as the app's are):
 //!   plugin.rs      the plugin's shared, main-thread and audio-thread parts (clack's)
 //!   audio.rs       notes, expressions and MIDI into the component's queue; the blocks; process()
 //!   state.rs       presets and state; the state, preset-load and preset-discovery
@@ -51,7 +50,6 @@
 //!   gui.rs         the editor as the gui extension
 //!   editor/        the editor: its layout and input, its painting, its window
 pub mod audio;
-pub mod component;
 pub mod editor;
 pub mod gui;
 pub mod plugin;
@@ -77,9 +75,10 @@ use clack_plugin::plugin::features::{INSTRUMENT, STEREO, SYNTHESIZER};
 use clack_plugin::plugin::{PluginDescriptor, PluginInstance};
 use clack_plugin::prelude::*;
 
-pub use awva_component;
+pub use awva_host;
+use awva_host::Component;
+use awva_host::abi::NscComponent;
 pub use clack_plugin;
-use component::{Component, NscComponent, text};
 
 /// The plugin, as clack has it: its parts are plugin.rs's
 pub struct AwvaPlugin;
@@ -105,13 +104,13 @@ impl Plugin for AwvaPlugin {
 
 /// the plugin id: com.sorbet-ai.awva.<the engine's id>
 pub fn plugin_id(c: Component) -> String {
-	format!("com.sorbet-ai.awva.{}", text(c.desc().id))
+	format!("com.sorbet-ai.awva.{}", c.id())
 }
 
 /// the AU subtype: the id's first four letters, the first capitalised, "_" filling ("va" -> Va__);
 /// CMakeLists.txt makes the same for auval and checks no two engines share one
 pub fn au_subtype(c: Component) -> String {
-	let mut s: String = text(c.desc().id).chars().take(4).collect();
+	let mut s: String = c.id().chars().take(4).collect();
 	while s.len() < 4 {
 		s.push('_');
 	}
@@ -167,14 +166,10 @@ pub struct Entry {
 impl Entry {
 	/// the entry over a component: refused when its descriptor isn't one this plugin reads
 	pub fn new(c: &'static NscComponent) -> Result<Entry, EntryLoadError> {
-		let c = Component(c);
-		if !c.valid() {
-			return Err(EntryLoadError);
-		}
-		let d = c.desc();
+		let c = Component::new(c).ok_or(EntryLoadError)?;
 		let id = plugin_id(c);
-		let description = format!("{} ({})", text(d.summary), format_args!("awva {}", text(d.version)));
-		let descriptor = PluginDescriptor::new(&id, text(d.name))
+		let description = format!("{} (awva {})", c.summary(), c.version());
+		let descriptor = PluginDescriptor::new(&id, c.name())
 			.with_vendor(plugin::VENDOR)
 			.with_version(plugin::VERSION)
 			.with_description(&description)

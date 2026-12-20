@@ -7,7 +7,8 @@
 //! view (_params, 760 x 760), the preset menu (_menu) and the first hero's tooltip (_tip).
 use std::process::ExitCode;
 
-use awva_plugin::component::{Component, Instance, NscComponent, text};
+use awva_plugin::awva_host::abi::NscComponent;
+use awva_plugin::awva_host::{Component, Instance};
 use awva_plugin::editor::{Editor, Host, canvas};
 
 /// every engine's component (the full profile, as its plugin has it)
@@ -37,7 +38,7 @@ struct ShotHost {
 impl ShotHost {
 	fn new(c: Component, theme: &str) -> ShotHost {
 		let inst = Instance::new(c);
-		let _ = inst.init(48000, 10);
+		inst.init(48000, 10);
 		if c.desc().num_presets > 2 {
 			inst.set_preset(2);
 		}
@@ -53,11 +54,11 @@ impl Host for ShotHost {
 		self.inst.preset()
 	}
 	fn value(&self, i: i32) -> f32 {
-		self.inst.param(i)
+		self.inst.param(i as usize)
 	}
 	fn begin(&mut self, _: i32) {}
 	fn set(&mut self, i: i32, v: f32) {
-		let _ = self.inst.set_param(i, v);
+		self.inst.set_param(i as usize, v);
 	}
 	fn end(&mut self, _: i32) {}
 	fn select_preset(&mut self, i: i32) {
@@ -87,11 +88,11 @@ fn main() -> ExitCode {
 		eprintln!("usage: editor_shot ENGINE OUT_DIR");
 		return ExitCode::from(2);
 	}
-	let Some(c) = component(&args[1]).map(Component) else {
+	let Some(c) = component(&args[1]).and_then(Component::new) else {
 		eprintln!("editor_shot: no engine {}", args[1]);
 		return ExitCode::from(2);
 	};
-	let (out, id) = (&args[2], text(c.desc().id));
+	let (out, id) = (&args[2], c.id());
 	let mut bad = 0;
 	for theme in ["light", "dark"] {
 		let base = format!("{out}/editor_{id}_{theme}");
@@ -108,8 +109,7 @@ fn main() -> ExitCode {
 		shot(editor(&|e| e.show_all(true)), 760.0, "_params"); // "Every parameter" open, taller
 		shot(editor(&|e| e.show_menu(true)), 480.0, "_menu"); // the preset menu
 		// the first hero's tooltip: its icon, label and hover text
-		let hero = c.desc().heroes[0];
-		let tip = c.params().iter().position(|p| !hero.is_null() && text(p.name) == text(hero)).map_or(-1, |i| i as i32);
+		let tip = c.hero_names(-1).first().and_then(|h| c.param_named(h)).map_or(-1, |i| i as i32);
 		shot(editor(&|e| e.show_tip(tip)), 480.0, "_tip");
 		println!("editor_shot: {base}.png");
 	}

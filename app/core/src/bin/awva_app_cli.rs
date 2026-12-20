@@ -27,10 +27,11 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use awva_core::audio::{AudioOut, query_output_json};
+use awva_core::awva_host::abi::NSC_ABI;
+use awva_core::awva_host::paths::{cache_dir, data_dir};
 use awva_core::catalog::{AWVA_COMMIT, Catalog};
-use awva_core::nsc::NSC_ABI;
 use awva_core::offline::{mpe_controller_performance, render_offline};
-use awva_core::platform::{app_data_dir, cache_dir, exe_dir, read_file};
+use awva_core::platform::{exe_dir, read_file};
 use awva_core::safety::CEILING;
 use awva_core::wav::write_wav;
 use awva_core::{Core, OutputDeviceInfo};
@@ -43,6 +44,17 @@ impl Args {
 	fn get(&self, name: &str, def: &str) -> String {
 		let a = &self.0;
 		(2..a.len().saturating_sub(1)).find(|&i| a[i] == name).map_or_else(|| def.to_string(), |i| a[i + 1].clone())
+	}
+	/// the number after name, else def; one that isn't a number ends the CLI (exit 2)
+	fn num<T: std::str::FromStr>(&self, name: &str, def: T) -> T {
+		let v = self.get(name, "");
+		if v.is_empty() {
+			return def;
+		}
+		v.parse().unwrap_or_else(|_| {
+			eprintln!("awva_app_cli: {name} {v}: not a number");
+			std::process::exit(2)
+		})
 	}
 	fn path(&self, name: &str, def: PathBuf) -> PathBuf {
 		let v = self.get(name, "");
@@ -57,9 +69,8 @@ impl Args {
 				o[key] = v.into();
 			}
 		}
-		let p = self.get("--period", "");
-		if !p.is_empty() {
-			o["null_period"] = atof(&p).into();
+		if !self.get("--period", "").is_empty() {
+			o["null_period"] = self.num::<i32>("--period", 0).into();
 		}
 		if let Some(p) = probe {
 			o["probe_wav"] = p.to_string_lossy().into_owned().into();
@@ -68,22 +79,13 @@ impl Args {
 	}
 }
 
-/// C's atof and atoi, as the options are read: the number at the start, 0 when none
-fn atof(s: &str) -> f64 {
-	let t = s.trim();
-	(1..=t.len()).rev().find_map(|n| t.get(..n).and_then(|p| p.parse::<f64>().ok())).unwrap_or(0.0)
-}
-fn atoi(s: &str) -> i32 {
-	atof(s) as i32
-}
-
 fn start(o: &serde_json::Value) -> Option<Core> {
 	Core::start(&awva_core::Options::from_json(o)).ok()
 }
 
 fn smoke(a: &Args) -> ExitCode {
 	let probe = a.path("--probe", cache_dir().join("smoke.wav"));
-	let seconds = atof(&a.get("--seconds", "4"));
+	let seconds = a.num("--seconds", 4.0);
 	let Some(mut core) = start(&a.options(Some(probe.clone()))) else { return ExitCode::from(2) };
 	let key = a.get("--engine", "");
 	if !key.is_empty()
@@ -133,7 +135,7 @@ fn smoke(a: &Args) -> ExitCode {
 
 fn catalog(a: &Args) -> Catalog {
 	let mut cat = Catalog::default();
-	cat.scan(&a.path("--builtin", exe_dir().join("engines")), &a.path("--engines", app_data_dir().join("engines")));
+	cat.scan(&a.path("--builtin", exe_dir().join("engines")), &a.path("--engines", data_dir().join("engines")));
 	cat
 }
 
@@ -209,12 +211,12 @@ fn render(a: &Args) -> ExitCode {
 		eprintln!("render: --engine KEY (a catalog key, e.g. builtin:va) and --out OUT.wav");
 		return ExitCode::from(2);
 	};
-	let rate = atoi(&a.get("--rate", "48000"));
-	let seconds = atof(&a.get("--seconds", "4"));
-	let pi = atoi(&a.get("--preset", "-1"));
+	let rate = a.num("--rate", 48000);
+	let seconds = a.num("--seconds", 4.0);
+	let pi: i32 = a.num("--preset", -1);
 	let p = usize::try_from(pi).ok().and_then(|i| e.presets.get(i));
 	let frames = (rate as f64 * seconds) as u64;
-	let db = atof(&a.get("--master-db", "0")) as f32;
+	let db = a.num("--master-db", 0.0f32);
 	let Some((l, r)) = render_offline(e.comp(), p, false, &mpe_controller_performance(rate, seconds), frames, rate, db, true) else {
 		return ExitCode::from(1);
 	};

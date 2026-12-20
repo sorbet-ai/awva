@@ -6,6 +6,7 @@
 // parameter's ribbon and the level. Every control is in the Tab order (the order they are drawn
 // in): Enter or Space presses it, the arrow keys turn it (Shift: fine), Home and End go to the
 // ends, Delete to the default. The control with the focus wears a 1.5 px sage ring 2 px outside it.
+use awva_core::awva_host::param;
 use gpui::prelude::*;
 use gpui::{
 	AnyElement, App, Bounds, CursorStyle, DispatchPhase, Div, ElementId, HitboxBehavior, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
@@ -356,7 +357,7 @@ impl Screen {
 		if icons::has_param_icon(&p.icon) {
 			row = row.child(icons::param_icon(&p.icon, k.text2, k.bg0, theme::ICON_SMALL)).child(div().w(px(5.0)).flex_none());
 		}
-		row.child(text(div(), theme::BODY, k.text2).min_w_0().truncate().child(widgets::param_label(&p.name)))
+		row.child(text(div(), theme::BODY, k.text2).min_w_0().truncate().child(param::label(&p.name)))
 	}
 
 	/// A knob (76 px): the value as a ribbon arc, the figure inside, the name under it. Drag up or
@@ -367,8 +368,8 @@ impl Screen {
 		let dragging = matches!(self.drag, Some(Drag::Knob { index: i, .. }) if i == index);
 		let active = dragging || self.is_hover(&sid);
 		let size = theme::KNOB;
-		let v = widgets::norm(p.value, p.min, p.max) as f32;
-		let from = widgets::origin(p.min, p.max) as f32;
+		let v = param::norm(p.value, p.min, p.max) as f32;
+		let from = param::origin(p.min, p.max) as f32;
 		let (track, arc, dot) = (k.bg3, k.sage, if active { k.text1 } else { k.text2 });
 		let span = p.max - p.min;
 		let step = if p.kind != 0 { 1.0 } else { span / 100.0 };
@@ -390,12 +391,12 @@ impl Screen {
 				.absolute()
 				.size_full(),
 			)
-			.child(text(div(), theme::VALUE, if active { k.text1 } else { k.text2 }).child(widgets::format_value(value, min, max, kind)));
+			.child(text(div(), theme::VALUE, if active { k.text1 } else { k.text2 }).child(param::format_value(value, min, max, kind)));
 		let el = div()
 			.id(ElementId::Name(sid.clone()))
 			.occlude()
 			.role(Role::Slider)
-			.aria_label(SharedString::from(widgets::param_label(&p.name)))
+			.aria_label(SharedString::from(param::label(&p.name)))
 			.aria_numeric_value(value)
 			.w(px(size + 24.0))
 			.flex()
@@ -431,8 +432,8 @@ impl Screen {
 	/// A parameter's ribbon (in "Every parameter"): click or drag anywhere on it; double click for
 	/// the default; the arrow keys, Home, End, Delete.
 	pub(super) fn ribbon(&mut self, index: usize, p: &ParamInfo, k: &Colors, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-		let v = widgets::norm(p.value, p.min, p.max) as f32;
-		let from = widgets::origin(p.min, p.max) as f32;
+		let v = param::norm(p.value, p.min, p.max) as f32;
+		let from = param::origin(p.min, p.max) as f32;
 		let (track, fill) = (k.bg3, k.sage);
 		let (value, def, min, max, kind) = (p.value, p.def, p.min, p.max, p.kind);
 		let step = if kind != 0 { 1.0 } else { (max - min) / 100.0 };
@@ -462,7 +463,7 @@ impl Screen {
 		let el = div()
 			.id(ElementId::Name(format!("ribbon-{index}").into()))
 			.role(Role::Slider)
-			.aria_label(SharedString::from(widgets::param_label(&p.name)))
+			.aria_label(SharedString::from(param::label(&p.name)))
 			.aria_numeric_value(value)
 			.flex_1()
 			.h(px(theme::ROW))

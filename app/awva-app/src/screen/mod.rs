@@ -12,6 +12,7 @@ mod header;
 mod menu;
 mod settings;
 
+use awva_core::awva_host::param;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
@@ -298,7 +299,7 @@ impl Screen {
 	/// a parameter set: clamped to its range, whole for steps; nothing when unchanged
 	pub fn set_param(&mut self, index: usize, v: f64, cx: &mut Context<Self>) {
 		let Some(p) = self.k.sound.as_ref().and_then(|s| s.params.get(index)) else { return };
-		let v = crate::widgets::settle(v, p.min, p.max, p.kind);
+		let v = param::settle(v, p.min, p.max, p.kind);
 		if v != p.value {
 			self.k.set_param(index, v);
 			cx.notify();

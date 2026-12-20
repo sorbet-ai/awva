@@ -16,8 +16,10 @@ use clack_plugin::prelude::*;
 use clack_plugin::utils::Cookie;
 use clap_sys::ext::tail::{CLAP_EXT_TAIL, clap_plugin_tail};
 
+use awva_host::abi::{NSC_PARAM_CONTINUOUS, NscGlobals, NscVoice};
+use awva_host::text;
+
 use crate::AwvaPlugin;
-use crate::component::{NSC_PARAM_CONTINUOUS, NscGlobals, NscVoice, text};
 use crate::plugin::{MONO_ID, MainThread};
 
 impl PluginAudioPortsImpl for MainThread<'_> {
@@ -57,7 +59,7 @@ impl PluginNotePortsImpl for MainThread<'_> {
 }
 
 /// C's "%.<prec>g"
-pub fn gfmt(v: f64, prec: usize) -> String {
+fn gfmt(v: f64, prec: usize) -> String {
 	if v == 0.0 || !v.is_finite() {
 		return if v == 0.0 { if v.is_sign_negative() { "-0".into() } else { "0".into() } } else { format!("{v}") };
 	}
@@ -72,8 +74,8 @@ pub fn gfmt(v: f64, prec: usize) -> String {
 		format!("{}e{}{:02}", strip(m.to_string()), if x < 0 { '-' } else { '+' }, x.abs())
 	}
 }
-/// C's "%.4g"
-pub fn g4(v: f64) -> String {
+/// C's "%.4g": a value as a host shows it (four digits: an automation lane's text reads back close)
+fn g4(v: f64) -> String {
 	gfmt(v, 4)
 }
 
@@ -126,8 +128,7 @@ impl PluginMainThreadParams for MainThread<'_> {
 		if id.get() == MONO_ID {
 			return Some(s.mono_value());
 		}
-		let i = s.index_of(id.get());
-		(i >= 0).then(|| s.value(i))
+		s.index_of(id.get()).map(|i| s.value(i))
 	}
 	fn value_to_text(&self, id: ClapId, v: f64, w: &mut ParamDisplayWriter) -> std::fmt::Result {
 		use std::fmt::Write;
@@ -135,11 +136,8 @@ impl PluginMainThreadParams for MainThread<'_> {
 		if id.get() == MONO_ID {
 			return w.write_str(if v >= 0.5 { "on" } else { "off" });
 		}
-		let i = s.index_of(id.get());
-		if i < 0 {
-			return Err(std::fmt::Error);
-		}
-		if s.c().params()[i as usize].kind != NSC_PARAM_CONTINUOUS { write!(w, "{}", v.round() as i64) } else { w.write_str(&g4(v)) }
+		let i = s.index_of(id.get()).ok_or(std::fmt::Error)?;
+		if s.c().params()[i].kind != NSC_PARAM_CONTINUOUS { write!(w, "{}", v.round() as i64) } else { w.write_str(&g4(v)) }
 	}
 	fn text_to_value(&self, id: ClapId, t: &CStr) -> Option<f64> {
 		let t = t.to_str().ok()?;
@@ -147,7 +145,7 @@ impl PluginMainThreadParams for MainThread<'_> {
 			if t == "on" || t == "off" {
 				return Some(if t == "on" { 1.0 } else { 0.0 });
 			}
-		} else if self.shared.index_of(id.get()) < 0 {
+		} else if self.shared.index_of(id.get()).is_none() {
 			return None;
 		}
 		strtod(t)
@@ -303,8 +301,5 @@ mod tests {
 		] {
 			assert_eq!(g4(v), s, "{v}");
 		}
-		assert_eq!(super::gfmt(0.8f32 as f64, 9), "0.800000012");
-		assert_eq!(super::gfmt(1.0, 9), "1");
-		assert_eq!(super::gfmt(1.25, 9), "1.25");
 	}
 }

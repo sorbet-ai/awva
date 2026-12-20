@@ -3,18 +3,24 @@
 //
 // The engines the app can play: the built-in components (beside the app) and the user's packages
 // (.awvapkg files, awva-package/2, app/README.md). Libraries stay loaded for the process (an
-// instance may still be playing from one); a package's image is loaded from a copy, so the package
-// can be written again while the app runs.
+// instance may still be playing from one); a package's image is loaded from a copy (in the cache's
+// engines/, named by its content), so the package can be written again while the app runs. A
+// rescan reuses every library it loaded before, a package's by its image's content; the copies no
+// package has any more are removed.
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use awva_host::abi::NSC_ABI;
+use awva_host::paths::cache_dir;
+use awva_host::{Component, Instance, text};
+
 use crate::info::EngineInfo;
-use crate::instance::Instance;
+use crate::instance::MAX_VOICES;
 use crate::json::str_of;
-use crate::nsc::{self, Component, NSC_ABI, cstr};
+use crate::nsc;
 use crate::package::{self, KIND_IMAGE, KIND_MANIFEST, KIND_PRESET, MODULE_HEADER, MODULE_MAGIC, ModuleHeader, crc32, field_is};
-use crate::platform::{LIBRARY_SUFFIX, cache_dir, file_stamp, list_dir, now_ns, read_file, write_file};
+use crate::platform::{LIBRARY_SUFFIX, file_stamp, list_dir, read_file, write_file};
 
 /// the awva commit the core is built from, all 40 digits: a package's images must be built on it
 pub const AWVA_COMMIT: &str = env!("AWVA_APP_AWVA_COMMIT");
@@ -46,7 +52,7 @@ pub struct Engine {
 	pub source: String,
 	pub ok: bool,
 	pub error: String,
-	pub c: Option<&'static Component>,
+	pub c: Option<Component>,
 	pub presets: Vec<PresetEntry>,
 	/// preset files not loaded, and why
 	pub refused: Vec<String>,
@@ -57,7 +63,7 @@ impl Engine {
 		self.key.starts_with("builtin:")
 	}
 	/// its component (an engine that is ok has one)
-	pub fn comp(&self) -> &'static Component {
+	pub fn comp(&self) -> Component {
 		self.c.expect("an engine that plays has its component")
 	}
 	pub fn info(&self) -> EngineInfo {
@@ -67,10 +73,10 @@ impl Engine {
 			label: self.label.clone(),
 			source: self.source.clone(),
 			builtin: self.is_builtin(),
-			id: c.map_or("", Component::id).into(),
+			id: c.map_or("", |c| c.id()).into(),
 			title: c.map_or_else(|| self.source.clone(), |c| c.name().to_string()),
-			version: c.map_or("", Component::version).into(),
-			summary: c.map_or("", Component::summary).into(),
+			version: c.map_or("", |c| c.version()).into(),
+			summary: c.map_or("", |c| c.summary()).into(),
 			colour: c.map_or(String::new(), |c| colour(c.desc().colour)),
 			ok: self.ok,
 			error: self.error.clone(),
@@ -83,31 +89,26 @@ fn colour(rgb: u32) -> String {
 	if rgb == 0 { String::new() } else { format!("#{:06X}", rgb & 0xff_ffff) }
 }
 
-/// the image tag of this computer in an .awvapkg ("x86_64-windows", "arm64-macos", ...)
-pub fn host_tag() -> &'static str {
-	if cfg!(windows) {
-		"x86_64-windows"
-	} else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-		"arm64-macos"
-	} else if cfg!(target_os = "macos") {
-		"x86_64-macos"
-	} else {
-		"x86_64-linux"
-	}
+/// the image tag of this computer in an .awvapkg ("x86_64-windows", "arm64-macos", ...): its
+/// processor and system, as the packager names them
+pub fn host_tag() -> String {
+	let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { std::env::consts::ARCH };
+	format!("{arch}-{}", std::env::consts::OS)
 }
 
 fn stem(file: &str) -> &str {
 	file.rfind('.').map_or(file, |d| &file[..d])
 }
 
-fn factory_presets(c: &'static Component) -> Vec<PresetEntry> {
-	c.presets().iter().enumerate().map(|(i, p)| PresetEntry::factory(cstr(p.name), i as i32)).collect()
+fn factory_presets(c: Component) -> Vec<PresetEntry> {
+	c.presets().iter().enumerate().map(|(i, p)| PresetEntry::factory(text(p.name), i as i32)).collect()
 }
 
 #[derive(Default)]
 pub struct Catalog {
 	engines: Vec<Engine>,
-	copies: u32,
+	/// the packages' images loaded in this process: each copy's file name, and its component
+	images: Vec<(String, Component)>,
 }
 
 impl Catalog {
@@ -121,7 +122,7 @@ impl Catalog {
 		self.engines.iter().map(Engine::info).collect()
 	}
 
-	/// the built-ins and the packages, again
+	/// the built-ins and the packages, again; the images' copies no package has any more removed
 	pub fn scan(&mut self, builtin_dir: &Path, user_dir: &Path) {
 		let mut out: Vec<Engine> = Vec::new();
 		// the built-ins: every component library in the folder, under its descriptor's title
@@ -144,16 +145,23 @@ impl Catalog {
 			out.push(e);
 		}
 		// the packages: <name>.awvapkg files (a ".tmp" being written is not one yet)
+		let mut copies = Vec::new();
 		for f in list_dir(user_dir, false) {
 			if f.is_empty() || f.starts_with('.') || !f.ends_with(".awvapkg") {
 				continue;
 			}
 			let source = f[..f.len() - 8].to_string();
 			let mut e = Engine { key: format!("package:{source}"), label: source.clone(), source, ..Default::default() };
-			self.add_package(&mut e, &user_dir.join(&f), &out);
+			self.add_package(&mut e, &user_dir.join(&f), &out, &mut copies);
 			out.push(e);
 		}
 		self.engines = out;
+		// (one a library still holds stays: Windows keeps a loaded library's file)
+		for f in list_dir(&images_dir(), false) {
+			if !copies.contains(&f) {
+				let _ = std::fs::remove_file(images_dir().join(f));
+			}
+		}
 	}
 
 	/// what the packages folder holds now (its files' names, sizes and times): a new value means a
@@ -164,7 +172,7 @@ impl Catalog {
 
 	/// one .awvapkg (app/README.md): its container checked, its manifest, this computer's image
 	/// copied out and loaded, its presets; e.error says why when refused
-	fn add_package(&mut self, e: &mut Engine, path: &Path, builtins: &[Engine]) {
+	fn add_package(&mut self, e: &mut Engine, path: &Path, builtins: &[Engine], copies: &mut Vec<String>) {
 		let Some(bytes) = read_file(path, 256 << 20) else {
 			e.error = "can't be read".into();
 			return;
@@ -219,8 +227,9 @@ impl Catalog {
 				e.error = format!("built for a different awva ({what}; this app needs {})", &pin[..pin.len().min(7)]);
 				return;
 			}
-			let Some(is) = package::find_section(p, KIND_IMAGE, Some(host_tag())) else {
-				e.error = format!("no image for this computer ({})", host_tag());
+			let tag = host_tag();
+			let Some(is) = package::find_section(p, KIND_IMAGE, Some(&tag)) else {
+				e.error = format!("no image for this computer ({tag})");
 				return;
 			};
 			if (is.size as usize) < MODULE_HEADER {
@@ -233,27 +242,40 @@ impl Catalog {
 				|| crc32(0, &img[..252]) != mh.header_crc
 				|| mh.reloc_count != 0
 				|| MODULE_HEADER as u64 + mh.image_size as u64 > is.size as u64
-				|| !field_is(&mh.arch, host_tag())
+				|| !field_is(&mh.arch, &tag)
 				|| mh.abi != NSC_ABI
 				|| crc32(0, &img[MODULE_HEADER..]) != mh.payload_crc
 			{
-				e.error = format!("image for {}: damaged or another ABI", host_tag());
+				e.error = format!("image for {tag}: damaged or another ABI");
 				return;
 			}
-			// copied out (a package can be written again while its engine plays) and loaded
-			let copy: PathBuf = cache_dir().join(format!("{}-{}-{}{LIBRARY_SUFFIX}", e.source, now_ns(), self.copies));
-			self.copies += 1;
-			if !write_file(&copy, &img[MODULE_HEADER..MODULE_HEADER + mh.image_size as usize]) {
-				e.error = "the image can't be copied out".into();
-				return;
-			}
-			match nsc::load(&copy) {
-				Ok(c) => e.c = Some(c),
-				Err(err) => {
-					e.error = err.text();
-					return;
+			// copied out (a package can be written again while its engine plays), named by its content,
+			// and loaded once for the process
+			let name = format!("{:08x}-{}{LIBRARY_SUFFIX}", mh.payload_crc, mh.image_size);
+			copies.push(name.clone());
+			let loaded = self.images.iter().find(|(n, _)| *n == name).map(|(_, c)| *c);
+			let c = match loaded {
+				Some(c) => c,
+				None => {
+					let copy: PathBuf = images_dir().join(&name);
+					let bytes = &img[MODULE_HEADER..MODULE_HEADER + mh.image_size as usize];
+					if read_file(&copy, bytes.len()).as_deref() != Some(bytes) && !write_file(&copy, bytes) {
+						e.error = "the image can't be copied out".into();
+						return;
+					}
+					match nsc::load(&copy) {
+						Ok(c) => {
+							self.images.push((name, c));
+							c
+						}
+						Err(err) => {
+							e.error = err.text();
+							return;
+						}
+					}
 				}
-			}
+			};
+			e.c = Some(c);
 			let c = e.comp();
 			if id != c.id() {
 				e.error = format!("the image is {}, the manifest says {id}", c.id());
@@ -271,23 +293,28 @@ impl Catalog {
 	}
 }
 
+/// where the packages' images are copied out to
+fn images_dir() -> PathBuf {
+	cache_dir().join("engines")
+}
+
 /// a package's presets (its kind-3 sections, in tag order), each checked by the component's own
 /// load_preset(); another engine's preset is listed as refused. A file that is one of the engine's
 /// factory presets (its title and every value: a package's image carries its presets/<id> files,
 /// which its factory presets are compiled from) is listed once, as the factory preset.
 fn add_presets(e: &mut Engine, files: &[(String, Vec<u8>)]) {
 	let c = e.comp();
-	let mut scratch: Option<Box<Instance>> = None;
-	let mut factory: Option<Box<Instance>> = None;
+	let mut scratch: Option<Instance> = None;
+	let mut factory: Option<Instance> = None;
 	for (tag, text) in files {
 		if scratch.is_none() {
-			let mut s = Instance::new(c);
-			if !s.init(48000) {
+			let s = Instance::new(c);
+			if !s.init(48000, MAX_VOICES.min(c.desc().max_voices)) {
 				return;
 			}
 			scratch = Some(s);
 		}
-		let s = scratch.as_mut().expect("made above");
+		let s = scratch.as_ref().expect("made above");
 		if let Err(why) = s.load_preset(text) {
 			e.refused.push(format!("{tag}: {why}"));
 			continue;
@@ -309,15 +336,15 @@ fn add_presets(e: &mut Engine, files: &[(String, Vec<u8>)]) {
 				continue;
 			}
 			if factory.is_none() {
-				let mut f = Instance::new(c);
-				if !f.init(48000) {
+				let f = Instance::new(c);
+				if !f.init(48000, MAX_VOICES.min(c.desc().max_voices)) {
 					break;
 				}
 				factory = Some(f);
 			}
-			let f = factory.as_mut().expect("made above");
+			let f = factory.as_ref().expect("made above");
 			f.set_preset(q.factory);
-			listed = (0..c.num_params()).all(|i| f.param(i) == s.param(i));
+			listed = f.values() == s.values();
 			if listed {
 				break;
 			}

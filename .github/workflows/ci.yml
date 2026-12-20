@@ -13,7 +13,7 @@
 # engine's app output against its CLAP's, bit for bit), the validators, their archive; the app (Rust:
 # its core and its UI on GPUI) checked, its tests and screenshots, its bundle, a smoke run of it, its
 # archive. The app's job also makes its installers (.msi, .dmg). A tag v<version> (the version must
-# be the plugins' and the app's) publishes the plugins' archives and the app's archives and
+# be awva's, the hosts' workspace's: Cargo.toml) publishes the plugins' archives and the app's archives and
 # installers as a GitHub release (job "release", ci/release.sh).
 # Plugin and app signing and notarization (one script, tools/sign.sh, which names the secrets) are
 # written in but off: SIGNING below, 'true' once the secrets exist (app/README.md, "Signing").
@@ -205,7 +205,7 @@ jobs:
         if: always()
         with:
           name: app-screens-${{ matrix.platform }}
-          path: app/target/screens/
+          path: target/screens/
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v6
         with:

@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //
-// The design tokens (design/tokens.json) as the app's Rust, the plugins' editor's Rust and the
-// plugins' test hosts' C++.
+// The design tokens (design/tokens.json) as Rust (awva-host's, for the app and the plugins' editor)
+// and as the plugins' test hosts' C++.
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -47,54 +47,17 @@ fn upper_first(s: &str) -> String {
 	c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
+/// the tokens as Rust (host/src/design/tokens.rs): the app's screen and the plugins' editor take
+/// them from awva-host, so their look has one source
 pub fn rust(t: &Tokens) -> String {
 	let colors = obj(&t["colors"], "colors");
 	let mut b = String::new();
 	b += "// GENERATED from app/design/tokens.json by app/awva-gen: do not edit.\n";
 	b += "// SPDX-FileCopyrightText: 2026 Sorbet AI\n";
 	b += "// SPDX-License-Identifier: Apache-2.0\n";
-	b += "use crate::theme::{Colors, TypeToken};\n\n";
-	for theme in ["light", "dark"] {
-		writeln!(b, "pub const {}: Colors = Colors {{", theme.to_uppercase()).unwrap();
-		for (k, v) in colors {
-			writeln!(b, "    {}: {},", snake(k), argb(obj(v, k)[theme].as_str().expect("a colour"))).unwrap();
-		}
-		writeln!(b, "    dark: {},", theme == "dark").unwrap();
-		b += "};\n\n";
-	}
-	for (k, v) in obj(&t["sizes"], "sizes") {
-		writeln!(b, "pub const {}: f32 = {};", screaming(k), rf(num(v))).unwrap();
-	}
-	b += "\n";
-	let ty = obj(&t["type"], "type");
-	writeln!(b, "pub const FAMILY: &str = {:?};", ty["family"].as_str().expect("a family")).unwrap();
-	for (k, v) in ty.iter().filter(|(_, v)| v.is_object()) {
-		let s = obj(v, k);
-		writeln!(
-			b,
-			"pub const {}: TypeToken = TypeToken {{ size: {}, line: {}, weight: {}, spacing: {} }};",
-			screaming(k),
-			rf(num(&s["size"])),
-			rf(num(&s["line"])),
-			s["weight"],
-			rf(num(&s["spacing"]))
-		)
-		.unwrap();
-	}
-	b
-}
-
-/// the plugins' editor's tokens (plugins/awva-plugin/src/editor/tokens.rs): its own types, the same
-/// values as the app's, and the editor's window sizes
-pub fn plugin_rust(t: &Tokens) -> String {
-	let colors = obj(&t["colors"], "colors");
-	let mut b = String::new();
-	b += "// GENERATED from app/design/tokens.json by app/awva-gen: do not edit.\n";
-	b += "// SPDX-FileCopyrightText: 2026 Sorbet AI\n";
-	b += "// SPDX-License-Identifier: Apache-2.0\n";
-	b += "//! The awva design tokens (app/DESIGN.md) for the plugins' editor; the app's theme has the same.\n\n";
+	b += "//! The awva design tokens (app/DESIGN.md): the app's screen's and the plugins' editor's.\n\n";
 	b += "/// a theme's colours, 0xAARRGGBB\n";
-	b += "#[derive(Clone, Copy, Debug, PartialEq)]\npub struct Colors {\n";
+	b += "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub struct Colors {\n";
 	for k in colors.keys() {
 		writeln!(b, "\tpub {}: u32,", snake(k)).unwrap();
 	}
@@ -120,7 +83,7 @@ pub fn plugin_rust(t: &Tokens) -> String {
 		writeln!(
 			b,
 			"pub const {}: TypeToken = TypeToken {{ size: {}, line: {}, weight: {}, spacing: {} }};",
-			screaming(&format!("type{}", upper_first(k))),
+			screaming(k),
 			rf(num(&s["size"])),
 			rf(num(&s["line"])),
 			s["weight"],

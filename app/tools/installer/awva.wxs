@@ -5,7 +5,7 @@
   The awva app's Windows installer (WiX 5: app/tools/package.sh builds it from the bundle,
   app/build/awva). Per user, no administrator rights: %LOCALAPPDATA%\Programs\awva and a Start menu
   shortcut; a newer version replaces an older one (the UpgradeCode stays the same for ever).
-  Defines: Version (app/Cargo.toml's), Bundle (the bundle's folder), Icon (the app's .ico).
+  Defines: Version (awva's: Cargo.toml), Bundle (the bundle's folder), Icon (the app's .ico).
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="awva" Manufacturer="Sorbet AI" Version="$(Version)" Language="1033"

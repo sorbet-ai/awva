@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 Sorbet AI
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "awva-host"
+description = "an awva component as its hosts have it (nsc.h): its descriptor, an instance played in 32-frame blocks, the parameters as people see them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+awva-component.workspace = true
+
+[dev-dependencies]
+awva-va = { path = "../rust/engines/va", features = ["pc"] }

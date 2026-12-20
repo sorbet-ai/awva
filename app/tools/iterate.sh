@@ -19,7 +19,7 @@
 #     --cli PATH       awva_app_cli, for the check, built on the app's commit (default: this
 #                      checkout's plugins/build/app/awva_app_cli; when it isn't built, it is built
 #                      here first if the engines have no uncommitted change: plugins/fetch_deps.sh,
-#                      plugins/build.sh cli)
+#                      plugins/build.sh app)
 #
 # What it does: builds awva's own package_<ENGINE> target from this checkout (its sdk, in build/
 # iterate, incremental: the first build compiles every engine once): the engine's package library
@@ -71,10 +71,10 @@ if [ -z "$cli" ]; then
   cli="$HERE/plugins/build/app/awva_app_cli$exe"
   if [ ! -x "$cli" ]; then
     [ -z "$(git -C "$awva" status --porcelain -- dsp sdk component presets)" ] ||
-      die "no $cli, and the engines have uncommitted changes: build it on the app's commit (plugins/build.sh cli), or give --cli"
-    echo "iterate: building the app's CLI (plugins/build.sh cli)"
+      die "no $cli, and the engines have uncommitted changes: build it on the app's commit (plugins/build.sh app), or give --cli"
+    echo "iterate: building the app's CLI (plugins/build.sh app)"
     "$HERE/plugins/fetch_deps.sh" > /dev/null
-    "$HERE/plugins/build.sh" cli > /dev/null || die "the app's CLI didn't build (plugins/build.sh cli)"
+    "$HERE/plugins/build.sh" app > /dev/null || die "the app's CLI didn't build (plugins/build.sh app)"
   fi
 fi
 [ -x "$cli" ] || die "no $cli"

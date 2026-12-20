@@ -174,19 +174,20 @@ impl Controller {
 		}
 	}
 
-	fn refused(&mut self, ok: bool) {
-		self.message = if ok { None } else { Some(self.core.last_error()) };
+	/// an action's outcome: why it was refused, shown, or nothing
+	fn refused(&mut self, r: Result<(), String>) {
+		self.message = r.err();
 	}
 
 	pub fn select_engine(&mut self, key: &str) {
-		let ok = self.core.select_engine(key);
-		self.refused(ok);
+		let r = self.core.select_engine(key);
+		self.refused(r);
 		self.sound = self.core.sound();
 	}
 
 	pub fn select_preset(&mut self, i: i32) {
-		let ok = self.core.select_preset(i);
-		self.refused(ok);
+		let r = self.core.select_preset(i);
+		self.refused(r);
 		// (the fixed core of the tests has no generation to follow)
 		self.sound = self.core.sound();
 	}
@@ -240,8 +241,8 @@ impl Controller {
 
 	/// shared (the default) or exclusive, with its buffer (-1 keeps it)
 	pub fn set_audio_mode(&mut self, mode: &str, frames: i32) {
-		let ok = self.core.set_audio_mode(mode, frames);
-		self.refused(ok);
+		let r = self.core.set_audio_mode(mode, frames);
+		self.refused(r);
 		self.audio = self.core.audio();
 		self.latency = self.core.latency();
 	}
@@ -252,16 +253,16 @@ impl Controller {
 
 	/// the output: a device's id, or "" the system's default
 	pub fn set_audio_device(&mut self, id: &str) {
-		let ok = self.core.set_audio_device(id);
-		self.refused(ok);
+		let r = self.core.set_audio_device(id);
+		self.refused(r);
 		self.audio = self.core.audio();
 		self.latency = self.core.latency();
 		self.status = self.core.status();
 	}
 
 	pub fn restart_audio(&mut self) {
-		let ok = self.core.audio_restart();
-		self.refused(ok);
+		let r = self.core.audio_restart();
+		self.refused(r);
 		self.audio = self.core.audio();
 	}
 }

@@ -21,10 +21,12 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use awva_core::awva_host::abi::NSC_ABI;
+use awva_core::awva_host::paths::cache_dir;
+use awva_core::awva_host::{Component, text};
 use awva_core::catalog::{AWVA_COMMIT, Catalog, host_tag};
 use awva_core::instance::Instance;
-use awva_core::json::jstr;
-use awva_core::nsc::{self, Component, NSC_ABI};
+use awva_core::nsc;
 use awva_core::offline::mpe_controller_performance;
 use awva_core::package::{self, KIND_IMAGE, KIND_MANIFEST, KIND_PRESET, MODULE_MAGIC, ModuleHeader, crc32, put_field};
 use awva_core::platform::{LIBRARY_SUFFIX, read_file, write_file};
@@ -41,7 +43,7 @@ fn builtin() -> PathBuf {
 	}
 }
 
-fn engine(id: &str) -> &'static Component {
+fn engine(id: &str) -> Component {
 	let p = builtin().join(format!("{id}{LIBRARY_SUFFIX}"));
 	nsc::load(&p).unwrap_or_else(|e| panic!("{}: {} (plugins/build.sh app, or AWVA_BUILTIN)", p.display(), e.text()))
 }
@@ -269,7 +271,7 @@ fn write_awvapkg(out: &Path, manifest: &str, images: &[(&str, &Path)], presets: 
 		put_field(&mut h.arch, tag);
 		put_field(&mut h.toolchain, "core_checks");
 		put_field(&mut h.id, c.id());
-		put_field(&mut h.uid, nsc::cstr(d.uid));
+		put_field(&mut h.uid, text(d.uid));
 		put_field(&mut h.version, c.version());
 		h.payload_crc = crc32(0, &lib);
 		h.header_crc = h.crc();
@@ -284,13 +286,8 @@ fn write_awvapkg(out: &Path, manifest: &str, images: &[(&str, &Path)], presets: 
 }
 
 fn manifest(label: &str, id: &str, awva: &str, image: bool) -> String {
-	format!(
-		"{{\"format\": \"awva-package/2\", \"label\": {}, \"id\": {}, \"awva\": {}, \"abi\": {NSC_ABI}, \"images\": [{}]}}",
-		jstr(label),
-		jstr(id),
-		jstr(awva),
-		if image { jstr(host_tag()) } else { String::new() }
-	)
+	let images = if image { vec![host_tag()] } else { Vec::new() };
+	serde_json::json!({"format": "awva-package/2", "label": label, "id": id, "awva": awva, "abi": NSC_ABI, "images": images}).to_string()
 }
 
 fn package_checks(builtin: &Path, scratch: &Path) {
@@ -303,16 +300,18 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 	let mut inst = Instance::new(c);
 	inst.init(48000);
 	inst.set_param(0, c.params()[0].min);
-	let preset = inst.save_preset("Package Sound");
+	let preset = String::from_utf8(inst.save_preset("Package Sound")).expect("text");
 	inst.set_preset(0);
-	let factory0 = inst.save_preset(nsc::cstr(c.presets()[0].name));
+	let factory0 = String::from_utf8(inst.save_preset(text(c.presets()[0].name))).expect("text");
 	let pin = AWVA_COMMIT;
 	let lib = lib.as_path();
+	let tag = host_tag();
+	let tag = tag.as_str();
 	// a library package: the built-in va as a package, its preset and another engine's
 	write_awvapkg(
 		&root.join("va-test.awvapkg"),
 		&manifest("va test (fit)", "va", &pin[..7], true),
-		&[(host_tag(), lib)],
+		&[(tag, lib)],
 		&[
 			("00-factory", &factory0),
 			("01-package-sound", &preset),
@@ -324,7 +323,7 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 	write_awvapkg(&root.join("va-fit.awvapkg"), &manifest("va fit v1", "va", "", false), &[], &[("01-fit", &preset)]);
 	write_awvapkg(&root.join("va-zfit.awvapkg"), &manifest("va fit v2", "va", "", false), &[], &[("01-fit", &preset)]);
 	// refused ones
-	write_awvapkg(&root.join("broken-base.awvapkg"), &manifest("old base", "va", "1726a05", true), &[(host_tag(), lib)], &[]);
+	write_awvapkg(&root.join("broken-base.awvapkg"), &manifest("old base", "va", "1726a05", true), &[(tag, lib)], &[]);
 	write_awvapkg(
 		&root.join("broken-target.awvapkg"),
 		&manifest("another computer", "va", pin, true),
@@ -332,20 +331,24 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 		&[],
 	);
 	write_awvapkg(&root.join("broken-engine.awvapkg"), &manifest("no engine", "nosuchengine", "", false), &[], &[("01-fit", &preset)]);
-	write_awvapkg(&root.join("broken-crc.awvapkg"), &manifest("damaged", "va", pin, true), &[(host_tag(), lib)], &[]);
+	write_awvapkg(&root.join("broken-crc.awvapkg"), &manifest("damaged", "va", pin, true), &[(tag, lib)], &[]);
 	let mut b = read_file(&root.join("broken-crc.awvapkg"), 64 << 20).expect("written");
 	let mid = b.len() / 2;
 	b[mid] ^= 0x5a; // (a byte of the image)
 	write_file(&root.join("broken-crc.awvapkg"), &b);
 	write_file(&root.join("broken-format.awvapkg"), b"{\"format\": \"awva-package/1\"}");
 
+	// (a copy of an image no package has any more: removed by the scan)
+	let images = cache_dir().join("engines");
+	let stale = images.join(format!("00000000-0{LIBRARY_SUFFIX}"));
+	assert!(write_file(&stale, b"an old image"));
 	let mut cat = Catalog::default();
 	cat.scan(builtin, &root);
 	let va = cat.find("builtin:va").expect("the built-in va");
 	assert!(va.ok && va.label == "built in", "the built-in va is listed, built in");
 	let pa = cat.find("package:va-test").expect("the package");
 	assert!(
-		pa.ok && pa.label == "va test (fit)" && !std::ptr::eq(pa.comp(), va.comp()),
+		pa.ok && pa.label == "va test (fit)" && pa.comp() != va.comp(),
 		"an .awvapkg's image for this computer loads from its own copy, under its label: {}",
 		pa.error
 	);
@@ -357,12 +360,12 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 	);
 	let pb = cat.find("package:va-fit").expect("listed");
 	assert!(
-		pb.ok && std::ptr::eq(pb.comp(), va.comp()) && pb.presets.len() == 1 && pb.label == "va fit v1",
+		pb.ok && pb.comp() == va.comp() && pb.presets.len() == 1 && pb.label == "va fit v1",
 		"a presets-only package plays the built-in engine with its presets"
 	);
 	let pz = cat.find("package:va-zfit").expect("listed");
 	assert!(
-		pz.ok && std::ptr::eq(pz.comp(), va.comp()) && pz.presets.len() == 1,
+		pz.ok && pz.comp() == va.comp() && pz.presets.len() == 1,
 		"a presets-only package after a library package of its engine binds to the built-in"
 	);
 	let e = cat.find("package:broken-base").expect("listed");
@@ -377,16 +380,24 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 		println!("ok   packages: {k} is refused: {}", e.error);
 	}
 	assert_eq!(cat.infos().len(), cat.engines().len());
+	// a rescan: the package's library is the one loaded, from the one copy of its image
+	let lib_bytes = read_file(lib, 64 << 20).expect("the library");
+	let copy = images.join(format!("{:08x}-{}{LIBRARY_SUFFIX}", crc32(0, &lib_bytes), lib_bytes.len()));
+	let (before, after_copy) = (pa.comp(), read_file(&copy, 64 << 20));
+	cat.scan(builtin, &root);
+	assert!(
+		cat.find("package:va-test").is_some_and(|p| p.ok && p.comp() == before)
+			&& after_copy.as_deref() == Some(lib_bytes.as_slice())
+			&& !stale.exists(),
+		"a rescan reuses the package's library, its image copied once by its content; an old copy is removed"
+	);
 
 	// the core on this folder: the package plays, its preset selects
 	let mut core = start(serde_json::json!({"no_audio": true, "midi": false, "settings": "", "builtin_dir": builtin, "engines_dir": root}));
 	assert!(core.select_engine("package:va-fit").is_ok(), "the core plays a presets-only package");
 	let s = core.sound().expect("a sound");
 	assert!(s.preset == 0 && !s.heroes.is_empty(), "the sound: its preset and heroes");
-	assert!(
-		core.select_engine("package:broken-engine").is_err() && !core.last_error().is_empty(),
-		"a refused package can't be played, and says why"
-	);
+	assert!(core.select_engine("package:broken-engine").is_err_and(|e| !e.is_empty()), "a refused package can't be played, and says why");
 
 	// a package written while the core runs: listed at the next refresh, by itself; one being
 	// written (<name>.awvapkg.tmp) never

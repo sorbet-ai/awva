@@ -4,12 +4,13 @@
 # The awva plugins: every awva engine component (awva/component, nsc.h) as a CLAP, and through
 # clap-wrapper (Sorbet AI's fork, the submodule third_party/clap-wrapper: docs/forked_dependencies.md)
 # as a VST3 (Windows, macOS, Linux) and an AUv2 (macOS), all from the one generic plugin in Rust
-# (awva-plugin/, this directory's Cargo workspace: clack for CLAP, its editor on baseview and
-# tiny-skia), on the engines of this repository (its rust/, sdk/, component/ and presets/): an engine
+# (awva-plugin/, in the hosts' Cargo workspace, ../Cargo.toml: clack for CLAP, its editor on baseview
+# and tiny-skia), on the engines of this repository (its rust/, sdk/, component/ and presets/): an engine
 # change is in the plugins' next build.
 #
 #   awva_plugin_cargo      cargo: each engine's plugin as a static library with its clap_entry
-#                          (awva-plugin's example awva_plugin_<engine>), and editor_shot
+#                          (awva-plugin's example awva_plugin_<engine>, the profile "plugin" of the
+#                          hosts' workspace: ../Cargo.toml), and editor_shot
 #   awva_<engine>_clap     awva_<engine>.clap
 #   awva_<engine>_vst3     awva_<engine>.vst3
 #   awva_<engine>_auv2     awva_<engine>.component (macOS)
@@ -27,7 +28,11 @@ cmake_minimum_required(VERSION 3.25)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>") # one runtime with clap-wrapper's
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "universal")
 set(CMAKE_OSX_DEPLOYMENT_TARGET 11.0 CACHE STRING "")
-project(awva_plugins VERSION 0.1.0 LANGUAGES C CXX)
+# the version: awva's one (the hosts' workspace, ../Cargo.toml: the plugins', the app's, the release tag's)
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../Cargo.toml" _v REGEX "^version = \"[0-9.]+\"$" LIMIT_COUNT 1)
+string(REGEX REPLACE "^version = \"([0-9.]+)\"$" "\\1" AWVA_HOSTS_VERSION "${_v}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../Cargo.toml")
+project(awva_plugins VERSION ${AWVA_HOSTS_VERSION} LANGUAGES C CXX)
 if(APPLE)
   enable_language(OBJC OBJCXX)
 endif()
@@ -36,22 +41,16 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-# awva: this repository. AWVA_COMMIT_FULL: its commit at the configure (the app's packages must be
-# built on it; "unknown" without git)
+# awva: this repository. The components' version and the packages' awva commit are git's at the
+# configure (component/CMakeLists.txt, awva_rust_version): configured again at the next build after
+# a commit or a checkout (HEAD's reflog changes)
 cmake_path(GET CMAKE_CURRENT_SOURCE_DIR PARENT_PATH AWVA_DIR)
-set(AWVA_COMMIT_FULL "unknown")
 find_package(Git QUIET)
 if(GIT_FOUND)
-  execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${AWVA_DIR}" rev-parse HEAD OUTPUT_VARIABLE _head
-    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE _rc)
-  if(_rc EQUAL 0 AND _head MATCHES "^[0-9a-f]+$")
-    set(AWVA_COMMIT_FULL "${_head}")
-    # (configured again at the next build after a commit or a checkout: HEAD's reflog changes)
-    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${AWVA_DIR}" rev-parse --path-format=absolute --git-path logs/HEAD
-      OUTPUT_VARIABLE _log OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-    if(_log AND EXISTS "${_log}")
-      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_log}")
-    endif()
+  execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${AWVA_DIR}" rev-parse --path-format=absolute --git-path logs/HEAD
+    OUTPUT_VARIABLE _log OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  if(_log AND EXISTS "${_log}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_log}")
   endif()
 endif()
 set(CLAP_SDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/deps/clap-1.2.10" CACHE PATH "")
@@ -80,7 +79,7 @@ set(CLAP_WRAPPER_DOWNLOAD_DEPENDENCIES FALSE)
 add_subdirectory("${CLAP_WRAPPER_DIR}" clap-wrapper)
 
 # --- the plugin in Rust (awva-plugin): every engine's static library, built by cargo -----------------------
-# (the pinned Rust of rust-toolchain.toml; the build's target: this PC's, both of a macOS universal
+# (the pinned Rust of ../rust-toolchain.toml; the build's target: this PC's, both of a macOS universal
 # build, joined by lipo; the components' version, as awva_rust_library's: AWVA_VERSION)
 awva_rust_triples(_triples)
 awva_rust_version(_awva_version)
@@ -122,17 +121,17 @@ set(AWVA_CARGO_JOBS 4 CACHE STRING "cargo's parallel jobs")
 set(_cargo_cmds "")
 set(_cargo_out "")
 foreach(_t IN LISTS _triples)
-  list(APPEND _cargo_cmds COMMAND "${CMAKE_COMMAND}" -E env ${_env} "${AWVA_CARGO}" build --quiet --release --locked -p awva-plugin
+  list(APPEND _cargo_cmds COMMAND "${CMAKE_COMMAND}" -E env ${_env} "${AWVA_CARGO}" build --quiet --profile plugin --locked -p awva-plugin
     --examples --target ${_t} --target-dir "${_ptdir}" -j ${AWVA_CARGO_JOBS})
 endforeach()
 list(GET _triples 0 _t0)
-set(AWVA_EDITOR_SHOT "${_ptdir}/${_t0}/release/examples/editor_shot${_exe}")
+set(AWVA_EDITOR_SHOT "${_ptdir}/${_t0}/plugin/examples/editor_shot${_exe}")
 list(APPEND _cargo_out "${AWVA_EDITOR_SHOT}")
 foreach(v IN LISTS AWVA_PLUGIN_RUST)
   set(_n "${_lib_pre}awva_plugin_${v}${_lib_suf}")
   set(_libs "")
   foreach(_t IN LISTS _triples)
-    list(APPEND _libs "${_ptdir}/${_t}/release/examples/${_n}")
+    list(APPEND _libs "${_ptdir}/${_t}/plugin/examples/${_n}")
   endforeach()
   list(LENGTH _libs _nl)
   if(_nl GREATER 1)

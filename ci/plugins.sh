@@ -6,10 +6,10 @@
 # engines, and the app's core against them (the app's UI, bundle and archive: job "app", ci/app.sh).
 #   1. The dependencies and the validators (plugins/fetch_deps.sh --validators: the submodules, the
 #      SDKs, clap-validator built from its fork's source, pluginval).
-#   2. The plugin in Rust (plugins/awva-plugin, the pinned Rust of plugins/rust-toolchain.toml):
-#      rustfmt, clippy, its tests; its third-party licences (tools/notices.sh plugins: cargo-about over
-#      plugins/Cargo.lock): every crate's licence known and accepted (tools/licences/about.toml), the
-#      notices for the archive.
+#   2. The plugin in Rust (plugins/awva-plugin and awva-host, host/: the hosts' workspace, its pinned
+#      Rust: rust-toolchain.toml): rustfmt, clippy, their tests; the plugins' third-party licences
+#      (tools/notices.sh plugins: cargo-about over the plugin's crates in Cargo.lock): every crate's
+#      licence known and accepted (tools/licences/about.toml), the notices for the archive.
 #   3. Every engine as CLAP, VST3 and (macOS) AU, and the app's core (plugins/build.sh build).
 #   4. The bit-identity proofs (ctest -L plugin; the editor's screenshots and host test among them),
 #      the CPU load and latency table with its check (awva_bench), and the app's core checks (ctest
@@ -52,14 +52,14 @@ echo "::group::dependencies"
 plugins/fetch_deps.sh --validators
 echo "::endgroup::"
 
-echo "::group::the plugin in Rust (rustfmt, clippy, its tests)"
+echo "::group::the plugin in Rust (rustfmt, clippy, its tests and awva-host's)"
 (
-  cd plugins
-  rustup toolchain install # (the pinned one, plugins/rust-toolchain.toml)
+  cd plugins # (its .cargo/config.toml: the static C runtime on Windows, as CMakeLists.txt builds it)
+  rustup toolchain install # (the pinned one, rust-toolchain.toml)
   cargo --version
-  cargo fmt --check
-  cargo clippy --workspace --all-targets --locked -j "$jobs" -- -D warnings
-  cargo test --workspace --locked -j "$jobs"
+  cargo fmt --all --check
+  cargo clippy -p awva-host -p awva-plugin --all-targets --locked -j "$jobs" -- -D warnings
+  cargo test -p awva-host -p awva-plugin --locked -j "$jobs"
 )
 echo "::endgroup::"
 echo "::group::the third-party licences (cargo about: every crate's licence known and accepted)"

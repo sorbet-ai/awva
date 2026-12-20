@@ -6,8 +6,8 @@
 //   core.rs        the core as the screen sees it ([`core::Backend`]; [`fake`] a fixed one for the tests)
 //   controller.rs  what the screen shows, read from the core
 //   screen/        the one screen: header (the window's bar), the sound, footer, settings
-//   theme.rs       the design tokens (DESIGN.md; tokens.rs generated from design/tokens.json)
-//   icons.rs       the UI's icons and the parameters' (param_icons.rs generated from assets/icons)
+//   theme.rs       the design tokens (DESIGN.md; awva-host's design, generated from design/tokens.json)
+//   icons.rs       the UI's icons and the parameters' (awva-host's design, from assets/icons)
 //   widgets.rs     the knob, the ribbons, the level: their painting and figures
 use std::borrow::Cow;
 
@@ -17,13 +17,8 @@ pub mod controller;
 pub mod core;
 pub mod fake;
 pub mod icons;
-#[rustfmt::skip]
-mod param_icons;
 pub mod screen;
 pub mod theme;
-#[rustfmt::skip]
-#[allow(dead_code)]
-mod tokens;
 pub mod widgets;
 
 /// the window's size at the start and its least (DESIGN.md, "Windows")

@@ -12,9 +12,9 @@
 # shellcheck source=ci/lib.sh
 . "$(dirname "$0")/lib.sh"
 need git
-paths=(plugins app dsp sdk component presets assets rust tools/harness tools/licences tools/notices.sh tools/pinned.sh
-  tools/sign.sh third_party .gitmodules ci/lib.sh ci/plugins.sh
-  ci/app.sh ci/plugins-linux.Dockerfile .github/workflows)
+paths=(plugins app host Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml dsp sdk component presets assets rust
+  tools/harness tools/licences tools/notices.sh tools/pinned.sh tools/sign.sh tools/version.sh third_party .gitmodules ci/lib.sh
+  ci/plugins.sh ci/app.sh ci/plugins-linux.Dockerfile .github/workflows)
 base="${1:-}"
 case "$base" in "" | 0000000000000000000000000000000000000000) base="" ;; esac
 if [ -n "$base" ] && ! git cat-file -e "$base^{commit}" 2> /dev/null; then base=""; fi

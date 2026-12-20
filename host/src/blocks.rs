@@ -1,0 +1,151 @@
+// SPDX-FileCopyrightText: 2026 Sorbet AI
+// SPDX-License-Identifier: Apache-2.0
+//! An instance's time, as every awva host plays it: UMP events queued at absolute frames (counted
+//! from the instance's start), a 32-frame block rendered when its first frame is due with every
+//! event of its frames, and the blocks played out at any host buffer size. An event that comes after
+//! its block was rendered (a host buffer ending inside a block) goes to the next block at its
+//! negative frame (a late event, nsc.h), so the component takes it at its own 2 ms step: any buffer
+//! size gives the same samples, at any rate. Subnormal samples go out as zero.
+use awva_component::abi::{NSC_BLOCK, NscEvent};
+
+/// the events a queue holds (more ahead of the audio are dropped), and a block takes at most
+const QUEUE: usize = 4096;
+const BLOCK_EVENTS: usize = 1024;
+
+#[derive(Clone, Copy)]
+struct Ev {
+	frame: u64,
+	w: [u32; 4],
+	note_id: i32,
+}
+
+/// The blocks of one instance: the events waiting for theirs, and the block playing
+pub struct Blocks {
+	blocks: u64,
+	pos: usize, // the next frame of buf to play (NSC_BLOCK: render one)
+	buf: [[f32; NSC_BLOCK]; 2],
+	queue: Box<[Ev]>, // a ring, in time order
+	head: usize,
+	count: usize,
+	block_ev: Box<[NscEvent]>,
+}
+
+impl Default for Blocks {
+	fn default() -> Self {
+		Blocks {
+			blocks: 0,
+			pos: NSC_BLOCK,
+			buf: [[0.0; NSC_BLOCK]; 2],
+			queue: vec![Ev { frame: 0, w: [0; 4], note_id: -1 }; QUEUE].into_boxed_slice(),
+			head: 0,
+			count: 0,
+			block_ev: vec![NscEvent { frame: 0, note_id: -1, words: [0; 4] }; BLOCK_EVENTS].into_boxed_slice(),
+		}
+	}
+}
+
+/// a subnormal sample as zero, its sign kept: hosts and validators reject subnormals, and they are
+/// below anything audible (the engine's own arithmetic is left as it is: nsc.h)
+pub fn flush(x: f32) -> f32 {
+	if x != 0.0 && x.abs() < f32::MIN_POSITIVE { 0.0f32.copysign(x) } else { x }
+}
+
+impl Blocks {
+	/// from the instance's start again (frame 0), nothing queued
+	pub fn clear(&mut self) {
+		self.blocks = 0;
+		self.pos = NSC_BLOCK;
+		self.head = 0;
+		self.count = 0;
+	}
+	/// the events queued dropped (a panic)
+	pub fn drop_events(&mut self) {
+		self.count = 0;
+	}
+	/// the absolute frame of the next sample out
+	pub fn frame(&self) -> u64 {
+		self.blocks * NSC_BLOCK as u64 - (NSC_BLOCK - self.pos) as u64
+	}
+	/// an event at an absolute frame (events in time order), with its note id (nsc_event.note_id;
+	/// -1 none); 4096 ahead of the audio: dropped
+	pub fn push(&mut self, frame: u64, w: [u32; 4], note_id: i32) {
+		if self.count == QUEUE {
+			return;
+		}
+		self.queue[(self.head + self.count) % QUEUE] = Ev { frame, w, note_id };
+		self.count += 1;
+	}
+	/// the next l.len() frames into l and r (the same length). A block is rendered by
+	/// `render(i, block, events, out)` when its first frame is due, at frame i of l: block its index
+	/// since the start, events its events (frames -31 .. 31: before 0 a late one), out its two channels.
+	pub fn play(&mut self, l: &mut [f32], r: &mut [f32], mut render: impl FnMut(usize, u64, &[NscEvent], &mut [[f32; NSC_BLOCK]; 2])) {
+		for (i, (l, r)) in l.iter_mut().zip(r.iter_mut()).enumerate() {
+			if self.pos == NSC_BLOCK {
+				let n = self.take_block_events();
+				render(i, self.blocks, &self.block_ev[..n], &mut self.buf);
+				self.blocks += 1;
+				self.pos = 0;
+			}
+			*l = flush(self.buf[0][self.pos]);
+			*r = flush(self.buf[1][self.pos]);
+			self.pos += 1;
+		}
+	}
+	/// the queued events before the next block's end, into block_ev: how many
+	fn take_block_events(&mut self) -> usize {
+		let b0 = self.blocks * NSC_BLOCK as u64;
+		let mut n = 0;
+		while self.count > 0 && n < BLOCK_EVENTS {
+			let e = self.queue[self.head];
+			if e.frame >= b0 + NSC_BLOCK as u64 {
+				break;
+			}
+			// (an event that came after its block was rendered: before this block, a late event)
+			self.block_ev[n] = NscEvent { frame: (e.frame as i64 - b0 as i64) as i32, note_id: e.note_id, words: e.w };
+			n += 1;
+			self.head = (self.head + 1) % QUEUE;
+			self.count -= 1;
+		}
+		n
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// a block's events, as the render call is given them: (block, frame in it)
+	fn blocks_seen(buffers: &[usize], events: &[u64]) -> Vec<(u64, i32)> {
+		let mut b = Blocks::default();
+		let mut seen = Vec::new();
+		let (mut at, mut k) = (0u64, 0);
+		for &n in buffers {
+			// (the events of this buffer, queued before it plays, as a host gives them)
+			while k < events.len() && events[k] < at + n as u64 {
+				b.push(events[k], [0x2090_4000, 0, 0, 0], -1);
+				k += 1;
+			}
+			let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
+			b.play(&mut l, &mut r, |_, block, ev, _| seen.extend(ev.iter().map(|e| (block, e.frame))));
+			at += n as u64;
+			assert_eq!(b.frame(), at);
+		}
+		seen
+	}
+
+	#[test]
+	fn an_event_plays_in_its_block_or_late_in_the_next() {
+		// one buffer: every event in its own block
+		assert_eq!(blocks_seen(&[128], &[0, 31, 32, 70]), [(0, 0), (0, 31), (1, 0), (2, 6)]);
+		// buffers of 40 frames: block 1 (frames 32 .. 63) is rendered at frame 32, in the first buffer,
+		// before the events of frames 40 .. 63 come: they go to block 2, late
+		assert_eq!(blocks_seen(&[40, 40, 48], &[0, 31, 35, 45, 70]), [(0, 0), (0, 31), (1, 3), (2, -19), (2, 6)]);
+	}
+
+	#[test]
+	fn subnormals_go_out_as_zero() {
+		assert_eq!(flush(1e-40).to_bits(), 0.0f32.to_bits());
+		assert_eq!(flush(-1e-40).to_bits(), (-0.0f32).to_bits());
+		assert_eq!(flush(0.5), 0.5);
+	}
+}

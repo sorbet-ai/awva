@@ -125,19 +125,23 @@ impl Backend for FakeBackend {
 		s.calls.push("rescan".into());
 		s.catalog.len() as i32
 	}
-	fn select_engine(&mut self, key: &str) -> bool {
+	fn select_engine(&mut self, key: &str) -> Result<(), String> {
 		let mut s = self.0.borrow_mut();
 		s.calls.push(format!("engine {key}"));
-		s.catalog.iter().any(|e| e.key == key && e.ok)
+		match s.catalog.iter().find(|e| e.key == key) {
+			Some(e) if e.ok => Ok(()),
+			Some(e) => Err(e.error.clone()),
+			None => Err(format!("no such engine: {key}")),
+		}
 	}
 	fn sound(&mut self) -> Option<Sound> {
 		Some(self.0.borrow().sound.clone())
 	}
-	fn select_preset(&mut self, index: i32) -> bool {
+	fn select_preset(&mut self, index: i32) -> Result<(), String> {
 		let mut s = self.0.borrow_mut();
 		s.calls.push(format!("preset {index}"));
 		s.sound.preset = index;
-		true
+		Ok(())
 	}
 	fn set_param(&mut self, index: usize, value: f64) {
 		let mut s = self.0.borrow_mut();
@@ -190,24 +194,24 @@ impl Backend for FakeBackend {
 			..Default::default()
 		}
 	}
-	fn audio_restart(&mut self) -> bool {
-		true
+	fn audio_restart(&mut self) -> Result<(), String> {
+		Ok(())
 	}
-	fn set_audio_mode(&mut self, mode: &str, frames: i32) -> bool {
+	fn set_audio_mode(&mut self, mode: &str, frames: i32) -> Result<(), String> {
 		let mut s = self.0.borrow_mut();
 		s.calls.push(format!("audio {mode} {frames}"));
 		s.mode = mode.into();
-		true
+		Ok(())
 	}
 	fn audio_devices(&mut self) -> Vec<OutputDeviceInfo> {
 		self.0.borrow().outputs.clone()
 	}
-	fn set_audio_device(&mut self, id: &str) -> bool {
+	fn set_audio_device(&mut self, id: &str) -> Result<(), String> {
 		let mut s = self.0.borrow_mut();
 		s.calls.push(format!("output {id}"));
 		s.chosen = id.into();
 		s.device = s.outputs.iter().find(|d| d.id == id).unwrap_or(&s.outputs[0]).name.clone();
-		true
+		Ok(())
 	}
 	fn latency(&mut self) -> LatencyInfo {
 		LatencyInfo {
@@ -232,9 +236,6 @@ impl Backend for FakeBackend {
 	}
 	fn set_setting(&mut self, key: &str, value: &str) {
 		self.0.borrow_mut().settings.insert(key.into(), value.into());
-	}
-	fn last_error(&mut self) -> String {
-		String::new()
 	}
 	fn stop(&mut self) {}
 }

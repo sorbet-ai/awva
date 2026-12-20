@@ -22,7 +22,7 @@ notices="$B/THIRD-PARTY-NOTICES.txt"
 [ -s "$notices" ] || { echo "package.sh: no $notices (tools/notices.sh plugins makes it)" >&2; exit 1; }
 sign="$ROOT/tools/sign.sh"
 "$sign" check >&2
-version="$(sed -n 's/^project(awva_plugins VERSION \([0-9.]*\).*/\1/p' "$HERE/CMakeLists.txt")"
+version="$("$HERE/../tools/version.sh")"
 name="awva-plugins-$version-$platform"
 out="$ROOT/dist/$name"
 rm -rf "$out" "$out.zip"
