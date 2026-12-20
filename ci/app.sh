@@ -14,7 +14,8 @@
 #      current (awva-gen); the UI's side of the core (tests/core.rs: the null sink, no MIDI); the screen
 #      against a fixed core (tests/screens.rs): the screenshots against their goldens
 #      (app/awva-app/tests/goldens/<os>/; all of them into target/screens/<os>/), every window size
-#      and state, the keys, the pointer.
+#      and state, the keys, the pointer. awva-host builds without ioquay (cargo tree), and its
+#      example catalog_render plays every built-in engine offline.
 #   3. The third-party licences (tools/notices.sh app: cargo-about over the app's crates in
 #      Cargo.lock): every crate's licence known and accepted (tools/licences/about.toml), the notices
 #      for the bundle.
@@ -67,6 +68,20 @@ cargo clippy "${app[@]}" --all-targets --locked -j "$jobs" -- -D warnings
 echo "::endgroup::"
 echo "::group::tests (the core's checks, the generated files, the UI's side of the core, the screen and its screenshots)"
 cargo test "${app[@]}" --release --locked -j "$jobs"
+echo "::endgroup::"
+
+echo "::group::the engines without the devices: awva-host alone (no ioquay), its example catalog_render"
+# rendering engines offline builds awva-host only: no ioquay (miniaudio, the Windows MIDI SDK)
+deps="$(cargo tree -p awva-host -e normal --locked)"
+if grep -q ioquay-sys <<< "$deps"; then echo "awva-host depends on ioquay-sys: $deps" >&2; exit 1; fi
+# every built-in engine, from its library, played offline through awva-host's public API: a line
+# each with its peak, as many lines as libraries in the folder, each one sounding
+out="$(cargo run -q -p awva-host --example catalog_render --locked -j "$jobs" -- "$AWVA_BUILTIN")"
+echo "$out"
+case "$platform" in windows-x64) lib=dll ;; macos-universal) lib=dylib ;; *) lib=so ;; esac
+n="$(find "$AWVA_BUILTIN" -maxdepth 1 -name "*.$lib" | wc -l)"
+awk -v n="$n" '/ peak [0-9.]+$/ && $NF + 0 > 0 { ok++ } END { exit !(n > 0 && NR == n && ok == n) }' <<< "$out" ||
+  { echo "catalog_render: not one sounding line for each of the $n engine libraries" >&2; exit 1; }
 echo "::endgroup::"
 
 echo "::group::the third-party licences (cargo about: every crate's licence known and accepted)"
