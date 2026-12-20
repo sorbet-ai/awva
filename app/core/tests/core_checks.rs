@@ -23,6 +23,7 @@
 //     on; no restart counted as an xrun
 //   - the controller's MPE setup kept over a Panic and a rate change
 //   - a MIDI ring that overflows leaves no note hanging
+//   - the sound kept between starts: its preset by name; an engine gone at the start not forgotten
 // The core is one per process: the checks that start it run in order, in one test.
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -772,6 +773,48 @@ fn overflow_checks(builtin: &Path, scratch: &Path) {
 	core.stop();
 }
 
+/// the sound kept between starts: its preset by name (a preset added before it in the list doesn't
+/// move it); an engine not playable at the start (its package gone) plays the first engine, and the
+/// settings keep the one chosen
+fn saved_sound_checks(builtin: &Path, scratch: &Path) {
+	let root = scratch.join("saved");
+	std::fs::create_dir_all(&root).expect("a folder");
+	let settings = scratch.join("saved-settings.json");
+	let _ = std::fs::remove_file(&settings);
+	let c = engine("va");
+	let mut inst = Instance::new(c, 48000).expect("48 kHz");
+	inst.set_param(0, c.params()[0].min);
+	let alpha = String::from_utf8(inst.save_preset("Alpha")).expect("text");
+	inst.set_param(0, c.params()[0].max);
+	let beta = String::from_utf8(inst.save_preset("Beta")).expect("text");
+	let o = serde_json::json!({"no_audio": true, "midi": false, "settings": settings, "builtin_dir": builtin, "engines_dir": root});
+	write_awvapkg(&root.join("pk.awvapkg"), &manifest("pk", "va", ""), &[], &[("02-beta", &beta)]);
+	let mut core = start(o.clone());
+	core.select_engine("package:pk").expect("the package plays");
+	core.select_preset(0).expect("Beta");
+	core.stop();
+	write_awvapkg(&root.join("pk.awvapkg"), &manifest("pk", "va", ""), &[], &[("01-alpha", &alpha), ("02-beta", &beta)]);
+	let mut core = start(o.clone());
+	let s = core.sound().expect("a sound");
+	let name = usize::try_from(s.preset).ok().and_then(|i| s.presets.get(i)).map(|p| p.name.clone());
+	core.stop();
+	assert!(
+		s.engine.key == "package:pk" && name.as_deref() == Some("Beta"),
+		"the preset kept by name, a preset added before it: {} {name:?}",
+		s.engine.key
+	);
+	std::fs::remove_file(root.join("pk.awvapkg")).expect("removed");
+	let mut core = start(o);
+	let s = core.sound().expect("the first engine plays");
+	core.stop();
+	let kept = Settings::read(&settings);
+	assert!(
+		s.engine.key != "package:pk" && kept.engine == "package:pk",
+		"its package gone at the start: another engine plays, the one chosen kept: {} {kept:?}",
+		s.engine.key
+	);
+}
+
 /// an audio thread that isn't taking commands (an endpoint waking every 10 s at most), its command
 /// ring filled: an engine chosen then is refused, and the sound is still the engine playing (its
 /// instance alive: the UI's view of it is read)
@@ -819,5 +862,6 @@ fn the_core_and_its_audio_and_packages() {
 	rate_checks(&b, &s);
 	setup_kept_checks(&b, &s);
 	overflow_checks(&b, &s);
+	saved_sound_checks(&b, &s);
 	let _ = std::fs::remove_dir_all(&s);
 }

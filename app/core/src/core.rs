@@ -551,19 +551,19 @@ impl Core {
 		}
 		self.master_db = db;
 
-		// the sound: the last engine and preset, else the first engine (made at 48 kHz; the stream
-		// opened sets it to its own rate)
+		// the sound: the last engine and preset, else the first engine, played as they are kept (the
+		// settings change only when the user chooses: an engine not playable now, its package gone or
+		// refused after an update, is chosen again when it is). Made at 48 kHz: the stream opened sets
+		// it to its own rate
 		let key = self.settings.engine.clone();
-		let saved_preset = self.settings.preset;
-		let e = match self.catalog.find(&key) {
-			Some(e) if e.ok => Some(e.key.clone()),
-			_ => self.catalog.engines().iter().find(|x| x.ok).map(|x| x.key.clone()),
-		};
-		if let Some(k) = e {
-			let _ = self.select_engine(&k);
-			if let Some(p) = saved_preset.filter(|_| key == k) {
-				let _ = self.select_preset(p); // (one the engine no longer has: refused, its default kept)
+		let first = self.catalog.engines().iter().find(|x| x.ok).map(|x| x.key.clone());
+		if self.play_engine(&key).is_ok() {
+			let saved = self.engine.as_ref().and_then(|e| e.presets.iter().position(|p| p.name == self.settings.preset));
+			if let Some(i) = saved {
+				let _ = self.play_preset(i as i32);
 			}
+		} else if let Some(k) = first {
+			let _ = self.play_engine(&k);
 		}
 
 		let _ = self.open_audio(); // (Err: the output's state says why)
@@ -660,8 +660,13 @@ impl Core {
 		}
 	}
 
-	/// play an engine by its catalog key; Err: unknown or refused
+	/// play an engine by its catalog key, and keep it for the next start; Err: unknown or refused
 	pub fn select_engine(&mut self, key: &str) -> Result<(), String> {
+		self.play_engine(key)?;
+		self.save_sound();
+		Ok(())
+	}
+	fn play_engine(&mut self, key: &str) -> Result<(), String> {
 		self.drain_rets();
 		let Some(e) = self.catalog.find(key).filter(|e| e.ok).cloned() else {
 			return Err(format!("no such engine, or it was refused: {key}"));
@@ -692,10 +697,15 @@ impl Core {
 		self.engine_key = key.to_string();
 		self.preset = preset;
 		self.mono = false;
-		self.settings.engine = key.to_string();
-		self.settings.preset = Some(preset);
-		self.save_settings();
 		Ok(())
+	}
+	/// the sound into the settings: its engine, and its preset by name ("" none: a preset's place in
+	/// the list moves when presets are added)
+	fn save_sound(&mut self) {
+		let preset = usize::try_from(self.preset).ok().and_then(|i| self.engine.as_ref()?.presets.get(i)).map(|p| p.name.clone());
+		self.settings.engine.clone_from(&self.engine_key);
+		self.settings.preset = preset.unwrap_or_default();
+		self.save_settings();
 	}
 
 	/// a presets-only package plays a built-in engine's library (not stopped like a package's own)
@@ -705,14 +715,17 @@ impl Core {
 
 	/// a preset of the list sound() gives; Err: no such preset
 	pub fn select_preset(&mut self, i: i32) -> Result<(), String> {
+		self.play_preset(i)?;
+		self.save_sound();
+		Ok(())
+	}
+	fn play_preset(&mut self, i: i32) -> Result<(), String> {
 		let p = match (&self.engine, &self.ui) {
 			(Some(e), Some(_)) if i >= 0 && (i as usize) < e.presets.len() => e.presets[i as usize].clone(),
 			_ => return Err("no such preset".into()),
 		};
 		self.send(if p.factory >= 0 { Cmd::SetPreset(p.factory) } else { Cmd::LoadText(p.text) })?;
 		self.preset = i;
-		self.settings.preset = Some(i);
-		self.save_settings();
 		Ok(())
 	}
 	pub fn set_param(&mut self, i: usize, v: f32) -> Result<(), String> {

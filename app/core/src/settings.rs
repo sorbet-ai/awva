@@ -15,9 +15,9 @@ use crate::platform::{read_file, write_file};
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
-	/// the last engine played (its catalog key) and its preset
+	/// the last engine chosen (its catalog key) and its preset, by name ("" none)
 	pub engine: String,
-	pub preset: Option<i32>,
+	pub preset: String,
 	/// the master level, dB
 	pub master_db: Option<f32>,
 	/// the MIDI ports turned off, by name
@@ -56,7 +56,7 @@ mod tests {
 		let dir = std::env::temp_dir().join(format!("awva-settings-{}", std::process::id()));
 		std::fs::create_dir_all(&dir).expect("a temporary folder");
 		let path = dir.join("settings.json");
-		let mut s = Settings { engine: "builtin:va".into(), preset: Some(3), master_db: Some(-12.0), ..Default::default() };
+		let mut s = Settings { engine: "builtin:va".into(), preset: "Cello".into(), master_db: Some(-12.0), ..Default::default() };
 		s.midi_off.insert("Keyboard".into());
 		s.audio_mode = AudioMode::Exclusive;
 		s.learned.insert("fake-endpoint".into(), Learned::Frames(960));
@@ -70,7 +70,7 @@ mod tests {
 			text.contains("\"audio_mode\": \"exclusive\"") && text.contains("\"frames\": 960") && text.contains("\"shared_only\""),
 			"{text}"
 		);
-		std::fs::write(&path, b"{\"preset\": \"3\"}").expect("written");
+		std::fs::write(&path, b"{\"preset\": 3}").expect("written");
 		assert_eq!(Settings::read(&path), Settings::default(), "a value of the wrong type: not this format");
 		assert_eq!(Settings::read(&dir.join("none.json")), Settings::default());
 		let _ = std::fs::remove_dir_all(&dir);
