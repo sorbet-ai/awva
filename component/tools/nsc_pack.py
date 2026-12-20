@@ -55,11 +55,9 @@ IMAGE_SECTIONS = (".text", ".rodata")
 R_ARM_ABS32, R_ARM_THM_MOVW_ABS_NC, R_ARM_THM_MOVT_ABS = 2, 47, 48
 # the relocation list's kinds (package.h RELOC_*): bits 30..31 of an entry's first word
 RELOC_ABS32, RELOC_MOVW, RELOC_MOVT = 0, 1, 2
-PC_RELATIVE = {0: "NONE", 3: "REL32", 10: "THM_CALL", 11: "THM_PC8", 25: "THM_JUMP6?", 28: "CALL", 29: "JUMP24",
-               30: "THM_JUMP24", 40: "V4BX", 42: "PREL31", 51: "THM_JUMP19", 102: "THM_JUMP11", 103: "THM_JUMP8",
-               105: "THM_PC12", 104: "THM_ALU_PREL_11_0", 107: "THM_ALU_ABS_G0?"}
-PC_RELATIVE.pop(107)  # (an absolute group relocation: refused)
-PC_RELATIVE.pop(25)
+PC_RELATIVE = {0: "NONE", 3: "REL32", 10: "THM_CALL", 11: "THM_PC8", 28: "CALL", 29: "JUMP24", 30: "THM_JUMP24",
+               40: "V4BX", 42: "PREL31", 51: "THM_JUMP19", 102: "THM_JUMP11", 103: "THM_JUMP8", 104: "THM_ALU_PREL_11_0",
+               105: "THM_PC12"}
 
 
 def die(msg):

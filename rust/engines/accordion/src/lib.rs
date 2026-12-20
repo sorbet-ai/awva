@@ -366,7 +366,7 @@ const VOICE_ZERO: VoiceState = unsafe { core::mem::zeroed() };
 pub struct Accordion {
 	g: InstrumentControls,
 	vc: [NoteControls; MAX_VOICES],
-	nvoices: i32,
+	nvoices: usize,
 	preset: i32,
 	sr: f32,
 	inv_sr: f32,
@@ -761,7 +761,7 @@ impl Accordion {
 
 	/// bellows: the shared pressure, reversal triggers and the reversal's pressure dip
 	fn bellows(&mut self, dt: f32) {
-		let nv = self.nvoices.max(0) as usize;
+		let nv = self.nvoices;
 		let mut mx = 0.0f32;
 		for c in &self.vc[..nv] {
 			let p = c.pressure;
@@ -869,10 +869,10 @@ unsafe impl Engine for Accordion {
 	type Stream = ();
 	type Bulk = ();
 
-	fn init(&mut self, _stream: *mut (), _bulk: *mut (), sample_rate: i32, voices: i32) {
+	fn init(&mut self, _stream: *mut (), _bulk: *mut (), sample_rate: i32, voices: usize) {
 		self.sr = sample_rate as f32;
 		self.inv_sr = 1.0 / self.sr;
-		self.nvoices = voices.min(MAX_VOICES as i32);
+		self.nvoices = voices;
 		self.g = INSTRUMENT_AT_REST;
 		self.bel = 0.0;
 		self.rev_g = 1.0;
@@ -911,7 +911,7 @@ unsafe impl Engine for Accordion {
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
 		self.g = *g;
-		let nv = (self.nvoices.max(0) as usize).min(vc.len());
+		let nv = self.nvoices.min(vc.len());
 		self.vc[..nv].copy_from_slice(&vc[..nv]);
 		// smooth the live parameters towards the written values (~55 ms; the glide arrives)
 		for ((ps, &pt), d) in self.ps.iter_mut().zip(&self.p).zip(&PARAMS) {
@@ -929,7 +929,7 @@ unsafe impl Engine for Accordion {
 		self.casmix = glide_value(self.casmix, if self.ps[CASSOTTO] > 0.5 { 1.0 } else { 0.0 }, 0.03, 1.0); // (it arrives)
 
 		self.bus = [[0.0; BLOCK]; NBUS];
-		let nv = self.nvoices.max(0) as usize;
+		let nv = self.nvoices;
 		for v in 0..nv {
 			self.process_voice(v);
 		}
@@ -1006,10 +1006,10 @@ unsafe impl Engine for Accordion {
 	}
 
 	fn active_voices(&self) -> i32 {
-		let nv = self.nvoices.max(0) as usize;
+		let nv = self.nvoices;
 		self.vs[..nv].iter().map(|s| s.active).sum()
 	}
-	fn voices(&self) -> i32 {
+	fn voices(&self) -> usize {
 		self.nvoices
 	}
 	fn preset(&self) -> i32 {

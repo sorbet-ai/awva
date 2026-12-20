@@ -45,15 +45,18 @@ private:
 		if (!flush_) return;
 		__asm__ __volatile__("mrs %0, fpcr"
 		                     : "=r"(saved_));
+		// ("memory": a barrier the engine's loads and stores can't be moved across)
 		const uint64_t fz = saved_ | FZ;
 		__asm__ __volatile__("msr fpcr, %0"
 		                     :
-		                     : "r"(fz));
+		                     : "r"(fz)
+		                     : "memory");
 	}
 	~ScopedNoDenormals() {
 		if (flush_) __asm__ __volatile__("msr fpcr, %0"
 			                             :
-			                             : "r"(saved_));
+			                             : "r"(saved_)
+			                             : "memory");
 	}
 
 private:

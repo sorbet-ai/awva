@@ -6,7 +6,7 @@
 //! every parameter's value, in the engine's order. A file that isn't a preset, lacks a parameter,
 //! has one the engine doesn't, or a value out of its range doesn't compile. The numbers are read as
 //! preset.h reads them (through double), so a value is the C++ engine's, bit for bit.
-use awva_dsp::{ParamDesc, ParamKind};
+use awva_dsp::{ParamDesc, write_rule};
 use core::ffi::CStr;
 
 /// the longest preset name, its NUL included (preset.h NAME)
@@ -16,10 +16,6 @@ const NAME: usize = 24;
 struct Reader<'a> {
 	s: &'a [u8],
 	at: usize,
-}
-
-const fn is_digit(c: u8) -> bool {
-	c >= b'0' && c <= b'9'
 }
 
 impl<'a> Reader<'a> {
@@ -76,94 +72,17 @@ impl<'a> Reader<'a> {
 			i += 1;
 		}
 	}
-	/// a number as preset.h's Reader::number reads it: through double, as the nearest float
+	/// a number (crate::number: as the preset files are read at run time)
 	const fn number(&mut self) -> f32 {
 		self.ws();
-		let s = self.s;
-		let n = s.len();
-		let mut i = self.at;
-		let mut neg = false;
-		if i < n && s[i] == b'-' {
-			neg = true;
-			i += 1;
-		}
-		if i >= n || !is_digit(s[i]) {
-			panic!("a factory preset's value isn't a number");
-		}
-		let mut mant = 0.0f64;
-		let mut digits = 0;
-		let mut exp10: i32 = 0;
-		if s[i] == b'0' {
-			i += 1;
-		} else {
-			while i < n && is_digit(s[i]) {
-				if digits < 17 {
-					mant = mant * 10.0 + (s[i] - b'0') as f64;
-					if mant != 0.0 {
-						digits += 1;
-					}
-				} else {
-					exp10 += 1;
-				}
-				i += 1;
+		match crate::number::read(self.s, self.at) {
+			Ok((v, end)) => {
+				self.at = end;
+				v
 			}
+			Err(crate::number::NumberError::Syntax) => panic!("a factory preset's value isn't a number"),
+			Err(crate::number::NumberError::Range) => panic!("a factory preset's value is out of float's range"),
 		}
-		if i < n && s[i] == b'.' {
-			i += 1;
-			if i >= n || !is_digit(s[i]) {
-				panic!("a factory preset's value isn't a number");
-			}
-			while i < n && is_digit(s[i]) {
-				if digits < 17 {
-					mant = mant * 10.0 + (s[i] - b'0') as f64;
-					if mant != 0.0 {
-						digits += 1;
-					}
-					exp10 -= 1;
-				}
-				i += 1;
-			}
-		}
-		if i < n && (s[i] == b'e' || s[i] == b'E') {
-			i += 1;
-			let mut eneg = false;
-			if i < n && (s[i] == b'+' || s[i] == b'-') {
-				eneg = s[i] == b'-';
-				i += 1;
-			}
-			if i >= n || !is_digit(s[i]) {
-				panic!("a factory preset's value isn't a number");
-			}
-			let mut e: i32 = 0;
-			while i < n && is_digit(s[i]) {
-				if e < 1000 {
-					e = e * 10 + (s[i] - b'0') as i32;
-				}
-				i += 1;
-			}
-			exp10 += if eneg { -e } else { e };
-		}
-		self.at = i;
-		let mut v = mant;
-		// powers of ten up to 1e22 are exact in double; beyond, the value is out of float's range
-		if exp10 > 0 {
-			v = if exp10 > 40 { 1e300 } else { v * pow10(exp10) };
-		} else if exp10 < 0 {
-			v = if exp10 < -60 {
-				0.0
-			} else if exp10 >= -22 {
-				v / pow10(-exp10)
-			} else {
-				v / pow10(22) / pow10(-exp10 - 22)
-			};
-		}
-		if v >= 3.4028235677973366e38 {
-			panic!("a factory preset's value is out of float's range");
-		}
-		if v > 3.4028234663852886e38 {
-			v = 3.4028234663852886e38;
-		}
-		(if neg { -v } else { v }) as f32
 	}
 	/// any value, skipped
 	const fn skip(&mut self) {
@@ -213,31 +132,6 @@ impl<'a> Reader<'a> {
 			}
 		}
 	}
-}
-
-const fn pow10(e: i32) -> f64 {
-	let mut p = 1.0;
-	let mut k = 0;
-	while k < e {
-		p *= 10.0;
-		k += 1;
-	}
-	p
-}
-
-/// a value as a write leaves it (params.h write_param, preset.h write_rule)
-const fn write_rule(d: &ParamDesc, value: f32) -> f32 {
-	let mut v = if value < d.min {
-		d.min
-	} else if value > d.max {
-		d.max
-	} else {
-		value
-	};
-	if !matches!(d.kind, ParamKind::Continuous) {
-		v = (v + if v >= 0.0 { 0.5 } else { -0.5 }) as i32 as f32;
-	}
-	v
 }
 
 const fn same(a: &[u8], b: &[u8]) -> bool {

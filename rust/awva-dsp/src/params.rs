@@ -40,24 +40,29 @@ pub struct ParamDesc {
 	pub text: ParamText,
 }
 
-/// A write as every host applies it (params.h write_param): NaN is ignored, the value is clamped
-/// to [min, max] and rounded unless the parameter is continuous. False: nothing written.
+/// A value as a write leaves it (params.h write_param, preset.h write_rule): clamped to
+/// [min, max] and rounded unless the parameter is continuous. The one rule for every write: a
+/// host's, a preset file's and a factory preset's (at compile time).
 #[inline]
-pub fn write_param(d: &ParamDesc, p: &mut f32, value: f32) -> bool {
-	if value.is_nan() {
-		return false;
-	}
-	let mut v = if value < d.min {
+pub const fn write_rule(d: &ParamDesc, value: f32) -> f32 {
+	let v = if value < d.min {
 		d.min
 	} else if value > d.max {
 		d.max
 	} else {
 		value
 	};
-	if d.kind != ParamKind::Continuous {
-		v = (v + if v >= 0.0 { 0.5 } else { -0.5 }) as i32 as f32;
+	if matches!(d.kind, ParamKind::Continuous) { v } else { (v + if v >= 0.0 { 0.5 } else { -0.5 }) as i32 as f32 }
+}
+
+/// A write as every host applies it (params.h write_param): NaN is ignored, else write_rule.
+/// False: nothing written.
+#[inline]
+pub fn write_param(d: &ParamDesc, p: &mut f32, value: f32) -> bool {
+	if value.is_nan() {
+		return false;
 	}
-	*p = v;
+	*p = write_rule(d, value);
 	true
 }
 

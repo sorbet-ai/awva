@@ -213,14 +213,14 @@ constexpr uint32_t RELOC_OFFSET = 0x3fffffffu;
 // the words an entry takes
 [[nodiscard]] constexpr uint32_t reloc_words(uint32_t w) { return reloc_kind(w) == RELOC_ABS32 ? 1u : 2u; }
 
-// the relocation list: whole entries, ascending, each place inside the image, each MOVW/MOVT's
-// address inside it too
+// the relocation list: whole entries, ascending, each place (4 bytes, whatever its kind) inside the
+// image and clear of the one before, each MOVW/MOVT's address inside the image too
 inline bool check_relocs(const uint8_t* relocs, uint32_t count, uint32_t image_size, Reason& why) {
 	uint32_t last = 0;
 	for (uint32_t i = 0; i < count;) {
 		const uint32_t w = rd32(relocs + 4 * i), o = w & RELOC_OFFSET, kind = reloc_kind(w);
 		const uint32_t align = kind == RELOC_ABS32 ? 4u : 2u;
-		if (kind > RELOC_MOVT || o % align || image_size < 4 || o > image_size - 4 || (i && o <= last))
+		if (kind > RELOC_MOVT || o % align || image_size < 4 || o > image_size - 4 || (i && o < last + 4))
 			return why.s("relocation offset out of range"), false;
 		if (kind != RELOC_ABS32 && (i + 1 >= count || rd32(relocs + 4 * (i + 1)) > image_size))
 			return why.s("relocation address out of range"), false;

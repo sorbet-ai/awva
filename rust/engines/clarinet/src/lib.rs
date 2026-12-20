@@ -443,7 +443,7 @@ const HIST: usize = DEC_TAPS_MAX - 1 + OS_MAX as usize * BLOCK;
 pub struct Clarinet {
 	g: InstrumentControls,
 	vc: [NoteControls; MAX_VOICES],
-	nvoices: i32,
+	nvoices: usize,
 	preset: i32,
 	/// as set (preset, live edits)
 	p: [f32; NPARAMS],
@@ -1266,7 +1266,7 @@ impl Clarinet {
 		};
 		// SAFETY: the host's bulk region (init), the engine's until the next init
 		let bulk = unsafe { &mut *self.bulk };
-		let nv = self.nvoices.max(0) as usize;
+		let nv = self.nvoices;
 		for (v, (s, c)) in self.vs[..nv].iter_mut().zip(&self.vc[..nv]).enumerate() {
 			if let Some(l) = lines(bulk, v) {
 				process_voice(s, c, &ctx, l, &mut bufs);
@@ -1317,7 +1317,7 @@ unsafe impl Engine for Clarinet {
 
 	// (the regions are the host's, valid until the next init: the Engine contract)
 	#[allow(clippy::not_unsafe_ptr_arg_deref)]
-	fn init(&mut self, _stream: *mut (), bulk: *mut BulkMemory, sample_rate: i32, voices: i32) {
+	fn init(&mut self, _stream: *mut (), bulk: *mut BulkMemory, sample_rate: i32, voices: usize) {
 		self.bulk = bulk;
 		// below OS_RATE: the model at os x the rate (OS_RATE or more), decimated to it in process()
 		self.os = if sample_rate >= OS_RATE { 1 } else { (OS_RATE + sample_rate - 1) / sample_rate };
@@ -1348,7 +1348,7 @@ unsafe impl Engine for Clarinet {
 		self.t2 = 0.0;
 		self.dc = 0.0;
 		self.dc_c = 2.0 * PI * 12.0 / sr;
-		self.nvoices = voices.min(MAX_VOICES as i32);
+		self.nvoices = voices;
 		self.g = INSTRUMENT_AT_REST;
 		// SAFETY: the host's bulk region, the engine's until the next init
 		let b = unsafe { &mut *bulk };
@@ -1360,7 +1360,7 @@ unsafe impl Engine for Clarinet {
 			s.note_prev = 69.0;
 			s.active = 0;
 		}
-		let nv = self.nvoices.max(0) as usize;
+		let nv = self.nvoices;
 		for c in self.vc[..nv].iter_mut() {
 			*c = NOTE_AT_REST;
 		}
@@ -1382,7 +1382,7 @@ unsafe impl Engine for Clarinet {
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
 		self.g = *g;
-		let nv = (self.nvoices.max(0) as usize).min(vc.len());
+		let nv = self.nvoices.min(vc.len());
 		self.vc[..nv].copy_from_slice(&vc[..nv]);
 		if self.os <= 1 {
 			self.process_block(output);
@@ -1417,10 +1417,10 @@ unsafe impl Engine for Clarinet {
 	}
 
 	fn active_voices(&self) -> i32 {
-		let nv = self.nvoices.max(0) as usize;
+		let nv = self.nvoices;
 		self.vs[..nv].iter().map(|s| s.active).sum()
 	}
-	fn voices(&self) -> i32 {
+	fn voices(&self) -> usize {
 		self.nvoices
 	}
 	fn preset(&self) -> i32 {

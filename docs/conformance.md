@@ -114,7 +114,7 @@ build/conformance/awva_conformance path/to/engine.so -r=junit > conformance.xml
 | check | what it guarantees |
 |---|---|
 | descriptor | complete and consistent: ids, titles, version; parameter names and ids unique, ranges finite, kinds valid, defaults inside their ranges; presets named; heroes name parameters; `param_index` finds every id and refuses an unknown one |
-| rates | `init()` takes every rate in `min_rate .. max_rate` (the standard rates among them, and both ends) and returns -1 outside. At each rate a chord is finite, bounded and sounds, and is silent and idle within `tail_seconds` |
+| rates | `init()` takes every rate in `min_rate .. max_rate` (the standard rates among them, and both ends) and returns -1 outside, and returns -1 for voices outside `1 .. max_voices`. At each rate a chord is finite, bounded and sounds, and is silent and idle within `tail_seconds` |
 | init | silent and idle with no input; a note sounds, every preset |
 | reset | back to silence with the parameters and the preset kept; then exactly as a fresh instance with them |
 | parameters | the declared defaults are the values after `init()`, bit for bit; writes clamp, round by kind, ignore NaN, refuse an index out of range; every preset's values are inside the ranges |

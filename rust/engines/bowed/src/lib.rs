@@ -429,7 +429,7 @@ struct BodyCoef {
 pub struct Bowed {
 	g: InstrumentControls,
 	vc: [NoteControls; MAX_VOICES],
-	nvoices: i32,
+	nvoices: usize,
 	preset: i32,
 	/// the host's (init)
 	stream: *mut StreamMemory,
@@ -1311,7 +1311,7 @@ unsafe impl Engine for Bowed {
 
 	// (the regions are the host's, valid until the next init: the Engine contract)
 	#[allow(clippy::not_unsafe_ptr_arg_deref)]
-	fn init(&mut self, stream: *mut StreamMemory, bulk: *mut BulkMemory, sample_rate: i32, voices: i32) {
+	fn init(&mut self, stream: *mut StreamMemory, bulk: *mut BulkMemory, sample_rate: i32, voices: usize) {
 		self.stream = stream;
 		self.bulk = bulk;
 		self.sr = sample_rate as f32;
@@ -1324,7 +1324,7 @@ unsafe impl Engine for Bowed {
 		self.dc_k = 6.2831853 * 4.0 / self.sr; // loss filter DC path, 4 Hz
 		self.ts_k = 6.2831853 * 1300.0 / self.sr; // tone shelf corner
 		self.shake = 1.0;
-		self.nvoices = voices.min(MAX_VOICES as i32);
+		self.nvoices = voices;
 		self.g = INSTRUMENT_AT_REST;
 		self.set_preset(DEFAULT_PRESET as i32);
 		self.ps = self.p;
@@ -1364,7 +1364,7 @@ unsafe impl Engine for Bowed {
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
 		self.g = *g;
-		let nv = (self.nvoices.max(0) as usize).min(vc.len());
+		let nv = self.nvoices.min(vc.len());
 		self.vc[..nv].copy_from_slice(&vc[..nv]);
 		// smooth the parameters towards the set values (live edits glide in ~20 ms); the values that
 		// reshape the string's motion (force window, bow position, corner rounding) and the body size
@@ -1401,7 +1401,7 @@ unsafe impl Engine for Bowed {
 		};
 		// SAFETY: the host's stream region (init)
 		let st = unsafe { &mut *self.stream };
-		let nv = self.nvoices.max(0) as usize;
+		let nv = self.nvoices;
 		for ((s, c), (neck, bridge)) in self.vs[..nv].iter_mut().zip(&self.vc[..nv]).zip(st.neck.iter_mut().zip(st.bridge.iter_mut())) {
 			process_voice(s, c, &ctx, trem, body_shift, &mut self.seed_budget, neck, bridge, &mut self.sbuf, output);
 		}
@@ -1426,10 +1426,10 @@ unsafe impl Engine for Bowed {
 	}
 
 	fn active_voices(&self) -> i32 {
-		let nv = self.nvoices.max(0) as usize;
+		let nv = self.nvoices;
 		self.vs[..nv].iter().map(|s| s.active).sum()
 	}
-	fn voices(&self) -> i32 {
+	fn voices(&self) -> usize {
 		self.nvoices
 	}
 	fn preset(&self) -> i32 {

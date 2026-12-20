@@ -139,8 +139,8 @@ pub type PackageMidi = crate::midi::timed::TimedMidi<256, 16, { 2 * 256 + 16 }, 
 pub struct State<E, M> {
 	/// the control steps in integer frames, the notes and their host ids (none: embedded)
 	midi: M,
-	/// the engine block being played out
-	buf: [[f32; BLOCK]; 2],
+	/// the engine block being played out (the engines are mono: nsc_desc.channels 1)
+	buf: [f32; BLOCK],
 	/// its frames played out (BLOCK: none left)
 	pos: i32,
 	/// frames process() has given out
@@ -386,20 +386,21 @@ macro_rules! nsc_component {
 
 // --- the functions (nsc.h nsc_component) ---------------------------------------------------
 
-/// 0; -1: a configuration it can't run (nothing done)
+/// 0; -1: a configuration it can't run (a rate, a control rate or a voice count out of range:
+/// nothing done)
 unsafe extern "C" fn init<E: Engine, M: Midi>(state: *mut c_void, stream: *mut c_void, bulk: *mut c_void, c: *const NscConfig) -> i32 {
 	if c.is_null() {
 		return -1;
 	}
 	let c = unsafe { *c };
 	let (sr, hz, nv) = (c.sample_rate, c.control_hz, c.voices);
-	if sr < E::INFO.min_rate || sr > MAX_RATE || hz < 0 || hz > sr {
+	if sr < E::INFO.min_rate || sr > MAX_RATE || hz < 0 || hz > sr || nv < 1 || nv > E::INFO.max_voices {
 		return -1;
 	}
 	// in place: the region is zero-filled (or this component's state); every field written
 	let s = unsafe { st::<E, M>(state) };
 	s.midi.init(sr, hz, nv, E::INFO.mono);
-	s.buf = [[0.0; BLOCK]; 2];
+	s.buf = [0.0; BLOCK];
 	s.pos = BLOCK as i32;
 	s.played = 0;
 	s.g = INSTRUMENT_AT_REST;
@@ -413,7 +414,7 @@ unsafe extern "C" fn init<E: Engine, M: Midi>(state: *mut c_void, stream: *mut c
 	s.keep_denormals = 0;
 	// the engine from zeros, as the C++ shim value-initializes it
 	unsafe { core::ptr::write_bytes(&mut s.engine as *mut E, 0, 1) };
-	s.engine.init(stream as *mut E::Stream, bulk as *mut E::Bulk, sr, nv);
+	s.engine.init(stream as *mut E::Stream, bulk as *mut E::Bulk, sr, nv as usize);
 	for i in 0..State::<E, M>::NP {
 		s.defaults[i] = s.engine.param(i);
 	}
@@ -507,14 +508,14 @@ unsafe extern "C" fn process<E: Engine, M: Midi>(state: *mut c_void, frames: i32
 			s.midi.advance(s.frame); // (timed_midi.h: the steps due by this block's start)
 			s.g = s.midi.globals();
 			let State { midi, buf, engine, g, output, .. } = &mut *s;
-			render(engine, midi.voices(), g, &mut buf[0]);
-			level(*output, &mut buf[0]);
+			render(engine, midi.voices(), g, buf);
+			level(*output, buf);
 			s.frame += BLOCK as u64;
 			s.pos = 0;
 		}
 		let pos = s.pos as usize;
 		let k = (frames - i).min(BLOCK - pos);
-		out0[i..i + k].copy_from_slice(&s.buf[0][pos..pos + k]);
+		out0[i..i + k].copy_from_slice(&s.buf[pos..pos + k]);
 		i += k;
 		s.pos += k as i32;
 		s.played += k as u64;
@@ -530,8 +531,7 @@ unsafe extern "C" fn process_voices<E: Engine, M: Midi>(
 ) {
 	let s = unsafe { st::<E, M>(state) };
 	let _fp = fp_mode(s.keep_denormals);
-	let nv = s.engine.voices().max(0) as usize;
-	let vc = unsafe { core::slice::from_raw_parts(vc, nv) };
+	let vc = unsafe { core::slice::from_raw_parts(vc, s.engine.voices()) };
 	let out0 = unsafe { &mut *(*out as *mut [f32; BLOCK]) };
 	render(&mut s.engine, vc, unsafe { &*g }, out0);
 	level(s.output, out0);
@@ -554,7 +554,7 @@ unsafe extern "C" fn ended<E: Engine, M: Midi>(state: *mut c_void, ids: *mut i32
 }
 
 unsafe extern "C" fn voices<E: Engine, M: Midi>(state: *const c_void) -> i32 {
-	unsafe { st_ref::<E, M>(state) }.engine.voices()
+	unsafe { st_ref::<E, M>(state) }.engine.voices() as i32
 }
 
 unsafe extern "C" fn preset<E: Engine, M: Midi>(state: *const c_void) -> i32 {

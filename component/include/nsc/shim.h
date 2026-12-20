@@ -205,7 +205,7 @@ template <dsp::VoiceEngine E> struct Shim {
 	static int32_t init(void* state, void* stream, void* bulk, const nsc_config* c) {
 		if (!c) return -1;
 		const int32_t sr = c->sample_rate, hz = c->control_hz, nv = c->voices;
-		if (sr < E::info.min_rate || sr > MAX_RATE || hz < 0 || hz > sr) return -1;
+		if (sr < E::info.min_rate || sr > MAX_RATE || hz < 0 || hz > sr || nv < 1 || nv > E::info.max_voices) return -1;
 		State* s = new (state) State(nv, sr, hz);
 		s->g = dsp::instrument_at_rest;
 		if constexpr (!EMBEDDED) s->midi.midi().set_mono_style(awva::voices::MonoStyle::of(E::info.mono)); // (mono: the engine's family)

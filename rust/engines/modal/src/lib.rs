@@ -334,7 +334,7 @@ struct VoiceState {
 pub struct Modal {
 	g: InstrumentControls,
 	vc: [NoteControls; MAX_VOICES],
-	nvoices: i32,
+	nvoices: usize,
 	preset: i32,
 	/// the model (MODELS)
 	pr: usize,
@@ -810,7 +810,7 @@ unsafe impl Engine for Modal {
 	type Stream = ();
 	type Bulk = ();
 
-	fn init(&mut self, _stream: *mut (), _bulk: *mut (), sample_rate: i32, voices: i32) {
+	fn init(&mut self, _stream: *mut (), _bulk: *mut (), sample_rate: i32, voices: usize) {
 		self.sr = sample_rate as f32;
 		self.inv_sr = 1.0 / self.sr;
 		self.w_hz = 6.2831853 / self.sr;
@@ -818,7 +818,7 @@ unsafe impl Engine for Modal {
 		self.trem_phase = 0.0;
 		self.lim_gain = 1.0;
 		self.peak_prev = 0.0;
-		self.nvoices = voices.min(MAX_VOICES as i32);
+		self.nvoices = voices;
 		self.g = INSTRUMENT_AT_REST;
 		self.mix = [0.0; BLOCK];
 		self.delay = [0.0; BLOCK];
@@ -850,7 +850,7 @@ unsafe impl Engine for Modal {
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
 		self.g = *g;
-		let nv = (self.nvoices.max(0) as usize).min(vc.len());
+		let nv = self.nvoices.min(vc.len());
 		self.vc[..nv].copy_from_slice(&vc[..nv]);
 		// gyro -> vibraphone motor (depth follows rotation, ~0.5 s fade after it stops)
 		let sp = &self.g.motion.spin;
@@ -879,7 +879,7 @@ unsafe impl Engine for Modal {
 			gyro: self.gyro,
 			sig_ref: &self.sig_ref,
 		};
-		let nv = self.nvoices.max(0) as usize;
+		let nv = self.nvoices;
 		for (s, c) in self.vs[..nv].iter_mut().zip(&self.vc[..nv]) {
 			process_voice(s, c, &ctx, lfo, &mut self.x, &mut self.out, &mut self.mix);
 		}
@@ -922,10 +922,10 @@ unsafe impl Engine for Modal {
 	}
 
 	fn active_voices(&self) -> i32 {
-		let nv = self.nvoices.max(0) as usize;
+		let nv = self.nvoices;
 		self.vs[..nv].iter().map(|s| s.active).sum()
 	}
-	fn voices(&self) -> i32 {
+	fn voices(&self) -> usize {
 		self.nvoices
 	}
 	fn preset(&self) -> i32 {

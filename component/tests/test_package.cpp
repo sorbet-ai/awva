@@ -74,8 +74,11 @@ TEST_CASE("package: MOVW/MOVT relocations take the halves of the address plus th
 	CHECK((out[31] & 0xF2) == 0xF2); // (the opcodes kept: MOVW's first halfword is 0xF24x)
 	CHECK(out[33] == 0x00);          // (and the register, r0)
 	// refused: a MOVW at an odd place, an address word at a halfword, an address beyond the image,
-	// an entry without its address, an unknown kind
+	// an entry without its address, an unknown kind, places that overlap (each patches 4 bytes)
 	CHECK_FALSE(nscpkg::check_relocs(words({31 | mw, addr}).data(), 2, 64, why));
+	CHECK_FALSE(nscpkg::check_relocs(words({30 | mw, addr, 32 | mt, addr}).data(), 4, 64, why));
+	CHECK_FALSE(nscpkg::check_relocs(words({30 | mw, addr, 32}).data(), 3, 64, why));
+	CHECK(nscpkg::check_relocs(words({30 | mw, addr, 34 | mt, addr}).data(), 4, 64, why));
 	CHECK_FALSE(nscpkg::check_relocs(words({30}).data(), 1, 64, why));
 	CHECK_FALSE(nscpkg::check_relocs(words({30 | mw, 65}).data(), 2, 64, why));
 	CHECK_FALSE(nscpkg::check_relocs(words({30 | mw}).data(), 1, 64, why));

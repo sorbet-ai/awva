@@ -472,7 +472,7 @@ const VOICE_ZERO: VoiceState = VoiceState {
 pub struct Brass {
 	g: InstrumentControls,
 	vc: [NoteControls; MAX_VOICES],
-	nvoices: i32,
+	nvoices: usize,
 	preset: i32,
 	/// the host's (init)
 	bulk: *mut BulkMemory,
@@ -1359,7 +1359,7 @@ unsafe impl Engine for Brass {
 
 	// (the regions are the host's, valid until the next init: the Engine contract)
 	#[allow(clippy::not_unsafe_ptr_arg_deref)]
-	fn init(&mut self, _stream: *mut (), bulk: *mut BulkMemory, sample_rate: i32, voices: i32) {
+	fn init(&mut self, _stream: *mut (), bulk: *mut BulkMemory, sample_rate: i32, voices: usize) {
 		self.bulk = bulk;
 		let sr = sample_rate as f32;
 		self.sr = sr;
@@ -1372,7 +1372,7 @@ unsafe impl Engine for Brass {
 		self.shake = 0.0;
 		self.dc = 0.0;
 		self.dc_c = 2.0 * 3.14159265 * 12.0 / sr;
-		self.nvoices = voices.min(MAX_VOICES as i32);
+		self.nvoices = voices;
 		self.g = INSTRUMENT_AT_REST;
 		// SAFETY: the host's bulk region, the engine's until the next init
 		let bk = unsafe { &mut *bulk };
@@ -1392,7 +1392,7 @@ unsafe impl Engine for Brass {
 			s.note_prev = 69.0;
 			s.active = 0;
 		}
-		let nv = self.nvoices.max(0) as usize;
+		let nv = self.nvoices;
 		for c in self.vc[..nv].iter_mut() {
 			*c = NOTE_AT_REST;
 		}
@@ -1414,7 +1414,7 @@ unsafe impl Engine for Brass {
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
 		self.g = *g;
-		let nv = (self.nvoices.max(0) as usize).min(vc.len());
+		let nv = self.nvoices.min(vc.len());
 		self.vc[..nv].copy_from_slice(&vc[..nv]);
 		// smooth the parameters towards the set values (live edits glide in ~13 ms instead of stepping)
 		for (ps, &pt) in self.ps.iter_mut().zip(&self.p) {
@@ -1439,7 +1439,7 @@ unsafe impl Engine for Brass {
 		let mut bufs = Bufs { src: &mut self.src, hum: &mut self.hum, vout: &mut self.vout, mix: &mut self.mix, ctrl: &mut self.ctrl };
 		// SAFETY: the host's bulk region (init)
 		let bk = unsafe { &mut *self.bulk };
-		let nv = self.nvoices.max(0) as usize;
+		let nv = self.nvoices;
 		for ((s, c), bore) in self.vs[..nv].iter_mut().zip(&self.vc[..nv]).zip(bk.bore.iter_mut()) {
 			process_voice(s, c, &ctx, &mut bufs, bore);
 		}
@@ -1454,10 +1454,10 @@ unsafe impl Engine for Brass {
 	}
 
 	fn active_voices(&self) -> i32 {
-		let nv = self.nvoices.max(0) as usize;
+		let nv = self.nvoices;
 		self.vs[..nv].iter().map(|s| s.active).sum()
 	}
-	fn voices(&self) -> i32 {
+	fn voices(&self) -> usize {
 		self.nvoices
 	}
 	fn preset(&self) -> i32 {

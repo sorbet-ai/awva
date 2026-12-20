@@ -509,7 +509,7 @@ struct SvfState {
 pub struct Wind {
 	g: InstrumentControls,
 	vc: [NoteControls; MAX_VOICES],
-	nvoices: i32,
+	nvoices: usize,
 	preset: i32,
 	kind: i32,
 	/// p[INSTRUMENT] as an index: INSTRUMENTS, tune::CORR
@@ -1195,13 +1195,13 @@ unsafe impl Engine for Wind {
 
 	// (the regions are the host's, valid until the next init: the Engine contract)
 	#[allow(clippy::not_unsafe_ptr_arg_deref)]
-	fn init(&mut self, _stream: *mut (), bulk: *mut BulkMemory, sample_rate: i32, voices: i32) {
+	fn init(&mut self, _stream: *mut (), bulk: *mut BulkMemory, sample_rate: i32, voices: usize) {
 		self.bulk = bulk;
 		self.sr = sample_rate as f32;
 		self.inv_sr = 1.0 / self.sr;
 		self.glide_n = NoteGlide::blocks_for(GLIDE_S, self.sr, BLOCK as i32);
 		self.corr_sr = self.sr / 48000.0; // (exactly 1 at 48 kHz)
-		self.nvoices = voices.min(MAX_VOICES as i32);
+		self.nvoices = voices;
 		self.g = INSTRUMENT_AT_REST;
 		self.shake = 0.0;
 		self.vph = 0.0;
@@ -1242,7 +1242,7 @@ unsafe impl Engine for Wind {
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
 		self.g = *g;
-		let nv = (self.nvoices.max(0) as usize).min(vc.len());
+		let nv = self.nvoices.min(vc.len());
 		self.vc[..nv].copy_from_slice(&vc[..nv]);
 		// smooth the live parameters towards the written values (~50 ms time constant: bore and reed
 		// edits then glide the pitch of a held note by a few cents instead of stepping it; the glide
@@ -1285,7 +1285,7 @@ unsafe impl Engine for Wind {
 		};
 		// SAFETY: the host's bulk region (init)
 		let b = unsafe { &mut *self.bulk };
-		let nv = self.nvoices.max(0) as usize;
+		let nv = self.nvoices;
 		for (v, ((s, c), (main, tube))) in
 			self.vs[..nv].iter_mut().zip(&self.vc[..nv]).zip(b.main.iter_mut().zip(b.tube.iter_mut())).enumerate()
 		{
@@ -1340,10 +1340,10 @@ unsafe impl Engine for Wind {
 	}
 
 	fn active_voices(&self) -> i32 {
-		let nv = self.nvoices.max(0) as usize;
+		let nv = self.nvoices;
 		self.vs[..nv].iter().map(|s| s.active).sum()
 	}
-	fn voices(&self) -> i32 {
+	fn voices(&self) -> usize {
 		self.nvoices
 	}
 	fn preset(&self) -> i32 {

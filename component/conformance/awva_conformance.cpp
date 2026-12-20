@@ -14,8 +14,9 @@
 // The checks (tag: what it guarantees):
 //   descriptor   the descriptor is complete and consistent: ids, names, ranges, kinds, defaults
 //                inside their ranges, presets, heroes that name parameters, param_index
-//   rates        init() takes every rate in min_rate .. max_rate and refuses (-1) the others; at
-//                each, a note is finite, bounded, sounds and is silent and idle within its tail
+//   rates        init() takes every rate in min_rate .. max_rate and refuses (-1) the others, and
+//                refuses voices outside 1 .. max_voices; at each rate, a note is finite, bounded,
+//                sounds and is silent and idle within its tail
 //   init         silent and idle with no input; a note sounds
 //   reset        back to silence, the parameters and the preset kept; then it plays exactly as
 //                a fresh instance with them
@@ -445,12 +446,15 @@ TEST_CASE("frames: process() at any frame count renders the 32-frame calls' samp
 	}
 }
 
-TEST_CASE("rates: init() takes min_rate .. max_rate and refuses the others, and at each a note sounds and ends within the tail") {
+TEST_CASE("rates: init() takes min_rate .. max_rate and 1 .. max_voices voices and refuses the others, and at each rate a note sounds and ends within the tail") {
 	const nsc_desc& d = desc();
 	{
 		Instance in;
 		if (d.min_rate > 1) CHECK(in.init(d.min_rate - 1) == -1);
 		CHECK(in.init(d.max_rate + 1) == -1);
+		CHECK(in.init(base_rate(), 0) == -1);
+		CHECK(in.init(base_rate(), d.max_voices + 1) == -1);
+		CHECK(in.init(base_rate(), d.max_voices) == 0);
 	}
 	std::set<int> rates = {d.min_rate, d.max_rate};
 	for (int r : {11025, 22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000})

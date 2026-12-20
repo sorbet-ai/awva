@@ -66,9 +66,9 @@ pub unsafe trait Engine: Sized {
 	type Stream;
 	type Bulk;
 
-	/// start from silence at a sample rate with voices (at most INFO.max_voices); the regions stay
-	/// the engine's until the next init
-	fn init(&mut self, stream: *mut Self::Stream, bulk: *mut Self::Bulk, sample_rate: i32, voices: i32);
+	/// start from silence at a sample rate with voices, 1 ..= INFO.max_voices (the component refuses
+	/// any other count); the regions stay the engine's until the next init
+	fn init(&mut self, stream: *mut Self::Stream, bulk: *mut Self::Bulk, sample_rate: i32, voices: usize);
 	/// back to silence, the preset and the parameters kept
 	fn reset(&mut self);
 	/// one block at the engine's own scale: vc[voices()] the voices' controls, g the instrument's
@@ -77,7 +77,7 @@ pub unsafe trait Engine: Sized {
 	/// voices sounding now
 	fn active_voices(&self) -> i32;
 	/// the voices init() set
-	fn voices(&self) -> i32;
+	fn voices(&self) -> usize;
 	/// the factory preset (-1: none)
 	fn preset(&self) -> i32 {
 		-1

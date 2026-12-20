@@ -353,7 +353,7 @@ const VOICE_ZERO: VoiceState = unsafe { core::mem::zeroed() };
 pub struct Ep {
 	g: InstrumentControls,
 	vc: [NoteControls; MAX_VOICES],
-	nvoices: i32,
+	nvoices: usize,
 	preset: i32,
 	p: [f32; NUM_PARAMS],
 	sr: f32,
@@ -1061,7 +1061,7 @@ unsafe impl Engine for Ep {
 	type Stream = ();
 	type Bulk = ();
 
-	fn init(&mut self, _stream: *mut (), _bulk: *mut (), sample_rate: i32, voices: i32) {
+	fn init(&mut self, _stream: *mut (), _bulk: *mut (), sample_rate: i32, voices: usize) {
 		self.sr = sample_rate as f32;
 		self.inv_sr = 1.0 / self.sr;
 		self.w_hz = 6.2831853 / self.sr;
@@ -1075,7 +1075,7 @@ unsafe impl Engine for Ep {
 		self.wph1 = 0.0;
 		self.wph2 = 0.37;
 		self.wob = 0.0;
-		self.nvoices = voices.min(MAX_VOICES as i32);
+		self.nvoices = voices;
 		self.g = INSTRUMENT_AT_REST;
 		self.out = [0.0; BLOCK];
 		self.mix = [0.0; BLOCK];
@@ -1115,7 +1115,7 @@ unsafe impl Engine for Ep {
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
 		self.g = *g;
-		let nv = (self.nvoices.max(0) as usize).min(vc.len());
+		let nv = self.nvoices.min(vc.len());
 		self.vc[..nv].copy_from_slice(&vc[..nv]);
 		// tape wobble: wow ~0.55 Hz + flutter ~6.3 Hz (semitones), shared by all voices like a tape
 		let wd = clampr(self.p[WOBBLE], 0.0, 100.0) * 0.01;
@@ -1155,7 +1155,7 @@ unsafe impl Engine for Ep {
 			sm_bratio: self.sm_bratio,
 			sm_tratio: self.sm_tratio,
 		};
-		let nv = self.nvoices.max(0) as usize;
+		let nv = self.nvoices;
 		for (s, c) in self.vs[..nv].iter_mut().zip(&self.vc[..nv]) {
 			process_voice(s, c, &ctx, &mut self.out, &mut self.mix);
 		}
@@ -1194,10 +1194,10 @@ unsafe impl Engine for Ep {
 	}
 
 	fn active_voices(&self) -> i32 {
-		let nv = self.nvoices.max(0) as usize;
+		let nv = self.nvoices;
 		self.vs[..nv].iter().map(|s| s.active).sum()
 	}
-	fn voices(&self) -> i32 {
+	fn voices(&self) -> usize {
 		self.nvoices
 	}
 	fn preset(&self) -> i32 {

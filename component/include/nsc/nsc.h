@@ -12,7 +12,7 @@
  * the descriptor asks for (hot, stream, bulk: by how they are used, awva/engine.h Region;
  * zero-filled, 64-byte aligned) and passes them to init() with its configuration (nsc_config:
  * the sample rate, the control rate, the voices), which refuses (-1) a sample rate outside
- * min_rate .. max_rate. No call allocates, blocks
+ * min_rate .. max_rate and voices outside 1 .. max_voices. No call allocates, blocks
  * or throws; nothing is global (two instances are independent).
  *
  * Time, in integer frames: process() renders any number of frames (the engine runs blocks of
@@ -232,7 +232,8 @@ enum nsc_mode {
 typedef struct nsc_component {
 	const nsc_desc* desc;
 	/* 0; -1: a configuration it can't run (a sample rate outside min_rate .. max_rate, a control rate
-	 * below 0 or above the sample rate: nothing done). The state is the hot region. */
+	 * below 0 or above the sample rate, voices outside 1 .. max_voices: nothing done). The state is
+	 * the hot region. */
 	int32_t (*init)(void* state, void* stream, void* bulk, const nsc_config* config);
 	void (*reset)(void* state);                                 /* silence, the parameters and the preset kept; the notes' ids end (ended()) */
 	int32_t (*mode)(void* state, int32_t which, int32_t value); /* 1 done, 0 not supported */

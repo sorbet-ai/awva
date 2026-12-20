@@ -377,7 +377,7 @@ const VOICE_ZERO: VoiceState = VoiceState {
 pub struct Va {
 	g: InstrumentControls,
 	vc: [NoteControls; MAX_VOICES],
-	nvoices: i32,
+	nvoices: usize,
 	preset: i32,
 	/// parameters as set (presets, live edits)
 	p: [f32; NPARAMS],
@@ -878,7 +878,7 @@ unsafe impl Engine for Va {
 	type Stream = ();
 	type Bulk = ();
 
-	fn init(&mut self, _stream: *mut (), _bulk: *mut (), sample_rate: i32, voices: i32) {
+	fn init(&mut self, _stream: *mut (), _bulk: *mut (), sample_rate: i32, voices: usize) {
 		let sr = sample_rate as f32;
 		self.sr = sr;
 		self.pi_sr = 3.14159265 / sr;
@@ -891,7 +891,7 @@ unsafe impl Engine for Va {
 		self.gyro = 0.0;
 		self.dc = 0.0;
 		self.dc_c = 2.0 * 3.14159265 * 12.0 / sr; // 12 Hz
-		self.nvoices = voices.min(MAX_VOICES as i32);
+		self.nvoices = voices;
 		self.g = INSTRUMENT_AT_REST;
 		for (v, s) in self.vs.iter_mut().enumerate() {
 			*s = VOICE_ZERO;
@@ -911,7 +911,7 @@ unsafe impl Engine for Va {
 			s.note_prev = 69.0;
 			s.active = 0;
 		}
-		let nv = self.nvoices.max(0) as usize;
+		let nv = self.nvoices;
 		for c in self.vc[..nv].iter_mut() {
 			*c = NOTE_AT_REST;
 		}
@@ -933,7 +933,7 @@ unsafe impl Engine for Va {
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
 		self.g = *g;
-		let nv = (self.nvoices.max(0) as usize).min(vc.len());
+		let nv = self.nvoices.min(vc.len());
 		self.vc[..nv].copy_from_slice(&vc[..nv]);
 		// smooth the parameters towards the set values (live edits glide in ~13 ms instead of stepping;
 		// without edits ps == p exactly)
@@ -960,7 +960,7 @@ unsafe impl Engine for Va {
 			sustain: self.g.sustain,
 		};
 		let mut bufs = Bufs { osc: &mut self.osc, vout: &mut self.vout, mix: &mut self.mix, ctrl: &mut self.ctrl };
-		let nv = self.nvoices.max(0) as usize;
+		let nv = self.nvoices;
 		for (s, c) in self.vs[..nv].iter_mut().zip(&self.vc[..nv]) {
 			process_voice(s, c, &ctx, &mut bufs);
 		}
@@ -976,10 +976,10 @@ unsafe impl Engine for Va {
 	}
 
 	fn active_voices(&self) -> i32 {
-		let nv = self.nvoices.max(0) as usize;
+		let nv = self.nvoices;
 		self.vs[..nv].iter().map(|s| s.active).sum()
 	}
-	fn voices(&self) -> i32 {
+	fn voices(&self) -> usize {
 		self.nvoices
 	}
 	fn preset(&self) -> i32 {

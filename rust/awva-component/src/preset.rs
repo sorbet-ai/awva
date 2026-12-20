@@ -22,7 +22,7 @@
 //! and \uXXXX from 1 to 0x7f (others, \u0000 too, read as '?'). (preset.h's compile-time reading of
 //! the factory presets is not here: no Rust engine has factory presets yet.)
 #![allow(clippy::needless_range_loop, clippy::neg_cmp_op_on_partial_ord, clippy::manual_clamp)] // (the C++'s loops and comparisons, NaN behaviour included)
-use crate::dsp::{ParamDesc, ParamKind};
+use crate::dsp::{ParamDesc, write_rule};
 use core::ffi::CStr;
 
 pub const FORMAT: &[u8] = b"awva-preset/1";
@@ -229,10 +229,6 @@ struct Reader<'a> {
 	at: usize, // where it stopped
 }
 
-#[inline]
-fn is_digit(c: u8) -> bool {
-	c.is_ascii_digit()
-}
 fn hex_digit(c: u8) -> i32 {
 	match c {
 		b'0'..=b'9' => (c - b'0') as i32,
@@ -240,13 +236,6 @@ fn hex_digit(c: u8) -> i32 {
 		b'A'..=b'F' => (c - b'A') as i32 + 10,
 		_ => -1,
 	}
-}
-fn pow10(e: i32) -> f64 {
-	let mut p = 1.0;
-	for _ in 0..e {
-		p *= 10.0;
-	}
-	p
 }
 
 impl<'a> Reader<'a> {
@@ -347,96 +336,18 @@ impl<'a> Reader<'a> {
 		self.string::<1>(None)
 	}
 
-	/// a number: JSON's syntax, as the nearest float (through double: exact for the writer's digits)
+	/// a number: JSON's syntax, as the nearest float (crate::number)
 	fn number(&mut self, out: &mut f32) -> bool {
 		self.ws();
-		let s = self.s;
-		let n = s.len();
-		let mut i = self.at;
-		let mut neg = false;
-		if i < n && s[i] == b'-' {
-			neg = true;
-			i += 1;
-		}
-		if i >= n || !is_digit(s[i]) {
-			return self.fail(Error::Syntax);
-		}
-		let mut mant: f64 = 0.0;
-		let mut digits = 0;
-		let mut exp10: i32 = 0;
-		let mut take = |c: u8, frac: bool| {
-			if digits < 17 {
-				mant = mant * 10.0 + (c - b'0') as i32 as f64;
-				if mant != 0.0 {
-					digits += 1;
-				}
-				if frac {
-					exp10 -= 1;
-				}
-			} else if !frac {
-				exp10 += 1;
+		match crate::number::read(self.s, self.at) {
+			Ok((v, end)) => {
+				self.at = end;
+				*out = v;
+				true
 			}
-		};
-		if s[i] == b'0' {
-			i += 1;
-		} else {
-			while i < n && is_digit(s[i]) {
-				take(s[i], false);
-				i += 1;
-			}
+			Err(crate::number::NumberError::Syntax) => self.fail(Error::Syntax),
+			Err(crate::number::NumberError::Range) => self.fail(Error::BadValue),
 		}
-		if i < n && s[i] == b'.' {
-			i += 1;
-			if i >= n || !is_digit(s[i]) {
-				return self.fail(Error::Syntax);
-			}
-			while i < n && is_digit(s[i]) {
-				take(s[i], true);
-				i += 1;
-			}
-		}
-		if i < n && (s[i] == b'e' || s[i] == b'E') {
-			i += 1;
-			let mut eneg = false;
-			if i < n && (s[i] == b'+' || s[i] == b'-') {
-				eneg = s[i] == b'-';
-				i += 1;
-			}
-			if i >= n || !is_digit(s[i]) {
-				return self.fail(Error::Syntax);
-			}
-			let mut e: i32 = 0;
-			while i < n && is_digit(s[i]) {
-				if e < 1000 {
-					e = e * 10 + (s[i] - b'0') as i32;
-				}
-				i += 1;
-			}
-			exp10 += if eneg { -e } else { e };
-		}
-		self.at = i;
-		let mut v = mant;
-		// powers of ten up to 1e22 are exact in double; beyond, the value is out of float's range
-		if exp10 > 0 {
-			v = if exp10 > 40 { 1e300 } else { v * pow10(exp10) };
-		} else if exp10 < 0 {
-			v = if exp10 < -60 {
-				0.0
-			} else if exp10 >= -22 {
-				v / pow10(-exp10)
-			} else {
-				v / pow10(22) / pow10(-exp10 - 22)
-			};
-		}
-		// above float's largest up to half its last step rounds to it; from there on it's inf
-		if v >= 3.4028235677973366e38 {
-			return self.fail(Error::BadValue);
-		}
-		if v > 3.4028234663852886e38 {
-			v = 3.4028234663852886e38;
-		}
-		*out = (if neg { -v } else { v }) as f32;
-		true
 	}
 
 	/// a literal true / false / null
@@ -731,21 +642,6 @@ fn note(list: &mut [Str<NAME>; MAX_REPORTED], count: &mut usize, name: &[u8]) {
 		list[*count].set(name);
 	}
 	*count += 1;
-}
-
-/// the write rule (params.h write_param, preset.h write_rule): clamped, rounded unless continuous
-pub fn write_rule(d: &ParamDesc, v: f32) -> f32 {
-	let mut x = if v < d.min {
-		d.min
-	} else if v > d.max {
-		d.max
-	} else {
-		v
-	};
-	if d.kind != ParamKind::Continuous {
-		x = (x + if x >= 0.0 { 0.5 } else { -0.5 }) as i32 as f32;
-	}
-	x
 }
 
 /// p for an engine (its id, its schema hash, its parameters descs, their defaults): values, and r
@@ -1078,6 +974,7 @@ pub fn write(p: &Preset, out: &mut [u8]) -> usize {
 mod tests {
 	extern crate std;
 	use super::*;
+	use crate::dsp::ParamKind;
 	use std::boxed::Box;
 
 	fn preset() -> Box<Preset> {

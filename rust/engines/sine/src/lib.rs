@@ -59,7 +59,7 @@ struct VoiceState {
 pub struct Sine {
 	g: InstrumentControls,
 	vc: [NoteControls; MAX_VOICES],
-	nvoices: i32,
+	nvoices: usize,
 	sr: f32,
 	/// one-pole smoothing per sample
 	amp_coef: f32,
@@ -155,16 +155,16 @@ unsafe impl Engine for Sine {
 	type Stream = ();
 	type Bulk = ();
 
-	fn init(&mut self, _stream: *mut (), _bulk: *mut (), sample_rate: i32, voices: i32) {
+	fn init(&mut self, _stream: *mut (), _bulk: *mut (), sample_rate: i32, voices: usize) {
 		self.sr = sample_rate as f32;
 		self.amp_coef = 1.0 / (1.0 + 0.005 * self.sr); // one-pole, about 5 ms
-		self.nvoices = voices.min(MAX_VOICES as i32);
+		self.nvoices = voices;
 		self.g = INSTRUMENT_AT_REST;
 		// the expression's defaults (each at 0: the plain sine)
 		for (i, d) in Self::PARAMS.iter().enumerate() {
 			self.p[i] = d.def;
 		}
-		for v in 0..self.nvoices.max(0) as usize {
+		for v in 0..self.nvoices {
 			self.vc[v] = NOTE_AT_REST;
 			let st = &mut self.vs[v];
 			st.c = 1.0;
@@ -184,7 +184,7 @@ unsafe impl Engine for Sine {
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
 		self.g = *g;
-		let nv = (self.nvoices.max(0) as usize).min(vc.len());
+		let nv = self.nvoices.min(vc.len());
 		self.vc[..nv].copy_from_slice(&vc[..nv]);
 		output.fill(0.0);
 		let harm = clampr(self.p[HARM], 0.0, 1.0);
@@ -286,10 +286,10 @@ unsafe impl Engine for Sine {
 	}
 
 	fn active_voices(&self) -> i32 {
-		let nv = self.nvoices.max(0) as usize;
+		let nv = self.nvoices;
 		self.vs[..nv].iter().zip(&self.vc[..nv]).filter(|(s, c)| s.amp > 1e-6 || c.pressure > 0.0).count() as i32
 	}
-	fn voices(&self) -> i32 {
+	fn voices(&self) -> usize {
 		self.nvoices
 	}
 	fn param(&self, i: usize) -> f32 {

@@ -49,10 +49,11 @@ impl ScopedNoDenormals {
 		{
 			let mut saved: u64 = 0;
 			if flush {
-				// SAFETY: reads and writes the FPCR (only FZ changes)
+				// SAFETY: reads and writes the FPCR (only FZ changes). Not `nomem`: the write is a
+				// barrier the engine's loads and stores can't be moved across (as the MXCSR's is)
 				unsafe {
 					core::arch::asm!("mrs {0}, fpcr", out(reg) saved, options(nomem, nostack, preserves_flags));
-					core::arch::asm!("msr fpcr, {0}", in(reg) saved | FZ, options(nomem, nostack, preserves_flags));
+					core::arch::asm!("msr fpcr, {0}", in(reg) saved | FZ, options(nostack, preserves_flags));
 				}
 			}
 			ScopedNoDenormals { flush, saved }
@@ -74,8 +75,8 @@ impl Drop for ScopedNoDenormals {
 		}
 		#[cfg(target_arch = "aarch64")]
 		if self.flush {
-			// SAFETY: the FPCR as it was
-			unsafe { core::arch::asm!("msr fpcr, {0}", in(reg) self.saved, options(nomem, nostack, preserves_flags)) };
+			// SAFETY: the FPCR as it was (a barrier, as in new())
+			unsafe { core::arch::asm!("msr fpcr, {0}", in(reg) self.saved, options(nostack, preserves_flags)) };
 		}
 	}
 }

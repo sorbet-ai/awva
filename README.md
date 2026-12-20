@@ -2,19 +2,19 @@
 
 # awva
 
-Portable, expressive per-note sound engines for PCs and embedded devices. The DSP is header-only C++ with no heap, no globals and no OS: the same code runs on a Cortex-M7-class MCU and on a desktop. The engines are played by MIDI 2.0 and MPE (and MIDI 1.0): one decoder reads both, each at its own resolution. (github.com/sorbet-ai/awva; ids under com.sorbet-ai.awva.)
+Portable, expressive per-note sound engines for PCs and embedded devices. Each engine is one `no_std` Rust crate with no heap, no globals and no OS: the same code runs on a Cortex-M7-class MCU as a board module and on a desktop as a component library, behind one C ABI. The engines are played by MIDI 2.0 and MPE (and MIDI 1.0): one decoder reads both, each at its own resolution. (github.com/sorbet-ai/awva; ids under com.sorbet-ai.awva.)
 
 Ways to host and play them:
 
 - **On the PC, the SDK** (`sdk/`): one library per engine, MIDI in, the renderer, the shell, MIDI files.
 - **The component** (`component/`): a C ABI that loads each engine from its own library.
 - **In a DAW, the plugins** (`plugins/`): every engine as a CLAP, a VST3 and an Audio Unit, built on the component ([plugins/README.md](plugins/README.md)).
-- **On its own, the app** (`app/`): the engines as an instrument for Windows, macOS and Linux, a UI in Rust on GPUI over a C++ core built with the plugins ([app/README.md](app/README.md)).
-- **Your own firmware:** take this repository as a git submodule, pinned by commit, and compile the engines from `dsp/include` into your audio thread. Each engine declares its three memory regions by how they are used (hot, stream, bulk), so you place them in your RAMs (`engine.h`, `engine_set.h`), and its cost in instructions a voice and frame on a reference core; you check it against your own limits with a host profile (`awva_sdk/host_profile.h`).
+- **On its own, the app** (`app/`): the engines as an instrument for Windows, macOS and Linux, a UI in Rust on GPUI over its core in Rust ([app/README.md](app/README.md)).
+- **Your own firmware:** take this repository as a git submodule, pinned by commit, and build each engine's crate as a board module (`cargo rustc --target thumbv7em-none-eabi --features module --crate-type staticlib`, packed by `component/tools/nsc_pack.py`: [docs/rust.md](docs/rust.md)); your firmware plays it through the same C ABI. Each engine declares its three memory regions by how they are used (hot, stream, bulk), so you place them in your RAMs, and its cost in instructions a voice and frame on a reference core; you check it against your own limits with a host profile (`awva_sdk/host_profile.h`). An engine of your own in C++ is written to `dsp/include/awva/engine.h` and made a component by `nsc/shim.h`.
 
 | | |
 |---|---|
-| `dsp/` | the engines, header only: the contract (`engine.h`), the shared helpers, the UMP profile and decoder, MIDI in, the voice allocator, mono (the player), the preset format (`preset.h`), `effects/fx.h`; the engines themselves are Rust (`rust/`) |
+| `dsp/` | the C++ kit for an embedded host's own engine (the firmware's strisy), header only: the contract (`engine.h`), the shared helpers, the UMP decoder, the voice allocator, mono (the player), the preset format (`preset.h`), the master effects (`effects/fx.h`); awva's engines are Rust (`rust/`) |
 | `rust/` | the engines in Rust (`sine`, `reed`, `modal`, `va`, `clarinet`, `brass`, `ep`, `accordion`, `wind` and `bowed`), each one `no_std` crate built as a board module and as the PC's component: [docs/rust.md](docs/rust.md) |
 | `sdk/` | one library per engine, the contract suite, the renderer (`awva_render`), the docs generator (`awva_docs`), the shell, MIDI files |
 | `presets/` | the factory presets, one file each: `<engine>/NN-<name>.preset.json` (below) |
@@ -70,7 +70,7 @@ A preset is one JSON file, `awva-preset/1` (`dsp/include/awva/preset.h`): the en
 
 A preset survives an engine's versions by name, with no migration code. A value out of range is clamped, a name the engine no longer has is skipped, and a parameter the preset doesn't name gets its default; each is reported. Another engine's preset is refused.
 
-The factory presets are the files in `presets/`, and nothing else: each engine reads its files at compile time (`rust/engines/<engine>/src/presets.rs`, their texts). A file that lacks a parameter or has one out of range doesn't compile. To change one, edit the file, then run `cmake -P tools/presets_inc.cmake`; the test `presets_inc` fails if that was forgotten. The contract proves that each file, loaded by name, plays bit for bit as the engine's preset.
+The factory presets are the files in `presets/`, and nothing else: each engine reads its files at compile time (`rust/engines/<engine>/src/presets.rs` lists them, `include_str!`). A file that lacks a parameter or has one out of range doesn't compile. To change one, edit the file; to add, remove or retitle one, run `cmake -P tools/presets_inc.cmake` too (the test `presets_inc` fails if that was forgotten). The contract proves that each file, loaded by name, plays bit for bit as the engine's preset.
 
 The golden renders (`sdk/tests/goldens/renders.txt`, the tests `golden.*`) hash every engine and preset on the scripted performances and on the MIDI phrases (`sdk/tests/goldens/*.ump`: MPE, MIDI 2.0 and a controller's own sensors), and every engine on the phrases in mono and at a control rate of 500 Hz too: a change of any engine's output, or of the MIDI mapping, fails them. After an intended change, `tools/goldens/update.sh <build dir>` rewrites the file, and `awva_render --compare <old.f32>` says by how much the sound moved.
 

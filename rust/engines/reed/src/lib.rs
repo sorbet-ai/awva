@@ -296,7 +296,7 @@ pub struct BulkMemory {
 pub struct Reed {
 	g: InstrumentControls,
 	vc: [NoteControls; MAX_VOICES],
-	nvoices: i32,
+	nvoices: usize,
 	/// the host's (init)
 	bulk: *mut BulkMemory,
 	sr: f32,
@@ -689,10 +689,10 @@ unsafe impl Engine for Reed {
 
 	// (the regions are the host's, valid until the next init: the Engine contract)
 	#[allow(clippy::not_unsafe_ptr_arg_deref)]
-	fn init(&mut self, _stream: *mut (), bulk: *mut BulkMemory, sample_rate: i32, voices: i32) {
+	fn init(&mut self, _stream: *mut (), bulk: *mut BulkMemory, sample_rate: i32, voices: usize) {
 		self.bulk = bulk;
 		self.sr = sample_rate as f32;
-		self.nvoices = voices.min(MAX_VOICES as i32);
+		self.nvoices = voices;
 		self.g = INSTRUMENT_AT_REST;
 		self.shake = 0.0;
 		self.growl_from = GTH;
@@ -722,7 +722,7 @@ unsafe impl Engine for Reed {
 
 	fn process(&mut self, vc: &[NoteControls], g: &InstrumentControls, output: &mut [f32; BLOCK]) {
 		self.g = *g;
-		let nv = (self.nvoices.max(0) as usize).min(vc.len());
+		let nv = self.nvoices.min(vc.len());
 		self.vc[..nv].copy_from_slice(&vc[..nv]);
 		// shake: accelerometer magnitude above rest, smoothed per block
 		let sh = clampr((self.g.motion.accel_g - 1.15) * 0.8, 0.0, 1.0);
@@ -734,7 +734,7 @@ unsafe impl Engine for Reed {
 		let e = Shared { sr: self.sr, life: self.life, growl_from: self.growl_from, shake: self.shake };
 		// SAFETY: the host's bulk region (init)
 		let b = unsafe { &mut *self.bulk };
-		let nv = self.nvoices.max(0) as usize;
+		let nv = self.nvoices;
 		for (v, ((s, c), (main, tube))) in
 			self.vs[..nv].iter_mut().zip(&self.vc[..nv]).zip(b.main.iter_mut().zip(b.tube.iter_mut())).enumerate()
 		{
@@ -761,10 +761,10 @@ unsafe impl Engine for Reed {
 	}
 
 	fn active_voices(&self) -> i32 {
-		let nv = self.nvoices.max(0) as usize;
+		let nv = self.nvoices;
 		self.vs[..nv].iter().map(|s| s.active).sum()
 	}
-	fn voices(&self) -> i32 {
+	fn voices(&self) -> usize {
 		self.nvoices
 	}
 	fn param(&self, i: usize) -> f32 {
