@@ -2,4 +2,5 @@ build/
 __pycache__/
 /target/
 rust/target/
+examples/mpe_file/target/
 dist/
