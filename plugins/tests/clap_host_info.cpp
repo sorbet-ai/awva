@@ -272,7 +272,7 @@ int info_test(const char* lib_path, const char* preset_dir) {
 	for (int i = 0; names && i < listed; i++) names = presets.names[static_cast<size_t>(i)] == nd.presets[i].name;
 	check(names, "preset discovery: the " + std::to_string(nd.num_presets) + " factory presets, by name");
 	const auto* pl = in.ext<clap_plugin_preset_load>(CLAP_EXT_PRESET_LOAD);
-	if (nd.num_presets > 1) {
+	if (names && nd.num_presets > 1) {
 		rescans = loaded_presets = 0;
 		const std::string key = presets.keys[static_cast<size_t>(nd.num_presets - 1)];
 		const bool loaded = pl && pl->from_location(in.p, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, key.c_str());

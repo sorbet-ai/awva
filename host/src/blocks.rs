@@ -8,9 +8,8 @@
 //! size gives the same samples, at any rate. Subnormal samples go out as zero.
 use awva_component::abi::{NSC_BLOCK, NscEvent};
 
-/// the events a queue holds (more ahead of the audio are dropped), and a block takes at most
+/// the events a queue holds (more ahead of the audio are refused)
 const QUEUE: usize = 4096;
-const BLOCK_EVENTS: usize = 1024;
 
 #[derive(Clone, Copy)]
 struct Ev {
@@ -30,8 +29,10 @@ pub struct Blocks {
 	block_ev: Box<[NscEvent]>,
 }
 
-impl Default for Blocks {
-	fn default() -> Self {
+impl Blocks {
+	/// the blocks of an instance whose component takes at most max_events events a block (its
+	/// descriptor's: nsc.h's ended() guarantee holds within it; more wait for the next block)
+	pub fn new(max_events: i32) -> Blocks {
 		Blocks {
 			blocks: 0,
 			pos: NSC_BLOCK,
@@ -39,7 +40,7 @@ impl Default for Blocks {
 			queue: vec![Ev { frame: 0, w: [0; 4], note_id: -1 }; QUEUE].into_boxed_slice(),
 			head: 0,
 			count: 0,
-			block_ev: vec![NscEvent { frame: 0, note_id: -1, words: [0; 4] }; BLOCK_EVENTS].into_boxed_slice(),
+			block_ev: vec![NscEvent { frame: 0, note_id: -1, words: [0; 4] }; (max_events.max(1) as usize).min(QUEUE)].into_boxed_slice(),
 		}
 	}
 }
@@ -74,6 +75,10 @@ impl Blocks {
 	/// (under QUIET: a host may then stop calling, CLAP's sleep)
 	pub fn idle(&self) -> bool {
 		self.count == 0 && self.buf.iter().all(|c| c[self.pos..].iter().all(|&x| x.abs() < QUIET))
+	}
+	/// the events the queue can take before it is full
+	pub fn room(&self) -> usize {
+		QUEUE - self.count
 	}
 	/// the absolute frame of the next sample out
 	pub fn frame(&self) -> u64 {
@@ -110,7 +115,7 @@ impl Blocks {
 	fn take_block_events(&mut self) -> usize {
 		let b0 = self.blocks * NSC_BLOCK as u64;
 		let mut n = 0;
-		while self.count > 0 && n < BLOCK_EVENTS {
+		while self.count > 0 && n < self.block_ev.len() {
 			let e = self.queue[self.head];
 			if e.frame >= b0 + NSC_BLOCK as u64 {
 				break;
@@ -131,7 +136,7 @@ mod tests {
 
 	/// a block's events, as the render call is given them: (block, frame in it)
 	fn blocks_seen(buffers: &[usize], events: &[u64]) -> Vec<(u64, i32)> {
-		let mut b = Blocks::default();
+		let mut b = Blocks::new(1024);
 		let mut seen = Vec::new();
 		let (mut at, mut k) = (0u64, 0);
 		for &n in buffers {
@@ -159,7 +164,7 @@ mod tests {
 
 	#[test]
 	fn idle_is_nothing_queued_and_the_rest_of_the_block_silent() {
-		let mut b = Blocks::default();
+		let mut b = Blocks::new(1024);
 		assert!(b.idle());
 		b.push(40, [0x2090_4000, 0, 0, 0], -1).expect("room");
 		assert!(!b.idle(), "an event waits for its block");
@@ -174,14 +179,27 @@ mod tests {
 
 	#[test]
 	fn a_full_queue_refuses_an_event_until_its_blocks_take_theirs() {
-		let mut b = Blocks::default();
+		let mut b = Blocks::new(1024);
 		for _ in 0..QUEUE {
 			b.push(0, [0x2090_4000, 0, 0, 0], -1).expect("room");
 		}
 		assert_eq!(b.push(40, [0x2080_4000, 0, 0, 0], -1), Err(Full));
 		let (mut l, mut r) = ([0.0; 1], [0.0; 1]);
-		b.play(&mut l, &mut r, |_, _, ev, _| assert_eq!(ev.len(), BLOCK_EVENTS));
+		b.play(&mut l, &mut r, |_, _, ev, _| assert_eq!(ev.len(), 1024, "the component's max_events"));
 		assert_eq!(b.push(40, [0x2080_4000, 0, 0, 0], -1), Ok(()), "block 0 took its 1024");
+	}
+
+	#[test]
+	fn a_block_takes_at_most_the_components_max_events() {
+		// (a package's component takes 256 a block: nsc.h's ended() guarantee holds within it)
+		let mut b = Blocks::new(256);
+		for _ in 0..600 {
+			b.push(0, [0x2090_4000, 0, 0, 0], -1).expect("room");
+		}
+		let mut seen = Vec::new();
+		let (mut l, mut r) = ([0.0; 96], [0.0; 96]);
+		b.play(&mut l, &mut r, |_, _, ev, _| seen.push(ev.len()));
+		assert_eq!(seen, [256, 256, 88]);
 	}
 
 	#[test]

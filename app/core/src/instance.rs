@@ -39,7 +39,7 @@ impl Instance {
 	/// an instance at a rate, with the plugins' voices; Err: the engine refused it
 	pub fn new(c: Component, rate: i32) -> Result<Box<Self>, InitError> {
 		let nv = MAX_VOICES.min(c.desc().max_voices);
-		Ok(Box::new(Self { engine: awva_host::Instance::new(c, rate, nv)?, blocks: Blocks::default(), nv }))
+		Ok(Box::new(Self { engine: awva_host::Instance::new(c, rate, nv)?, blocks: Blocks::new(c.desc().max_events), nv }))
 	}
 	/// init at another rate, the sound kept (as the plugin's activate()); refused: nothing changed
 	pub fn reinit(&mut self, rate: i32) -> Result<(), InitError> {

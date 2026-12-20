@@ -115,9 +115,17 @@ fn load_plugin(path: &str) -> Option<Plugin> {
 	}
 }
 
-/// the plugin: a factory preset by preset-load (-1: its default sound), the events in host blocks
+/// the plugin: a factory preset by preset-load, its load key (None: its default sound), the events in host blocks
 /// (block > 0: that size; 0: random 1 .. 1024); its left and right outputs
-fn play_plugin(pl: &Plugin, preset: i32, midi1: bool, ev: &[TimedUmp], frames: u64, rate: i32, block: u32) -> Option<(Vec<f32>, Vec<f32>)> {
+fn play_plugin(
+	pl: &Plugin,
+	preset: Option<&str>,
+	midi1: bool,
+	ev: &[TimedUmp],
+	frames: u64,
+	rate: i32,
+	block: u32,
+) -> Option<(Vec<f32>, Vec<f32>)> {
 	let name = CString::new("render_equal").expect("no NUL");
 	let vendor = CString::new("Sorbet AI").expect("no NUL");
 	let empty = CString::new("").expect("no NUL");
@@ -148,9 +156,9 @@ fn play_plugin(pl: &Plugin, preset: i32, midi1: bool, ev: &[TimedUmp], frames: u
 		// before its next block; the app's audio thread the same)
 		(p.activate?)(p, rate as f64, 1, 4096);
 		(p.start_processing?)(p);
-		if preset >= 0 {
+		if let Some(key) = preset {
 			let pl = (p.get_extension?)(p, CLAP_EXT_PRESET_LOAD.as_ptr()) as *const clap_plugin_preset_load;
-			let key = CString::new(format!("{preset:03}")).expect("no NUL");
+			let key = CString::new(key).ok()?;
 			if pl.is_null() || !((*pl).from_location?)(p, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, std::ptr::null(), key.as_ptr()) {
 				return None;
 			}
@@ -308,7 +316,9 @@ fn main() -> ExitCode {
 					continue;
 				};
 				for block in [512, 0] {
-					let (pl, pr) = play_plugin(&plugin, preset, midi1, &ev, frames, rate, block).unwrap_or_default();
+					// (the plugin's load key for it, as its preset discovery lists it: "<index> <name>")
+					let key = usize::try_from(preset).ok().map(|i| format!("{i:03} {}", awva_core::awva_host::text(c.presets()[i].name)));
+					let (pl, pr) = play_plugin(&plugin, key.as_deref(), midi1, &ev, frames, rate, block).unwrap_or_default();
 					let (mut peak, mut bad, mut bad_out, mut first) = (0.0f64, 0usize, 0usize, 0usize);
 					for i in 0..(frames as usize).min(pl.len()) {
 						peak = peak.max(pl[i].abs() as f64);

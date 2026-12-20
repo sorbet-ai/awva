@@ -93,14 +93,20 @@ unsafe extern "C" fn in_size(l: *const clap_input_events) -> u32 {
 	unsafe { (*((*l).ctx as *const Vec<Raw>)).len() as u32 }
 }
 unsafe extern "C" fn in_get(l: *const clap_input_events, i: u32) -> *const clap_event_header {
-	// SAFETY: as in_size
-	unsafe { (&*((*l).ctx as *const Vec<Raw>)).get(i as usize).map_or(std::ptr::null(), |r| &r.h) }
+	// SAFETY: as in_size (an index past the end: the plugin broke CLAP's contract)
+	unsafe { &(&*((*l).ctx as *const Vec<Raw>))[i as usize].h }
+}
+thread_local! {
+	/// the time of the plugin's last output event in the call, and whether they came in time order
+	/// (CLAP's rule)
+	static OUT_ORDER: Cell<(u32, bool)> = const { Cell::new((0, true)) };
 }
 unsafe extern "C" fn out_push(l: *const clap_output_events, e: *const clap_event_header) -> bool {
 	// SAFETY: ctx is the Vec<Out> (Plug::process); e the plugin's event, its type read first
 	unsafe {
 		let out = &mut *((*l).ctx as *mut Vec<Out>);
 		let h = &*e;
+		OUT_ORDER.set((h.time, OUT_ORDER.get().1 && h.time >= OUT_ORDER.get().0));
 		out.push(match h.type_ {
 			CLAP_EVENT_NOTE_END => {
 				let n = &*e.cast::<clap_event_note>();
@@ -279,8 +285,10 @@ impl Plug {
 			in_events: &ins,
 			out_events: &outs,
 		};
+		OUT_ORDER.set((0, true));
 		// SAFETY: the audio thread's call, everything it points at alive until it returns
 		let status = unsafe { ((*self.p).process.expect("process"))(self.p, &pr) };
+		assert!(OUT_ORDER.get().1, "the plugin's events in time order");
 		self.steady.set(self.steady.get() + n as i64);
 		self.frames.set(self.frames.get() + n as u64);
 		drop(raws);
@@ -409,9 +417,9 @@ fn a_full_queue_plays_the_note_late_and_ends_it() {
 	let mut p = Plug::new();
 	assert!(p.activate(48000.0));
 	let mut evs: Vec<Ev> = (0..4096).map(|_| Ev::Midi { t: 0, data: [0xb0, 7, 100] }).collect();
-	evs.extend([Ev::On { t: 40, key: 60, id: 7 }, Ev::Off { t: 600, key: 60, id: 7 }]);
+	evs.extend([Ev::On { t: 600, key: 60, id: 7 }, Ev::Off { t: 900, key: 60, id: 7 }]);
 	let a = p.process(1024, &evs);
-	assert!(a.l[40..].iter().any(|&x| x != 0.0), "the note sounds");
+	assert!(a.l[600..].iter().any(|&x| x != 0.0), "the note sounds");
 	let (out, slept) = p.play_out(4.0, 48000.0);
 	assert_eq!(ends(&[a.out, out].concat()), [7], "its NOTE_END");
 	assert!(slept, "no slot held: it sleeps");
@@ -616,4 +624,16 @@ static REFUSING: EntryDescriptor = clack_plugin::clack_entry!(Entry, |_| Entry::
 fn a_component_that_refuses_init_makes_no_plugin() {
 	// (finding host-14) nothing of an instance never initialized is reachable
 	assert!(Plug::of(&REFUSING).is_none());
+}
+
+#[test]
+fn a_host_load_after_the_editors_choice_wins() {
+	// (review of host-11) the editor chose a preset, the host loads another before its callback:
+	// the host's stays
+	let p = Plug::new();
+	p.shared().gui_select(3);
+	assert!(p.load_factory(&key(5)));
+	p.callback();
+	assert_eq!(p.shared().preset(), 5);
+	assert_eq!(p.shared().view.preset(), 5);
 }

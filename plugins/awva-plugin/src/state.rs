@@ -24,9 +24,11 @@ const MAX_TEXT: usize = 1 << 20;
 const PLUGIN_KEY: &str = "awva-plugin";
 
 impl MainThread<'_> {
-	/// a preset file's values (every parameter; output: keep_output), read in the scratch instance
-	/// so the one playing isn't touched: None if it isn't this engine's preset
-	fn read_preset(&self, json: &[u8], keep_output: f32) -> Option<Vec<f32>> {
+	/// a preset file read in the scratch instance (so the one playing isn't touched): every
+	/// parameter's value (output: keep_output), and the sound as the component writes it back (the
+	/// file the audio thread loads: its values and heroes, a few KB whatever the text was); None if
+	/// it isn't this engine's preset
+	fn read_preset(&self, json: &[u8], keep_output: f32) -> Option<(Vec<f32>, Vec<u8>)> {
 		let s = self.shared;
 		let mut scratch = self.scratch.borrow_mut();
 		let sx = s.scratch(&mut scratch)?;
@@ -35,13 +37,13 @@ impl MainThread<'_> {
 		if let Some(o) = s.out_index {
 			values[o] = keep_output;
 		}
-		Some(values)
+		Some((values, sx.save_preset("")))
 	}
 	/// a preset file into the plugin, as the component reads it (its values, its heroes), with an
 	/// output level and mono: false if it isn't this engine's preset
 	fn load_preset_text(&self, json: &[u8], output: f32, mono: Option<bool>) -> bool {
-		let Some(values) = self.read_preset(json, output) else { return false };
-		self.load_sound(Load::file(json, values, mono));
+		let Some((values, file)) = self.read_preset(json, output) else { return false };
+		self.load_sound(Load::file(file, values, mono));
 		true
 	}
 	/// the state: the sound as the component writes it (awva-preset/1), with the plugin's own key
@@ -63,6 +65,7 @@ impl MainThread<'_> {
 	/// a state into the plugin: false if it isn't this engine's
 	pub fn load(&self, st: &[u8]) -> bool {
 		let s = self.shared;
+		s.forget_editor_preset(); // (the host's load comes after it)
 		let Ok(Value::Object(sound)) = serde_json::from_slice(st) else { return false };
 		let own = sound.get(PLUGIN_KEY);
 		let field = |k: &str| own.and_then(|o| o.get(k));
@@ -70,7 +73,7 @@ impl MainThread<'_> {
 		let mono = Some(field("mono").and_then(Value::as_bool).unwrap_or(false));
 		let fac = field("factory_preset").and_then(Value::as_str).and_then(|n| s.c().preset_named(n)).unwrap_or(-1);
 		// (another engine's state, or not a preset: refused, nothing changed)
-		let Some(values) = self.read_preset(st, output) else { return false };
+		let Some((values, file)) = self.read_preset(st, output) else { return false };
 		// the master effects first: the sound's load tells the host to read the values again
 		self.load_effects(field("effects"));
 		// a sound made from a factory preset: restored the way it was made, the preset (so the
@@ -79,7 +82,7 @@ impl MainThread<'_> {
 		if fac >= 0 {
 			self.load_sound(Load::preset(fac, values, mono));
 		} else {
-			self.load_sound(Load::file(st, values, mono));
+			self.load_sound(Load::file(file, values, mono));
 		}
 		true
 	}
@@ -131,6 +134,7 @@ impl PluginPresetLoadImpl for MainThread<'_> {
 	/// a factory preset by its load key (preset-discovery lists them: load_key), or a preset file by
 	/// its path
 	fn load_from_location(&self, location: Location, key: Option<&CStr>) -> Result<(), PluginError> {
+		self.shared.forget_editor_preset(); // (the host's load comes after it)
 		let ok = match location {
 			Location::Plugin => {
 				let i = key.and_then(|k| k.to_str().ok()).and_then(|k| preset_of_key(self.shared.c(), k));

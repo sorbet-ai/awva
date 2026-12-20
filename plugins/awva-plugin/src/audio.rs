@@ -125,7 +125,8 @@ impl<'a> Audio<'a> {
 	// --- events ----------------------------------------------------------------------------------
 	/// an event into the queue: false when it can't take it. A full queue first plays the audio up
 	/// to the event (its blocks take their events, the parameters before it are applied), so a
-	/// call's events are lost only past 4096 at about one time.
+	/// call's events are lost only past 4096 at about one time (the component's own queue,
+	/// max_events, is the bound there anyway: a flood at one moment overflows it first).
 	fn push(&mut self, c: &mut Call, f: u64, w: [u32; 4], note_id: i32) -> bool {
 		if self.blocks.push(f, w, note_id).is_ok() {
 			return true;
@@ -135,7 +136,8 @@ impl<'a> Audio<'a> {
 	}
 	/// the audio rendered up to frame `to` of the call, each parameter value applied at its time
 	fn advance(&mut self, c: &mut Call, to: u32) {
-		while let Some(e) = c.input.get(c.param) {
+		// (CLAP's get is defined for an index under the list's size only)
+		while let Some(e) = (c.param < c.input.len()).then(|| c.input.get(c.param)).flatten() {
 			// SAFETY: the host's event header
 			let h = unsafe { &*e.as_raw() };
 			if is_param(h) {
@@ -180,8 +182,14 @@ impl<'a> Audio<'a> {
 		let channel = if (0..16).contains(&e.channel) { e.channel } else { 0 };
 		let token = self.s.next_token.load(Ordering::Relaxed);
 		let w = [w0_of(0x90, channel as u8, e.key as u8, 0), u16_of(e.velocity) << 16, 0, 0];
-		let slot = self.notes.iter().position(|n| !n.used);
+		let free = |notes: &[Note; NOTES]| notes.iter().position(|n| !n.used);
+		let mut slot = free(&self.notes);
+		if slot.is_none() {
+			self.advance(c, t); // (the audio up to the note: the notes that ended by then free theirs)
+			slot = free(&self.notes);
+		}
 		let Some(k) = slot.filter(|_| self.push(c, c.start + t as u64, w, token)) else {
+			self.advance(c, t); // (its NOTE_END after every event the audio before it sent: in time order)
 			if let Some(out) = c.out.as_deref_mut() {
 				let _ = out.try_push(NoteEndEvent::new(t, Pckn::from_raw(e.port_index, channel, e.key, e.note_id)));
 			}
@@ -200,7 +208,7 @@ impl<'a> Audio<'a> {
 				continue;
 			}
 			// (a superseded note's note-off doesn't go out; one the queue can't take leaves the note
-			// held, as the component has it, for a later note-off)
+			// held, as the component has it)
 			if n.superseded || self.push(c, f, [w0_of(0x80, n.channel as u8, n.key as u8, 0), u16_of(e.velocity) << 16, 0, 0], -1) {
 				self.notes[k].held = false;
 			}
@@ -234,12 +242,13 @@ impl<'a> Audio<'a> {
 		if h.space_id != CLAP_CORE_EVENT_SPACE_ID {
 			return;
 		}
-		let f = c.start + h.time as u64;
+		let t = h.time.min(c.n.saturating_sub(1)); // (a host's time past its buffer: its last frame)
+		let f = c.start + t as u64;
 		let p = h as *const clap_event_header;
 		// SAFETY: the host's event, its type checked first (a header is the start of its event)
 		unsafe {
 			match h.type_ {
-				CLAP_EVENT_NOTE_ON => self.note_on(c, h.time, &*p.cast::<clap_event_note>()),
+				CLAP_EVENT_NOTE_ON => self.note_on(c, t, &*p.cast::<clap_event_note>()),
 				// (a choke releases the note, as a note-off: nsc.h has no per-note stop at once, and a
 				// note already released goes on into its tail; lib.rs)
 				CLAP_EVENT_NOTE_OFF | CLAP_EVENT_NOTE_CHOKE => self.note_off(c, f, &*p.cast::<clap_event_note>()),
@@ -337,7 +346,7 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 		let a = Audio {
 			s,
 			live,
-			blocks: Blocks::default(),
+			blocks: Blocks::new(s.d().max_events),
 			notes: [FREE; NOTES],
 			source,
 			// SAFETY: plain numbers, all zero (nsc_voice{} as the C++ host value-initializes it)

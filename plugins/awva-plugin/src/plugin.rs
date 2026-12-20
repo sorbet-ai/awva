@@ -50,8 +50,8 @@ pub struct Load {
 
 impl Load {
 	/// a preset file, its values (every parameter's: read from it, the output level the plugin's)
-	pub fn file(text: &[u8], values: Vec<f32>, mono: Option<bool>) -> Load {
-		Load { file: Some(text.to_vec()), preset: -1, values, mono }
+	pub fn file(text: Vec<u8>, values: Vec<f32>, mono: Option<bool>) -> Load {
+		Load { file: Some(text), preset: -1, values, mono }
 	}
 	/// factory preset i, then values (every parameter's)
 	pub fn preset(i: i32, values: Vec<f32>, mono: Option<bool>) -> Load {
@@ -356,6 +356,11 @@ impl<'a> Shared<'a> {
 	pub fn gui_select(&self, i: i32) {
 		self.gui_preset.store(i, Ordering::Release);
 		self.host.request_callback();
+	}
+	/// the main thread: a preset the editor chose and the main thread hasn't loaded yet, dropped (a
+	/// load of the host's came after it)
+	pub fn forget_editor_preset(&self) {
+		self.gui_preset.store(-1, Ordering::Release);
 	}
 	/// the editor's value v of parameter k no longer shown (applied, or dropped), unless the editor
 	/// has set another since
