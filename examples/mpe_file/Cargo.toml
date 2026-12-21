@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # mpe_file: a program of your own that plays an awva engine (README.md, "Use an engine in your own
 # program"). A project of its own, as yours would be: awva-host (an engine's component as a host has
-# it) and awva-sdk (awva's engines linked in, MIDI files, WAV), both by path to an awva checkout.
+# it, WAV) and awva-sdk (awva's engines linked in, MIDI files), both by path to an awva checkout.
 [package]
 name = "mpe_file"
 edition = "2024"

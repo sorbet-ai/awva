@@ -6,8 +6,7 @@
 //!   input.rs      what plays one offline: controls block by block (a controls file), or MIDI at
 //!                 frames (a UMP file, a Standard MIDI File: smf.rs) for the component's MIDI side
 //!   regions.rs    a component's region between guards, as the suites place it
-//!   files.rs      a file's identity for a log, a render's hash, float32 and WAV files, numbers
-//!                 as printf writes them
+//!   files.rs      a file's identity for a log, a render's hash, float32 files
 //!   loudness.rs   a render measured for ears (BS.1770-4): integrated loudness, true peak
 //!   levels.rs     the golden renders' levels against their baselines (levels.txt): never louder
 //!   presets.rs    the factory presets as files (presets/), as the engines' components save them

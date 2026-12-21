@@ -5,7 +5,7 @@
 //! library's path, an instance of it (awva-host), and an audio loop that hands the engine each
 //! buffer's MIDI and takes its samples, a buffer at a time, as a sound card's callback would.
 //!
-//!   mpe_file IN.mid OUT.wav [ENGINE [PRESET]]   render (16-bit WAV); prints the hash of the samples
+//!   mpe_file IN.mid OUT.wav [ENGINE [PRESET]]   render (a float WAV); prints the hash of the samples
 //!   mpe_file --demo OUT.mid                     write a short MPE file to play
 //!
 //! The samples are `awva_render --engine ENGINE --midi IN.mid --ftz`'s, bit for bit: an instance
@@ -15,9 +15,10 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use awva_host::abi::NSC_BLOCK;
+use awva_host::wav::write_wav;
 use awva_host::{Blocks, Instance};
 use awva_sdk::engines::{engine, find_preset};
-use awva_sdk::files::{hash_samples, write_wav16};
+use awva_sdk::files::hash_samples;
 use awva_sdk::input::midi_events;
 use awva_sdk::smf::{self, MidiEvent};
 
@@ -76,10 +77,9 @@ fn render(input: &Path, output: &Path, engine_name: &str, preset: Option<&str>) 
 	// the audio loop: each buffer's events queued at their frames, then the buffer played; the
 	// instance's block driver renders a 32-frame block whenever one is due
 	let frames = ((file.seconds + 2.0) * RATE as f64 / NSC_BLOCK as f64) as usize * NSC_BLOCK; // (the file and 2 s of tail, whole blocks)
-	let channels: u16 = if e.c.desc().channels == 2 { 2 } else { 1 };
 	let mut blocks = Blocks::new(e.c.desc().max_events);
 	let (mut l, mut r) = ([0.0f32; BUFFER], [0.0f32; BUFFER]);
-	let mut out = Vec::with_capacity(frames * channels as usize);
+	let (mut left, mut right) = (Vec::with_capacity(frames), Vec::with_capacity(frames));
 	let mut next = 0;
 	while blocks.frame() < frames as u64 {
 		let n = BUFFER.min(frames - blocks.frame() as usize);
@@ -91,15 +91,13 @@ fn render(input: &Path, output: &Path, engine_name: &str, preset: Option<&str>) 
 			next += 1;
 		}
 		blocks.play(&mut l[..n], &mut r[..n], |_, _, ev, buf| inst.process(ev, buf));
-		if channels == 2 {
-			out.extend(l[..n].iter().zip(&r[..n]).flat_map(|(&a, &b)| [a, b]));
-		} else {
-			out.extend_from_slice(&l[..n]);
-		}
+		left.extend_from_slice(&l[..n]);
+		right.extend_from_slice(&r[..n]);
 	}
 
-	write_wav16(output, &out, channels, RATE as u32, "mpe_file", &format!("{} {}", e.c.id(), input.display()))
-		.map_err(|err| format!("{}: {err}", output.display()))?;
+	write_wav(output, RATE, &left, &right).map_err(|err| format!("{}: {err}", output.display()))?;
+	// (the samples hashed as awva_render hashes them: a mono engine's one channel, else L R interleaved)
+	let out = if e.c.desc().channels == 2 { left.iter().zip(&right).flat_map(|(&a, &b)| [a, b]).collect() } else { left };
 	let rms = (out.iter().map(|&x| x as f64 * x as f64).sum::<f64>() / out.len() as f64).sqrt();
 	println!(
 		"{} through {}: {} messages, {:.1} s, rms {rms:.4}\nhash {:016x}",

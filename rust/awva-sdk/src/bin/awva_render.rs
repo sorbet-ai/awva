@@ -39,15 +39,15 @@
 //!   --ctl-out FILE    the controls the engine got (the --ctl layout)
 //!   --out FILE.f32    the render as float32: the engine's channels (a mono engine's one), L R
 //!                     interleaved through the effects
-//!   --wav FILE.wav    16 bit WAV, clipped at full scale (1); its INFO chunk names the engine,
-//!                     preset and input
+//!   --wav FILE.wav    a stereo float WAV (awva-host's: the samples exact; a mono engine's on both
+//!                     channels)
 //!   --manifest FILE   a JSON record of the render: engine, preset, parameters, input, settings,
 //!                     outputs, peak and hash
 //!   --listen          a render for ears: stereo through the master effects, normalised to --lufs
 //!                     (integrated loudness, ITU-R BS.1770-4; default -23, EBU R128) with its true
-//!                     peak (4x oversampled) at or under --true-peak (dBTP, default -1); --wav is then
-//!                     24 bit, not scaled or clipped. Refused (exit 1, nothing written) if it is
-//!                     silent, non-finite, or would pass the ceiling at that loudness. The scripted
+//!                     peak (4x oversampled) at or under --true-peak (dBTP, default -1). Refused
+//!                     (exit 1, nothing written) if it is silent, non-finite, or would pass the
+//!                     ceiling at that loudness. The scripted
 //!                     performances are stress scripts for regression, not for listening.
 //!   --lufs L, --true-peak C   the listening render's loudness and ceiling
 //!   --check           fail (exit 1) on non-finite output, a peak over --max-peak (default 2, the
@@ -72,9 +72,10 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use awva_component::abi::NSC_BLOCK;
+use awva_host::wav::write_wav;
 use awva_host::{Offline, Render, Tap, TimedUmp, text};
 use awva_sdk::engines::{LINKED, engine, find_preset};
-use awva_sdk::files::{hash_samples, identity, read_f32, write_f32, write_wav16, write_wav24};
+use awva_sdk::files::{hash_samples, identity, read_f32, write_f32};
 use awva_sdk::input::{CTL_WIDTH, Controls, Input, Source, at_rest};
 use awva_sdk::json::{self, g};
 use awva_sdk::levels::{self, Levels};
@@ -369,8 +370,8 @@ fn main() -> ExitCode {
 	}
 	let compute_s = compute.elapsed().as_secs_f64();
 	// (the silence of --settle: nothing of it written)
-	let (l, r) = (l.split_off(nsettle * NSC_BLOCK), r.split_off(nsettle * NSC_BLOCK));
-	let mut out = if channels == 2 { l.iter().zip(&r).flat_map(|(&x, &y)| [x, y]).collect() } else { l };
+	let (mut l, mut r) = (l.split_off(nsettle * NSC_BLOCK), r.split_off(nsettle * NSC_BLOCK));
+	let mut out = if channels == 2 { l.iter().zip(&r).flat_map(|(&x, &y)| [x, y]).collect() } else { l.clone() };
 
 	// the listening render: normalised to its loudness, its true peak checked, refused if it would clip
 	let (mut lufs_raw, mut lufs_out, mut tp_out, mut gain_db) = (f64::NAN, f64::NAN, f64::NAN, 0.0);
@@ -386,7 +387,7 @@ fn main() -> ExitCode {
 		}
 		gain_db = a.lufs - lufs_raw;
 		let gain = 10f64.powf(gain_db / 20.0) as f32;
-		for x in &mut out {
+		for x in out.iter_mut().chain(&mut l).chain(&mut r) {
 			*x *= gain;
 		}
 		lufs_out = loudness(&out, channels, sr);
@@ -427,12 +428,7 @@ fn main() -> ExitCode {
 		wrote(p, write_f32(p, &out));
 	}
 	if let Some(p) = &a.wav {
-		let res = if a.listen {
-			write_wav24(p, &out, channels as u16, sr as u32)
-		} else {
-			write_wav16(p, &out, channels as u16, sr as u32, "awva_render", &format!("{head}{shaping}; input {input}"))
-		};
-		wrote(p, res);
+		wrote(p, write_wav(p, sr, &l, &r));
 	}
 	if let Some(p) = &a.ctl_out {
 		wrote(p, Controls::write(p, &ctl_rec));

@@ -66,7 +66,7 @@ Two ways in, each with a small example in `examples/` that the tests build and r
   build/sdk/examples/c_host build/sdk/components va va.wav
   ```
 
-- **From Rust, through awva-host.** A crate of your own depends, by path to an awva checkout, on `awva-host` (an engine's component as every awva host has it: an instance, and its block driver, which plays 32-frame blocks at any buffer size) and `awva-sdk` (awva's engines linked in, by name, or any component library by its path; MIDI files; WAV). The component takes MIDI 2.0, MIDI 1.0 and MPE itself. [`examples/mpe_file`](examples/mpe_file/src/main.rs), a crate of its own, plays a standard MIDI file, MPE or plain, through an engine in an audio loop of 512-frame buffers, as a sound card's callback would, sample for sample as `awva_render --midi IN.mid --ftz` renders it; `--demo` writes an MPE file to try.
+- **From Rust, through awva-host.** A crate of your own depends, by path to an awva checkout, on `awva-host` (an engine's component as every awva host has it: an instance, and its block driver, which plays 32-frame blocks at any buffer size; the offline renderer; WAV) and `awva-sdk` (awva's engines linked in, by name, or any component library by its path; MIDI files). The component takes MIDI 2.0, MIDI 1.0 and MPE itself. [`examples/mpe_file`](examples/mpe_file/src/main.rs), a crate of its own, plays a standard MIDI file, MPE or plain, through an engine in an audio loop of 512-frame buffers, as a sound card's callback would, sample for sample as `awva_render --midi IN.mid --ftz` renders it; `--demo` writes an MPE file to try.
 
   ```
   cargo run --release --manifest-path examples/mpe_file/Cargo.toml -- --demo demo.mid
