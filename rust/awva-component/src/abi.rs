@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
-//! The component ABI (component/include/nsc/nsc.h, NSC_ABI 8) as Rust types: the same layouts,
+//! The component ABI (component/include/nsc/nsc.h, NSC_ABI 9) as Rust types: the same layouts,
 //! checked below against the sizes and offsets nsc.h asserts.
 use core::ffi::{c_char, c_void};
 
 pub use awva_dsp::{InstrumentControls as NscGlobals, NoteControls as NscVoice};
 
-pub const NSC_ABI: u32 = 8;
+pub const NSC_ABI: u32 = 9;
 pub const NSC_MAGIC: u32 = 0x3143_534e; // "NSC1"
 pub const NSC_BLOCK: usize = 32;
 pub const NSC_MAX_HEROES: usize = 8;

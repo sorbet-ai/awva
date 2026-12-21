@@ -33,5 +33,5 @@ Each page has a reference part generated from the engine's component (its descri
 
 <!-- awva_docs: end -->
 
-- [Writing a host](writing_a_host.md): a plugin or an embedded instrument, on the engine component (ABI 8).
+- [Writing a host](writing_a_host.md): a plugin or an embedded instrument, on the engine component (ABI 9).
 - [Parameter icons](icons.md): the icons and the words a host shows for each parameter (its label, hover text and icon).

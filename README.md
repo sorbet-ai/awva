@@ -31,7 +31,7 @@ Ways to host and play them:
 | `Cargo.toml` | the hosts' Rust workspace (`host/`, the plugins, the app): awva's one version (the release tag's), one lock, one toolchain (`rust-toolchain.toml`) |
 | `ci/` | the CI jobs, one script each, as GitHub runs them and as `ci/local.sh` runs them on a PC (below) |
 
-**The component (ABI 8).** `component/include/nsc/nsc.h` is a C ABI that loads one engine from its own shared library. It takes UMP in, at integer frames, in calls of any frame count. Parameters have stable ids, declared defaults and, for people, a label, a hover text and an icon (`docs/icons.md`); an `output` level follows the engine's own. Notes carry host ids, handed back by `ended()`. The descriptor gives a title, a short name, a colour, the heroes, the presets and the sample rates (11025 .. 192000). `awva_add_component()` builds an engine as a component library inside another project. See `component/README.md`, and `docs/writing_a_host.md` for a host: a plugin or an embedded instrument.
+**The component (ABI 9).** `component/include/nsc/nsc.h` is a C ABI that loads one engine from its own shared library. It takes UMP in, at integer frames, in calls of any frame count. Parameters have stable ids, declared defaults and, for people, a label, a hover text and an icon (`docs/icons.md`); an `output` level follows the engine's own. Notes carry host ids, handed back by `ended()`. The descriptor gives a title, a short name, a colour, the heroes, the presets and the sample rates (11025 .. 192000). `awva_add_component()` builds an engine as a component library inside another project. See `component/README.md`, and `docs/writing_a_host.md` for a host: a plugin or an embedded instrument.
 
 Build and test on their own:
 

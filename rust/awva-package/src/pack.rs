@@ -341,7 +341,7 @@ const PC_RELATIVE: [(u32, &str); 14] = [
 	(105, "THM_PC12"),
 ];
 
-/// the ABI 8 descriptor's fields (nsc.h nsc_desc with 32-bit pointers), from the image
+/// the ABI 9 descriptor's fields (nsc.h nsc_desc with 32-bit pointers), from the image
 struct Desc {
 	id: u32,
 	uid: u32,
@@ -571,7 +571,7 @@ fn build_module(elf: &Elf, stack: &StackOf, target: &Target) -> Res<(Vec<u8>, St
 		return refuse("the component table is outside the image");
 	}
 	let d = Desc::read(&image, rd32(&image, comp) as usize)?;
-	// the component's functions (desc, then 16 functions: ABI 8): the stack check's roots
+	// the component's functions (desc, then 16 functions: ABI 9): the stack check's roots
 	let by_addr: BTreeMap<u32, &str> =
 		elf.syms.iter().filter(|s| s.typ == STT_FUNC && !s.name.is_empty()).map(|s| (s.value & !1, s.name.as_str())).collect();
 	let roots: Vec<String> = (1..17)

@@ -9,7 +9,8 @@
 //! Usage: awva_controls (--ump FILE | --midi FILE) --out FILE.ctl [options]
 //!   --ump, --midi     the input, as awva_render takes it
 //!   --out FILE        the controls file: per block (its controls as the block's start gave them),
-//!                     10 voices x (pitch, pressure, pressure_rate, timbre), then the instrument's 5
+//!                     10 voices x (pitch, pressure, pressure_rate, timbre, starts: the notes
+//!                     started on it), then the instrument's 5
 //!   --seconds S       length (default: the input's, its last event and 2 s)
 //!   --rate HZ         sample rate (default 48000)
 //!   --control-hz H    the control rate, Hz (default 0: every block; an embedded host's scan, 500)

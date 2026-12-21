@@ -8,7 +8,7 @@
 #   awva-fx          the master effects after an engine (the board's and every host's): with the
 #                    feature "board" a static library the firmware links (thumbv7em-none-eabi), with
 #                    "abi" their C ABI (component/include/awva_fx.h) in awva-rs
-#   awva-component   an engine as an nsc_component (component/include/nsc/nsc.h, ABI 8): the
+#   awva-component   an engine as an nsc_component (component/include/nsc/nsc.h, ABI 9): the
 #                    embedded profile (a board module's) and, with the feature "pc", the MIDI side
 #                    and the preset files (a PC's)
 #   engines/<name>   one engine (awva-<name>): with the feature "module" it is a board module

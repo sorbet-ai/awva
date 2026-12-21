@@ -7,7 +7,7 @@ same design is what the plugins show in a DAW, drawn natively (`DESIGN.md`).
 - **`core/`**: the devices and the threads around the sound: MIDI in, audio out, the settings, in
   Rust (the crate `awva-core`), and `awva_app_cli`. Everything without a device is awva-host's
   (`../host`), the plugins' too: loading the engines through their C ABI
-  (`component/include/nsc/nsc.h`, ABI 8) from their libraries and packages, the catalog and its
+  (`component/include/nsc/nsc.h`, ABI 9) from their libraries and packages, the catalog and its
   presets, the player (the engine in 32-frame blocks, the master effects, the safety chain) and
   offline renders; so the app plays what the plugins play: `ctest -L app` (the plugins' build)
   checks every engine's output against its CLAP's, bit for bit. Audio and MIDI are ioquay's (C,

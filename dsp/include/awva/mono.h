@@ -27,6 +27,9 @@
 //             and the pitch goes to it in the shortest move
 // Lifting either key completes or reverts a change through the same pressures; the last key's
 // release is the voice's.
+// A new note on the voice (step() returns true; the host adds 1 to its voice's NoteControls::starts):
+// the first key from silence, or in the struck family a key that takes the voice over. A slur, a
+// glide or a finger's roll to another key is the same note moving.
 #ifndef AWVA_MONO_H_
 #define AWVA_MONO_H_
 
@@ -103,17 +106,20 @@ public:
 			if (st_.family == MonoFamily::struck) {
 				move_to(c.pitch, 0.0f);
 				strike_out_ = k.strike;
+				started_ = true; // (struck: every new key strikes a new note)
 			} else {
 				move_to(c.pitch, st_.fastest_s);
 			}
 		}
 	}
-	// a control step of `seconds`: the voice from every held key
-	void step(float seconds) {
-		if (n_ == 0) return;
+	// a control step of `seconds`: the voice from every held key. True: a new note starts on the
+	// voice with this step (the host adds 1 to its voice's starts)
+	[[nodiscard]] bool step(float seconds) {
+		if (n_ == 0) return false;
 		const Key& newest = k_[n_ - 1];
 		if (!sounding_) { // the first key: the voice starts on it
 			sounding_ = true;
+			started_ = true;
 			finger_ = newest.id;
 			pitch_ = target_ = newest.c.pitch;
 			mv_len_ = 0.0f;
@@ -125,11 +131,15 @@ public:
 			k_[i].age += seconds;
 			k_[i].pprev = k_[i].c.pressure > 0.0f ? k_[i].c.pressure : 0.0f;
 		}
+		const bool started = started_;
+		started_ = false;
+		return started;
 	}
 	// forget every key (the mode switched, all notes off)
 	void clear() {
 		n_ = 0;
 		sounding_ = false;
+		started_ = false;
 		finger_ = -1;
 		mv_len_ = 0.0f;
 	}
@@ -173,7 +183,7 @@ private:
 			// a slurred key's own press is no strike; its press is over when its rate is back at 0
 			if (k.slurred && !k.art && k.age > st_.decide_s && k.c.pressure_rate <= 0.0f) k.slurred = false;
 			m.rate += k.slurred && !k.art && k.c.pressure_rate > 0.0f ? 0.0f : k.c.pressure_rate;
-			if (k.art && i == 0) k.art = false; // (the oldest held: nothing left to articulate over)
+			if (k.art && i == 0) k.art = k.slurred = false; // (the oldest held: nothing left to articulate over, nor to slur from)
 			if (k.art) m.art = k.id;
 		}
 		return m;
@@ -200,7 +210,9 @@ private:
 		for (int i = 0; i < n_; i++)
 			if (k_[i].c.pressure > k_[best].c.pressure) best = i;
 		finger_ = k_[best].id;
-		return st_.family == MonoFamily::struck ? 0.0f : st_.fastest_s;
+		if (st_.family != MonoFamily::struck) return st_.fastest_s;
+		started_ = true;
+		return 0.0f;
 	}
 	// another key takes the fingering (held by key f) over past threshold + hysteresis: the move's
 	// time (-1: none takes it)
@@ -222,6 +234,7 @@ private:
 		finger_ = k_[best].id;
 		if (st_.family == MonoFamily::struck) {
 			strike_out_ = k_[best].strike > 0.2f ? k_[best].strike : 0.2f;
+			started_ = true;
 			return 0.0f;
 		}
 		const float t = bspeed > 0.0f ? st_.roll / bspeed : st_.slowest_s; // `roll` of the time the whole roll takes at this speed
@@ -290,6 +303,7 @@ private:
 	float pitch_ = 69.0f, target_ = 69.0f, off_ = 0.0f, mv_t_ = 0.0f, mv_len_ = 0.0f;
 	float strike_out_ = 0.0f; // (struck: the new key's strike, for one step)
 	float ref_ = 0.0f;        // the level the voice had as the keys began to overlap
+	bool started_ = false;    // a new note starts on the voice (step() says so once)
 };
 
 } // namespace awva::voices

@@ -447,6 +447,7 @@ impl<const NOTES: usize> Decoder<NOTES> {
 			velocity: n.velocity,
 			release: n.release,
 			gate: if n.on { 1 } else { 0 },
+			starts: 0, // (a note's own controls: the voice it plays counts its starts)
 		}
 	}
 	fn find(&self, channel: i32, key: i32) -> i32 {

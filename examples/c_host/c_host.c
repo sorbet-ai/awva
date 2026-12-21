@@ -18,8 +18,8 @@
 
 #include "nsc/nsc.h"
 
-/* written for ABI 8: nsc_event.note_id and ended() (2), short_name (3), max_events (4), nsc_config and process() at any frame count (5), nsc_param.label, hover and icon (6), nsc_desc.mono (7), load_values (8) */
-_Static_assert(NSC_ABI == 8, "c_host follows ABI 8");
+/* written for ABI 9: nsc_event.note_id and ended() (2), short_name (3), max_events (4), nsc_config and process() at any frame count (5), nsc_param.label, hover and icon (6), nsc_desc.mono (7), load_values (8), nsc_voice.starts (9: process_voices() only, which this host doesn't use) */
+_Static_assert(NSC_ABI == 9, "c_host follows ABI 9");
 
 #if defined(_WIN32)
 #include <windows.h>

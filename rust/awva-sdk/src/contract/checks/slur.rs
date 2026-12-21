@@ -64,8 +64,9 @@ fn family(s: &Subject) -> Option<MonoFamily> {
 
 /// the mono player's voice played on voice 0 of e, one block
 fn mono_block(e: &mut Under, vc: &mut [NscVoice], mono: &mut Mono<16>, out: &mut Vec<f32>) {
-	mono.step(BLOCK as f32 / SR as f32);
-	vc[0] = *mono.voice();
+	let started = mono.step(BLOCK as f32 / SR as f32);
+	let starts = vc[0].starts.wrapping_add(started as u32); // (the voice counts its notes; mono says when one starts)
+	vc[0] = NscVoice { starts, ..*mono.voice() };
 	out.extend_from_slice(e.block(vc, &INSTRUMENT_AT_REST));
 }
 
@@ -244,6 +245,7 @@ fn roll(s: &Subject, family: MonoFamily, p: i32, note: f32, by: f32, how: &str) 
 			velocity: 0.0,
 			release: 0.0,
 			gate: (pressure > 0.0) as u8,
+			starts: 0, // (a key's controls: the mono player's voice counts the notes)
 		};
 		mono.note(0, &key(note, pa, ra));
 		mono.note(1, &key(note + by, pb, rb));

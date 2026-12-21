@@ -46,6 +46,16 @@ pub struct Voices<const NOTES: usize, const VOICES: usize> {
 }
 
 impl<const NOTES: usize, const VOICES: usize> Voices<NOTES, VOICES> {
+	/// voice v plays controls n: the voice keeps its own count of note starts (NoteControls::starts)
+	fn play(&mut self, v: usize, n: &NoteControls) {
+		let starts = self.vc[v].starts;
+		self.vc[v] = *n;
+		self.vc[v].starts = starts;
+	}
+	/// a new note starts on voice v
+	fn start(&mut self, v: usize) {
+		self.vc[v].starts = self.vc[v].starts.wrapping_add(1);
+	}
 	/// mono: every held key plays the one voice; the voice is the player's, each step; the last
 	/// key's release is the voice's at once
 	fn write_mono(&mut self, s: usize, n: &NoteControls) {
@@ -54,7 +64,8 @@ impl<const NOTES: usize, const VOICES: usize> Voices<NOTES, VOICES> {
 			if self.alloc.voice(s) < 0 {
 				return;
 			}
-			self.vc[0] = *self.mono.voice();
+			let v = *self.mono.voice();
+			self.play(0, &v);
 			return;
 		}
 		let top = self.mono.top() as usize;
@@ -70,9 +81,12 @@ impl<const NOTES: usize, const VOICES: usize> DecoderHost for Voices<NOTES, VOIC
 		self.keys.held[s] = true;
 		self.alloc.set_level(s, n.pressure + n.pressure_rate); // a new note: no old estimate
 		if self.mono_on {
-			return; // (its voice is the mono voice, at note_changed)
+			return; // (its voice is the mono voice, at note_changed; mono says when a note starts on it)
 		}
-		let _ = self.alloc.start(&self.keys, s, 0);
+		let v = self.alloc.start(&self.keys, s, 0);
+		if v >= 0 {
+			self.start(v as usize);
+		}
 	}
 	fn note_changed(&mut self, s: usize, n: &NoteControls) {
 		self.keys.held[s] = n.gate != 0;
@@ -86,7 +100,7 @@ impl<const NOTES: usize, const VOICES: usize> DecoderHost for Voices<NOTES, VOIC
 		if v < 0 {
 			return;
 		}
-		self.vc[v as usize] = *n;
+		self.play(v as usize, n);
 	}
 	fn note_silenced(&mut self, s: usize) {
 		if self.mono_on {
@@ -223,8 +237,12 @@ impl<const NOTES: usize, const VOICES: usize, const STEP_QUEUE: usize> NoteMappe
 		if self.v.mono_on && !self.v.mono.empty() {
 			// the player: the voice from every held key, this step
 			let s = self.v.step_s;
-			self.v.mono.step(s);
-			self.v.vc[0] = *self.v.mono.voice();
+			let started = self.v.mono.step(s);
+			let v = *self.v.mono.voice();
+			self.v.play(0, &v);
+			if started {
+				self.v.start(0);
+			}
 		}
 	}
 	/// the step's length in seconds (2 ms unless set)
@@ -286,6 +304,8 @@ impl<const NOTES: usize, const VOICES: usize, const STEP_QUEUE: usize> NoteMappe
 mod tests {
 	extern crate std;
 	use super::*;
+	use crate::dsp::MonoFamily;
+	use crate::midi::mono::MonoStyle;
 	use crate::midi::timed::{MIDI_NOTES, MIDI_VOICES, step_seconds};
 	use std::boxed::Box;
 
@@ -463,6 +483,50 @@ mod tests {
 				|c: &NoteControls| ([c.pitch, c.pressure, c.pressure_rate, c.timbre, c.velocity, c.release].map(f32::to_bits), c.gate);
 			assert!(a.voices().iter().zip(b.voices()).all(|(x, y)| bits(x) == bits(y)), "step {k}");
 		}
+	}
+
+	#[test]
+	fn a_note_on_starts_a_note_on_its_voice_and_a_bend_or_slide_never_does() {
+		// (engines-9: a voice's new note was guessed from its pitch jumping a semitone in a block)
+		let mut m = pc(1);
+		let starts = |m: &Mapper| m.voices()[0].starts;
+		assert_eq!(starts(&m), 0);
+		send(&mut *m, &[&[0x91, 60, 100]]); // (a member channel: its own bend, range 48)
+		assert_eq!(starts(&m), 1);
+		send(&mut *m, &[&[0xe1, 0x7f, 0x7f]]); // the whole range up in one step: +48
+		assert!(m.voices()[0].pitch > 107.0);
+		assert_eq!(starts(&m), 1, "a bend is the same note");
+		send(&mut *m, &[&[0xe1, 0x00, 0x40], &[0x81, 60, 0]]);
+		send(&mut *m, &[&[0x90, 60, 100]]); // the same key again, its voice still ringing
+		assert_eq!(starts(&m), 2);
+		send(&mut *m, &[&[0x90, 61, 127]]); // a nearby key, louder, takes the held voice over
+		assert_eq!((starts(&m), m.voices()[0].pitch), (3, 61.0));
+		send(&mut *m, &[&[0x80, 61, 0], &[0x90, 72, 100]]); // released and pressed in one step
+		assert_eq!((starts(&m), m.voices()[0].gate), (4, 1));
+	}
+
+	#[test]
+	fn mono_counts_a_new_note_from_silence_and_a_struck_takeover_never_a_glide() {
+		let run = |family: MonoFamily| {
+			let mut m = pc(4);
+			m.set_mono(true);
+			m.set_mono_style(MonoStyle::of(family));
+			send(&mut *m, &[&[0x91, 48, 100]]);
+			for _ in 0..20 {
+				send(&mut *m, &[]);
+			}
+			// a fast legato move of two octaves: the new key pressed, the old let go
+			send(&mut *m, &[&[0x92, 72, 100]]);
+			send(&mut *m, &[&[0x81, 48, 0]]);
+			for _ in 0..100 {
+				send(&mut *m, &[]);
+			}
+			assert_eq!(m.voices()[0].pitch, 72.0);
+			m.voices()[0].starts
+		};
+		assert_eq!(run(MonoFamily::Glide), 1, "a glide is one note");
+		assert_eq!(run(MonoFamily::Finger), 1, "a finger's roll is one note");
+		assert_eq!(run(MonoFamily::Struck), 2, "a struck key taking over is a new note");
 	}
 
 	#[test]

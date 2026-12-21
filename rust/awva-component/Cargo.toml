@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
 name = "awva-component"
-description = "an engine as an nsc_component (component/include/nsc/nsc.h, ABI 8), no_std"
+description = "an engine as an nsc_component (component/include/nsc/nsc.h, ABI 9), no_std"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

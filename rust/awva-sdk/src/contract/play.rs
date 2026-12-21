@@ -58,9 +58,14 @@ impl Under {
 	}
 }
 
-/// a voice's gate from its pressure (the scripted players' rule: held while pressed)
+/// a voice's gate from its pressure (the scripted players' rule: held while pressed, a press a new
+/// note: NscVoice::starts)
 pub fn gate_of(c: &mut NscVoice) {
-	c.gate = (c.pressure > 0.0) as u8;
+	let gate = (c.pressure > 0.0) as u8;
+	if gate > c.gate {
+		c.starts = c.starts.wrapping_add(1);
+	}
+	c.gate = gate;
 }
 
 /// The keys: pressure glides to its target at 1 per 20 ms, pressure_rate is its speed as the
@@ -77,8 +82,13 @@ impl Keys {
 		let n = voices as usize;
 		Keys { vc: vec![NOTE_AT_REST; n], target: vec![0.0; n], g: INSTRUMENT_AT_REST, rate }
 	}
+	/// a new note on voice v (a voice still held starts it at once; else its press does: gate_of)
 	pub fn press(&mut self, v: usize, note: f32, pres: f32) {
-		self.vc[v].pitch = note;
+		let c = &mut self.vc[v];
+		if c.gate != 0 {
+			c.starts = c.starts.wrapping_add(1);
+		}
+		c.pitch = note;
 		self.target[v] = pres;
 	}
 	pub fn release(&mut self, v: usize) {

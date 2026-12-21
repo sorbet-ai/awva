@@ -29,11 +29,15 @@ pub struct NoteControls {
 	pub release: f32,
 	/// 1 from the Note On to the Note Off, else 0
 	pub gate: u8,
+	/// the notes started on this voice, counted (wrapping): a new value is a new note. The one
+	/// sign of a new note: the pitch may jump without one (a bend, a slide), and a new note may
+	/// start at the old pitch or while the old one still sounds (a voice taken over)
+	pub starts: u32,
 }
 
 /// a note at rest: A4, no pressure
 pub const NOTE_AT_REST: NoteControls =
-	NoteControls { pitch: 69.0, pressure: 0.0, pressure_rate: 0.0, timbre: 0.0, velocity: 0.0, release: 0.0, gate: 0 };
+	NoteControls { pitch: 69.0, pressure: 0.0, pressure_rate: 0.0, timbre: 0.0, velocity: 0.0, release: 0.0, gate: 0, starts: 0 };
 
 /// the instrument's motion as physical quantities
 #[repr(C)]
@@ -80,10 +84,11 @@ pub mod input {
 
 // the ABI's layouts (nsc.h NSC_LAYOUT_ASSERT)
 const _: () = {
-	assert!(core::mem::size_of::<NoteControls>() == 28);
+	assert!(core::mem::size_of::<NoteControls>() == 32);
 	assert!(core::mem::offset_of!(NoteControls, pressure) == 4);
 	assert!(core::mem::offset_of!(NoteControls, release) == 20);
 	assert!(core::mem::offset_of!(NoteControls, gate) == 24);
+	assert!(core::mem::offset_of!(NoteControls, starts) == 28);
 	assert!(core::mem::size_of::<InstrumentControls>() == 20);
 	assert!(core::mem::offset_of!(InstrumentControls, motion) == 4);
 };
