@@ -260,6 +260,15 @@ fn screenshots() {
 		sane("tip", &img, dark, true);
 		let img = shot(&format!("compact_{theme_name}"), "bowed", 720.0, 440.0, dark, |_| {});
 		sane("compact", &img, dark, true);
+		// the effects: their heroes, every effect open (a window tall enough for the list), the
+		// reverb's tooltip
+		let img = shot(&format!("effects_{theme_name}"), "bowed", 1040.0, 1860.0, dark, |s| {
+			s.effects = true;
+			let i = s.k.sound.as_ref().expect("a sound").effect_heroes[0];
+			s.show_hover(&format!("fx-knob-{i}"));
+			s.show_tip(&format!("fx-knob-{i}"));
+		});
+		sane("effects", &img, dark, true);
 	}
 }
 
@@ -282,9 +291,10 @@ fn every_size_every_state() {
 			let mut s = open(&fake, w, h, dark, CHROME);
 			let name = format!("{w}x{h} {}", if dark { "dark" } else { "light" });
 			sane(&name, &s.image(), dark, true);
-			for state in 0..6 {
+			for state in 0..7 {
 				s.update(|s| {
 					s.all = state == 1;
+					s.effects = state == 6;
 					s.open_settings(state == 2 || state == 3);
 					s.menu = match state {
 						3 => Some(MenuKind::Output),
@@ -381,6 +391,55 @@ fn tab_walks_the_controls_and_the_keys_work_them() {
 	// Ctrl+R (Cmd+R) rescans the engines
 	s.key(if cfg!(target_os = "macos") { "cmd-r" } else { "ctrl-r" });
 	assert_eq!(fake.calls().last().map(String::as_str), Some("rescan"));
+}
+
+#[test]
+fn the_effects_set_the_cores_effects() {
+	let fake = FakeBackend::new("bowed", true);
+	let mut s = open(&fake, 1040.0, 900.0, false, CHROME);
+	let sound = s.read(|x| x.k.sound.clone().expect("a sound"));
+	let named = |n: &str| sound.effects.iter().position(|p| p.name == n).expect("an effect");
+	let (rv, dl, time, bypass) = (named("rvmix"), named("dlmix"), named("dltime"), named("bypass"));
+	assert_eq!(sound.effect_heroes, [rv, dl], "the effects' heroes: the reverb's and the delay's levels");
+	// every effect has its label and hover text, and an icon that is drawn or none
+	for p in &sound.effects {
+		assert!(!p.label.is_empty() && !p.hover.is_empty(), "{}: its words", p.name);
+		assert!(p.icon.is_empty() || awva_icons::has_param_icon(&p.icon), "{}: no drawing for {:?}", p.name, p.icon);
+	}
+	let tab_to = |s: &mut Shot, name: &str| {
+		for _ in 0..80 {
+			s.key("tab");
+			if s.focused().as_deref() == Some(name) {
+				return;
+			}
+		}
+		panic!("no Tab stop {name:?} in 80 stops");
+	};
+	// a hero: the arrows, Delete for the default
+	tab_to(&mut s, "effect knob rvmix");
+	s.key("right");
+	let want = sound.effects[rv].value + (sound.effects[rv].max - sound.effects[rv].min) / 100.0;
+	assert_eq!(fake.calls().last().cloned(), Some(format!("fx {rv} {want:.3}")));
+	assert_eq!(s.read(|x| x.k.sound.as_ref().expect("a sound").effects[rv].value), want);
+	s.key("delete");
+	assert_eq!(fake.calls().last().cloned(), Some(format!("fx {rv} {:.3}", sound.effects[rv].def)));
+	// the delay's knob: End, its maximum; never an engine parameter
+	tab_to(&mut s, "effect knob dlmix");
+	s.key("end");
+	assert_eq!(fake.calls().last().cloned(), Some(format!("fx {dl} 1.000")));
+	assert!(!fake.calls().iter().any(|c| c.starts_with("param ")), "no engine parameter changed: {:?}", fake.calls());
+	// "Every effect": every effect as a row; a row's keys, bypass's switch
+	tab_to(&mut s, "every effect");
+	s.key("enter");
+	assert!(s.read(|x| x.effects));
+	tab_to(&mut s, "effect row dltime");
+	s.key("home");
+	assert_eq!(fake.calls().last().cloned(), Some(format!("fx {time} {:.3}", sound.effects[time].min)));
+	tab_to(&mut s, "switch effect bypass");
+	s.key("enter");
+	assert_eq!(fake.calls().last().cloned(), Some(format!("fx {bypass} 1.000")));
+	let img = s.image();
+	sane("every effect", &img, false, true);
 }
 
 #[test]

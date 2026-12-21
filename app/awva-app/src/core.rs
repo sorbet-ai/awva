@@ -20,6 +20,8 @@ pub trait Backend {
 	fn sound(&mut self) -> Option<Sound>;
 	fn select_preset(&mut self, index: i32) -> Result<(), String>;
 	fn set_param(&mut self, index: usize, value: f64) -> Result<(), String>;
+	/// a master effect's value (its index in Sound::effects), kept in the settings
+	fn set_fx(&mut self, index: usize, value: f64) -> Result<(), String>;
 	fn set_mono(&mut self, on: bool) -> Result<(), String>;
 	fn panic(&mut self) -> Result<(), String>;
 	fn set_master_db(&mut self, db: f64) -> Result<(), String>;
@@ -60,6 +62,9 @@ impl Backend for Core {
 	}
 	fn set_param(&mut self, index: usize, value: f64) -> Result<(), String> {
 		Core::set_param(self, index, value as f32).map_err(|e| e.to_string())
+	}
+	fn set_fx(&mut self, index: usize, value: f64) -> Result<(), String> {
+		Core::set_fx(self, index, value as f32).map_err(|e| e.to_string())
 	}
 	fn set_mono(&mut self, on: bool) -> Result<(), String> {
 		Core::set_mono(self, on).map_err(|e| e.to_string())

@@ -14,7 +14,7 @@ pub struct FakeState {
 	pub catalog: Vec<EngineInfo>,
 	pub sound: Sound,
 	pub theme: Theme,
-	/// what the screen asked, in order ("master -17", "param 3 0.250", ...)
+	/// what the screen asked, in order ("master -17", "param 3 0.250", "fx 19 0.400", ...)
 	pub calls: Vec<String>,
 	pub status: Status,
 	pub ports: Vec<MidiPortInfo>,
@@ -147,6 +147,17 @@ impl Backend for FakeBackend {
 			p.value = value;
 		}
 		Ok(())
+	}
+	fn set_fx(&mut self, index: usize, value: f64) -> Result<(), String> {
+		let mut s = self.0.borrow_mut();
+		s.calls.push(format!("fx {index} {value:.3}"));
+		match s.sound.effects.get_mut(index) {
+			Some(p) => {
+				p.value = value;
+				Ok(())
+			}
+			None => Err("no such effect".into()),
+		}
 	}
 	fn set_mono(&mut self, on: bool) -> Result<(), String> {
 		let mut s = self.0.borrow_mut();

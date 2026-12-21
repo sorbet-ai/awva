@@ -81,7 +81,7 @@ draws those two without it.
   range that crosses zero), a short pointer at the value. The value sits inside it, the name under
   it (`_` shown as a space). Drag up or down (200 px for the whole range; Shift: 800 px), scroll
   (the wheel is the knob's alone: the page doesn't scroll under it), double click for the default. A toggle parameter is a switch instead of a knob.
-- **Slider row** (in "Every parameter"): the parameter's icon (16 px) and name (180 px together), a
+- **Slider row** (in "Every parameter", "Every effect"): the parameter's icon (16 px) and name (180 px together), a
   4 px ribbon, the value (64 px, right). Click or drag anywhere on the ribbon; double click for the
   default.
 - **A value as text** (knobs, rows, the editor, a DAW's automation lane: awva-host's
@@ -129,6 +129,11 @@ draws those two without it.
 │            body amt   damp     vibrato  ensemble                                         │
 │                                                                                          │
 │            Every parameter ›          (grouped slider rows, then "play": mono)           │
+│                                                                                          │
+│            effects                                                                       │
+│              ◜◝        ◜◝                  the effects' heroes                           │
+│            reverb    delay                                                               │
+│            Every effect ›             (the effects' slider rows, by their groups)        │
 ├ footer 32 ───────────────────────────────────────────────────────────────────────────────┤
 │ ● Speakers · 48.0 kHz · 144 frames   CPU 4%   limiter −2.1 dB        MIDI in: controller │
 └──────────────────────────────────────────────────────────────────────────────────────────┘
@@ -157,6 +162,19 @@ draws those two without it.
     minimized and closed while the panel is open.
 - **The sound**: its name, the engine's summary, then the heroes (the preset's own, else the
   engine's; eight at most), four to a row. "Every parameter" opens the grouped list below.
+- **The effects**: the master effects after the engine (awva-fx, the board's own; the core keeps
+  their values in its settings), a group of their own under the sound's, as the sound goes through
+  them: the heading "effects" (`micro`), their heroes as knobs (awva-fx's: reverb, `rvmix`, and
+  delay, `dlmix`), then "Every effect", which opens every effect as a slider row under its group's
+  heading (drive, phaser, chorus, trem, delay, reverb, out; bypass is a switch). An effect is named
+  by its label, lower case (its parameter's name is the board's short one: `rvmix`), and its
+  tooltip is its label and hover text, as an engine parameter's. The effects have no icons of
+  their own: each shows the closest concept of the icon vocabulary (drive: `drive`; tilt and
+  delay tone: `tone`; the chorus: `ensemble` with `amount`, `rate` or `depth`; the tremolo:
+  `tremolo` with `depth` or `rate`; reverb decay: `decay`; level: `level`; awva-core's `fx_icon`),
+  and none where no concept names the effect (the phaser, the delay's level, time, feedback and
+  ping-pong, the reverb's level, pre-delay, damping, low cut and motion, auto-pan, width, bypass).
+  The controls' Tab names start with "effect" ("effect knob rvmix", "effect row dltime").
 - **Footer**: audio (device, rate, buffer; an error in `error`), CPU, the limiter while it works;
   right: the MIDI inputs open, or a port's problem in butter. A line in butter only where the user
   can act on it (the output chosen missing, a Bluetooth output playing shared).

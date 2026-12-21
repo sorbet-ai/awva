@@ -285,4 +285,5 @@ notary password notarytool's own prompt (a profile in the run's temporary keycha
     screenshots in both themes against their goldens (`tests/goldens/<os>/`;
     `AWVA_UPDATE_GOLDENS=1` writes them; every run writes them to `target/screens/<os>/`), every
     window size and state with long names, the Tab order and the keys, the pointer (a knob's drag,
-    the wheel, the menus), a MIDI port that leaves and comes back.
+    the wheel, the menus), the effects (their heroes and rows set the core's effects), a MIDI port
+    that leaves and comes back.

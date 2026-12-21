@@ -14,7 +14,7 @@ use gpui::{
 	Role, ScrollEvent, SharedString, Stateful, Window, anchored, canvas, deferred, div, point, px,
 };
 
-use super::{Act, Drag, Keys, Screen, act};
+use super::{Act, Drag, Keys, Param, Screen, act};
 use crate::core::ParamInfo;
 use crate::icons::{self, Icon};
 use crate::theme::{self, Colors, alpha, c, text};
@@ -353,19 +353,19 @@ impl Screen {
 	}
 
 	/// a parameter's name (lower case, spaced), led by its icon, centred
-	pub(super) fn param_name(p: &ParamInfo, k: &Colors) -> Div {
+	pub(super) fn param_name(index: Param, p: &ParamInfo, k: &Colors) -> Div {
 		let mut row = div().flex().items_center().justify_center().max_w_full().min_w_0();
 		if awva_icons::has_param_icon(&p.icon) {
 			row = row.child(pen::param_icon(&p.icon, c(k.text2), c(k.bg0), theme::ICON_SMALL)).child(div().w(px(5.0)).flex_none());
 		}
-		row.child(text(div(), theme::BODY, k.text2).min_w_0().truncate().child(param::label(&p.name)))
+		row.child(text(div(), theme::BODY, k.text2).min_w_0().truncate().child(shown_name(index, p)))
 	}
 
 	/// A knob (76 px): the value as a ribbon arc, the figure inside, the name under it. Drag up or
 	/// down (200 px for the whole range; Shift: 800), scroll (the wheel is the knob's alone), double
 	/// click for the default; the arrow keys, Home, End, Delete.
-	pub(super) fn knob(&mut self, index: usize, p: &ParamInfo, k: &Colors, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-		let sid: SharedString = format!("knob-{index}").into();
+	pub(super) fn knob(&mut self, index: Param, p: &ParamInfo, k: &Colors, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+		let sid: SharedString = index.id("knob").into();
 		let dragging = matches!(self.drag, Some(Drag::Knob { index: i, .. }) if i == index);
 		let active = dragging || self.is_hover(&sid);
 		let size = theme::KNOB;
@@ -397,7 +397,7 @@ impl Screen {
 			.id(ElementId::Name(sid.clone()))
 			.occlude()
 			.role(Role::Slider)
-			.aria_label(SharedString::from(param::label(&p.name)))
+			.aria_label(SharedString::from(shown_name(index, p)))
 			.aria_numeric_value(value)
 			.w(px(size + 24.0))
 			.flex()
@@ -406,7 +406,7 @@ impl Screen {
 			.cursor(CursorStyle::ResizeUpDown)
 			.child(dial)
 			.child(div().h(px(theme::S1)))
-			.child(Self::param_name(p, k))
+			.child(Self::param_name(index, p, k))
 			.on_mouse_down(
 				MouseButton::Left,
 				cx.listener(move |s: &mut Screen, e: &MouseDownEvent, _, cx| {
@@ -426,13 +426,22 @@ impl Screen {
 			}));
 		let el = self.with_tip(el, &sid, p, k, cx);
 		let el = if p.label.is_empty() && p.hover.is_empty() { self.hoverable(el, &sid, cx) } else { el };
-		self.focusable(el, format!("knob {}", p.name), size / 2.0, value_keys(index, value, step, kind, min, max, def), true, k, window, cx)
-			.into_any_element()
+		self.focusable(
+			el,
+			index.focus_name("knob", &p.name),
+			size / 2.0,
+			value_keys(index, value, step, kind, min, max, def),
+			true,
+			k,
+			window,
+			cx,
+		)
+		.into_any_element()
 	}
 
 	/// A parameter's ribbon (in "Every parameter"): click or drag anywhere on it; double click for
 	/// the default; the arrow keys, Home, End, Delete.
-	pub(super) fn ribbon(&mut self, index: usize, p: &ParamInfo, k: &Colors, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+	pub(super) fn ribbon(&mut self, index: Param, p: &ParamInfo, k: &Colors, window: &Window, cx: &mut Context<Self>) -> AnyElement {
 		let v = param::norm(p.value, p.min, p.max) as f32;
 		let from = param::origin(p.min, p.max) as f32;
 		let (track, fill) = (k.bg3, k.sage);
@@ -462,16 +471,16 @@ impl Screen {
 		)
 		.size_full();
 		let el = div()
-			.id(ElementId::Name(format!("ribbon-{index}").into()))
+			.id(ElementId::Name(index.id("ribbon").into()))
 			.role(Role::Slider)
-			.aria_label(SharedString::from(param::label(&p.name)))
+			.aria_label(SharedString::from(shown_name(index, p)))
 			.aria_numeric_value(value)
 			.flex_1()
 			.h(px(theme::ROW))
 			.child(paint);
 		self.focusable(
 			el,
-			format!("row {}", p.name),
+			index.focus_name("row", &p.name),
 			theme::ROW / 2.0,
 			value_keys(index, value, step, kind, min, max, def),
 			true,
@@ -547,7 +556,7 @@ impl Screen {
 }
 
 /// a value's keys: the arrows by a step (Shift: a tenth of it, continuous only), Home, End, Delete
-fn value_keys(index: usize, value: f64, step: f64, kind: i32, min: f64, max: f64, def: f64) -> Keys {
+fn value_keys(index: Param, value: f64, step: f64, kind: i32, min: f64, max: f64, def: f64) -> Keys {
 	Keys {
 		arrow: Some(std::rc::Rc::new(move |s: &mut Screen, dir, fine, _, cx| {
 			let d = if fine && kind == 0 { step / 10.0 } else { step };
@@ -557,6 +566,15 @@ fn value_keys(index: usize, value: f64, step: f64, kind: i32, min: f64, max: f64
 		end: act(move |s, _, cx| s.set_param(index, max, cx)),
 		reset: act(move |s, _, cx| s.set_param(index, def, cx)),
 		press: None,
+	}
+}
+
+/// a parameter's name as the screen shows it, lower case: an engine's its name (`_` a space), an
+/// effect's its label (the effects' names are the board's short ones: "rvmix" is "reverb")
+pub(super) fn shown_name(index: Param, p: &ParamInfo) -> String {
+	match index {
+		Param::Fx(_) if !p.label.is_empty() => p.label.to_lowercase(),
+		_ => param::label(&p.name),
 	}
 }
 

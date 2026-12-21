@@ -188,6 +188,17 @@ impl Controller {
 		self.refused(r);
 	}
 
+	/// a master effect's value (its index in Sound::effects)
+	pub fn set_fx(&mut self, i: usize, v: f64) {
+		let r = self.core.set_fx(i, v);
+		if r.is_ok()
+			&& let Some(p) = self.sound.as_mut().and_then(|s| s.effects.get_mut(i))
+		{
+			p.value = v;
+		}
+		self.refused(r);
+	}
+
 	pub fn set_mono(&mut self, on: bool) {
 		let r = self.core.set_mono(on);
 		self.refused(r);

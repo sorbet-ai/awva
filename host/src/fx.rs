@@ -25,6 +25,11 @@ pub fn named(name: &str) -> Option<usize> {
 	params().iter().position(|p| crate::text(p.name) == name)
 }
 
+/// the parameters a host shows first (awva-fx's heroes: the reverb's and the delay's levels)
+pub fn heroes() -> impl Iterator<Item = usize> {
+	awva_fx::HEROES.iter().filter_map(|n| n.to_str().ok().and_then(named))
+}
+
 /// a parameter's id among a host's others: FNV-1a of "fx." and its name (an engine's are its
 /// names' own, so they never meet one: the plugins' tests check); nothing allocated
 pub fn id(i: usize) -> u32 {
@@ -150,6 +155,7 @@ mod tests {
 			assert_eq!(named(crate::text(params()[i].name)), Some(i));
 		}
 		let rv = named("rvmix").expect("rvmix");
+		assert_eq!(heroes().collect::<Vec<_>>(), [rv, named("dlmix").expect("dlmix")]);
 		assert_eq!(stored_value(rv, 7.0), Some(1.0));
 		assert_eq!(stored_value(rv, f32::NAN), None);
 	}

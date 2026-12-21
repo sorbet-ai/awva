@@ -923,9 +923,10 @@ impl Core {
 					value: v as f64,
 					label: text(p.label).into(),
 					hover: text(p.hover).into(),
-					icon: text(p.icon).into(),
+					icon: fx_icon(text(p.name)).into(),
 				})
 				.collect(),
+			effect_heroes: fx::heroes().collect(),
 		})
 	}
 
@@ -1393,6 +1394,25 @@ fn hold_folder(d: &Path) -> Result<std::fs::File, Error> {
 impl Drop for Core {
 	fn drop(&mut self) {
 		self.stop();
+	}
+}
+
+/// a master effect's icon: the effects' parameters have none (awva-fx's text: a label and a hover
+/// text), so the screen shows the icon vocabulary's closest concept (docs/icons.md), or none where no
+/// concept names the effect (the phaser, the delay, the reverb's level, the pan, the width, bypass)
+fn fx_icon(name: &str) -> &'static str {
+	match name {
+		"drive" => "drive",
+		"tilt" | "dltone" => "tone",
+		"chmix" => "ensemble+amount",
+		"chrate" => "ensemble+rate",
+		"chdepth" => "ensemble+depth",
+		"chens" => "ensemble",
+		"trdepth" => "tremolo+depth",
+		"trrate" => "tremolo+rate",
+		"rvdecay" => "decay",
+		"level" => "level",
+		_ => "",
 	}
 }
 

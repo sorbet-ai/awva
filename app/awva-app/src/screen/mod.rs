@@ -25,7 +25,7 @@ use gpui::{
 
 pub use self::menu::MenuKind;
 use crate::controller::Controller;
-use crate::core::Theme;
+use crate::core::{ParamInfo, Theme};
 use crate::theme::{self, Colors, colors};
 
 actions!(awva, [Rescan, Dismiss, FocusNext, FocusPrev]);
@@ -65,13 +65,38 @@ impl Chrome {
 /// since macOS 26, 6 before: the room is the wider one's), then the gutter
 pub const MAC_LEADING_INSET: f32 = 20.0 + 2.0 * 23.0 + 14.0 + 16.0;
 
+/// a parameter the screen shows: the engine's (its index in Sound::params) or a master effect's
+/// (its index in Sound::effects)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Param {
+	Engine(usize),
+	Fx(usize),
+}
+
+impl Param {
+	/// its control's id: `<what>-<index>`, an effect's `fx-<what>-<index>` (`knob-3`, `fx-knob-19`)
+	pub fn id(self, what: &str) -> String {
+		match self {
+			Param::Engine(i) => format!("{what}-{i}"),
+			Param::Fx(i) => format!("fx-{what}-{i}"),
+		}
+	}
+	/// its name in the Tab order: `<what> <name>`, an effect's `effect <what> <name>`
+	pub fn focus_name(self, what: &str, name: &str) -> String {
+		match self {
+			Param::Engine(_) => format!("{what} {name}"),
+			Param::Fx(_) => format!("effect {what} {name}"),
+		}
+	}
+}
+
 /// a drag in progress (the pointer pressed on a control and moving)
 #[derive(Clone, Copy, Debug)]
 pub enum Drag {
 	/// a knob: up and down turn it (200 px for the whole range; Shift: 800)
-	Knob { index: usize, v: f64, y: Pixels },
+	Knob { index: Param, v: f64, y: Pixels },
 	/// a parameter's ribbon: the value under the pointer
-	Ribbon { index: usize, bounds: Bounds<Pixels> },
+	Ribbon { index: Param, bounds: Bounds<Pixels> },
 	/// the level: the level under the pointer
 	Level { bounds: Bounds<Pixels> },
 }
@@ -105,6 +130,8 @@ pub struct Screen {
 	settings_opened: usize,
 	/// "Every parameter" open
 	pub all: bool,
+	/// "Every effect" open
+	pub effects: bool,
 	pub menu: Option<MenuKind>,
 	menu_opened: usize,
 	/// menus fade in and the settings panel slides in (not in the screenshots)
@@ -165,6 +192,7 @@ impl Screen {
 			settings: false,
 			settings_opened: 0,
 			all: false,
+			effects: false,
 			menu: None,
 			menu_opened: 0,
 			animate: poll,
@@ -203,6 +231,7 @@ impl Screen {
 	}
 
 	/// a parameter's tooltip shown at once (the screenshots): `knob-<index>`, `row-name-<index>`
+	/// (an effect's: `fx-knob-<index>`, `fx-row-name-<index>`)
 	pub fn show_tip(&mut self, id: &str) {
 		self.tip = Some(SharedString::from(id.to_string()));
 	}
@@ -275,7 +304,7 @@ impl Screen {
 		let Some(d) = self.drag else { return };
 		match d {
 			Drag::Knob { index, v, y } => {
-				let Some(p) = self.k.sound.as_ref().and_then(|s| s.params.get(index)).cloned() else { return };
+				let Some(p) = self.param(index).cloned() else { return };
 				let dy = f32::from(at.y - y) as f64;
 				let span = p.max - p.min;
 				let nv = (v - dy / if fine { 800.0 } else { 200.0 } * span).clamp(p.min, p.max);
@@ -283,7 +312,7 @@ impl Screen {
 				self.set_param(index, nv, cx);
 			}
 			Drag::Ribbon { index, bounds } => {
-				let Some(p) = self.k.sound.as_ref().and_then(|s| s.params.get(index)).cloned() else { return };
+				let Some(p) = self.param(index).cloned() else { return };
 				let mut v = p.min + crate::widgets::ribbon_at(bounds, at.x) * (p.max - p.min);
 				if p.kind != 0 {
 					v = v.round();
@@ -297,12 +326,24 @@ impl Screen {
 		}
 	}
 
+	/// a parameter of the sound: the engine's or an effect's
+	pub fn param(&self, p: Param) -> Option<&ParamInfo> {
+		let s = self.k.sound.as_ref()?;
+		match p {
+			Param::Engine(i) => s.params.get(i),
+			Param::Fx(i) => s.effects.get(i),
+		}
+	}
+
 	/// a parameter set: clamped to its range, whole for steps; nothing when unchanged
-	pub fn set_param(&mut self, index: usize, v: f64, cx: &mut Context<Self>) {
-		let Some(p) = self.k.sound.as_ref().and_then(|s| s.params.get(index)) else { return };
+	pub fn set_param(&mut self, index: Param, v: f64, cx: &mut Context<Self>) {
+		let Some(p) = self.param(index) else { return };
 		let v = param::settle(v, p.min, p.max, p.kind);
 		if v != p.value {
-			self.k.set_param(index, v);
+			match index {
+				Param::Engine(i) => self.k.set_param(i, v),
+				Param::Fx(i) => self.k.set_fx(i, v),
+			}
 			cx.notify();
 		}
 	}
