@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //! A host's files: read whole up to a limit, written whole and durably (the app's settings, a
-//! package's image copied out); and the folders the catalog scans.
+//! package's image copied out); and the names in the folders the catalog scans.
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -47,30 +47,4 @@ pub(crate) fn names(dir: &Path) -> Vec<String> {
 	};
 	v.sort();
 	v
-}
-
-/// every file under dir: its name, size and time (a new value: something came, went or changed)
-pub(crate) fn stamp(dir: &Path) -> String {
-	fn walk(d: &Path, s: &mut String) {
-		let Ok(rd) = std::fs::read_dir(d) else { return };
-		let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
-		entries.sort_by_key(|e| e.file_name());
-		for e in entries {
-			let Ok(t) = e.file_type() else { continue };
-			if t.is_dir() {
-				walk(&e.path(), s);
-			} else if t.is_file() {
-				let m = e.metadata().ok();
-				let size = m.as_ref().map_or(0, |m| m.len());
-				let time = m
-					.and_then(|m| m.modified().ok())
-					.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-					.map_or(0, |d| d.as_nanos());
-				s.push_str(&format!("{}:{size}:{time};", e.file_name().to_string_lossy()));
-			}
-		}
-	}
-	let mut s = String::new();
-	walk(dir, &mut s);
-	s
 }

@@ -145,7 +145,7 @@ impl Catalog {
 	/// no package has any more removed (one a library still holds stays: Windows keeps a loaded
 	/// library's file)
 	pub fn scan(f: &Folders) -> Catalog {
-		let packages = f.packages.as_ref().map(|p| (p.clone(), files::stamp(p)));
+		let packages = f.packages.as_ref().map(|p| (p.clone(), stamp(p)));
 		let mut entries: Vec<Entry> = Vec::new();
 		for file in files::names(&f.builtin) {
 			let Some(stem) = file.strip_suffix(LIBRARY_SUFFIX) else { continue };
@@ -154,11 +154,10 @@ impl Catalog {
 			let key = format!("builtin:{stem}");
 			entries.push(Entry { key, label: "built in".into(), source: file, component, presets, refused: Vec::new() });
 		}
-		// (a ".tmp" being written is not a package yet)
 		let mut copies = Vec::new();
 		if let Some((dir, _)) = &packages {
 			for file in files::names(dir) {
-				let Some(name) = file.strip_suffix(".awvapkg").filter(|n| !n.is_empty() && !n.starts_with('.')) else { continue };
+				let Some(name) = package_name(&file) else { continue };
 				let e = package(name, &dir.join(&file), &f.images, &entries, &mut copies);
 				entries.push(e);
 			}
@@ -180,8 +179,33 @@ impl Catalog {
 	/// the packages folder changed since the scan began (a package came, went or changed: its
 	/// files' names, sizes and times)
 	pub fn stale(&self) -> bool {
-		self.packages.as_ref().is_some_and(|(p, stamp)| files::stamp(p) != *stamp)
+		self.packages.as_ref().is_some_and(|(p, s)| stamp(p) != *s)
 	}
+}
+
+/// a package's name from its file's ("<name>.awvapkg"; a hidden one, or a ".tmp" being written, is
+/// not a package)
+fn package_name(file: &str) -> Option<&str> {
+	file.strip_suffix(".awvapkg").filter(|n| !n.is_empty() && !n.starts_with('.'))
+}
+
+/// the packages of a folder (its own files a scan reads, nothing below it): each one's name, size
+/// and time (a new value: one came, went or changed)
+fn stamp(dir: &Path) -> String {
+	let mut s = String::new();
+	for file in files::names(dir) {
+		if package_name(&file).is_none() {
+			continue;
+		}
+		let m = std::fs::metadata(dir.join(&file)).ok();
+		let size = m.as_ref().map_or(0, |m| m.len());
+		let time = m
+			.and_then(|m| m.modified().ok())
+			.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+			.map_or(0, |d| d.as_nanos());
+		s.push_str(&format!("{file}:{size}:{time};"));
+	}
+	s
 }
 
 /// one .awvapkg (docs/packages.md): its container checked, its manifest, its own engine loaded
@@ -275,5 +299,34 @@ fn add_presets(e: &mut Entry, c: Component, files: &[(&str, &[u8])]) {
 		if !listed {
 			e.presets.push(Preset::File { name, text, heroes });
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// a scratch folder of this test's
+	fn scratch(name: &str) -> PathBuf {
+		let d = std::env::temp_dir().join(format!("awva-host-catalog-{name}-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&d);
+		std::fs::create_dir_all(&d).expect("a folder");
+		d
+	}
+
+	#[test]
+	fn only_a_change_of_its_packages_makes_a_catalog_stale() {
+		let d = scratch("stale");
+		let packages = d.join("engines");
+		std::fs::create_dir_all(packages.join("unzipped/.git")).expect("folders");
+		std::fs::write(packages.join("a.awvapkg"), b"not a package").expect("written");
+		let cat = Catalog::scan(&Folders { images: d.join("images"), ..Folders::new(d.join("builtin"), &packages) });
+		std::fs::write(packages.join("unzipped/.git/index"), b"a change below").expect("written");
+		std::fs::write(packages.join("notes.txt"), b"not a package").expect("written");
+		std::fs::write(packages.join("b.awvapkg.123-0.tmp"), b"being written").expect("written");
+		assert!(!cat.stale(), "files below the folder, or not packages, change nothing");
+		std::fs::write(packages.join("a.awvapkg"), b"another package").expect("written");
+		assert!(cat.stale(), "a package changed");
+		let _ = std::fs::remove_dir_all(&d);
 	}
 }
