@@ -205,4 +205,3 @@ unsafe extern "C" fn tail_get(plugin: *const clap_plugin) -> u32 {
 unsafe impl ExtensionImplementation<AwvaPlugin> for Tail {
 	const IMPLEMENTATION: RawExtensionImplementation = RawExtensionImplementation::new(&clap_plugin_tail { get: Some(tail_get) });
 }
-
