@@ -301,6 +301,9 @@ const ONSET_TASTO: f32 = 2.5;
 #[derive(Clone, Copy)]
 struct VoiceState {
 	active: i32,
+	/// its string lines hold zeros (clear_lines): false from silence (reset_voice) until they are
+	/// cleared, a voice a block in the background (Bowed::process) or at once when it plays
+	clean: bool,
 	quiet: i32,
 	/// bow state: slipping (1) or sticking (0)
 	slip: i32,
@@ -377,6 +380,7 @@ struct VoiceState {
 
 const VOICE_ZERO: VoiceState = VoiceState {
 	active: 0,
+	clean: false,
 	quiet: 0,
 	slip: 0,
 	cnt: 0,
@@ -530,10 +534,10 @@ const MODE_F: [f32; NB] = [275.0, 460.0, 565.0, 1150.0, 2700.0];
 const MODE_Q: [f32; NB] = [12.0, 16.0, 14.0, 6.0, 1.8];
 const MODE_G: [f32; NB] = [0.8, 1.0, 0.9, 0.55, 1.0];
 
-/// a voice's string lines cleared and its state from silence (what lasts across notes kept)
-fn reset_voice(s: &mut VoiceState, neck: &mut [f32; NECK_LEN], bridge: &mut [f32; BRIDGE_LEN]) {
-	neck.fill(0.0);
-	bridge.fill(0.0);
+/// a voice's state from silence (what lasts across notes kept); its string lines are cleared before
+/// it plays (clear_lines), not here: a switch to the engine (init) and a reset would clear every
+/// voice's 10 KB in one block, over a board's block budget
+fn reset_voice(s: &mut VoiceState) {
 	let keep = *s;
 	*s = VOICE_ZERO;
 	s.active = keep.active;
@@ -548,6 +552,15 @@ fn reset_voice(s: &mut VoiceState, neck: &mut [f32; NECK_LEN], bridge: &mut [f32
 	s.corr = keep.corr;
 	s.dcr = keep.dcr;
 	s.vib_ph = keep.vib_ph;
+}
+
+/// a voice's string lines cleared, if they aren't yet (reset_voice leaves them)
+fn clear_lines(s: &mut VoiceState, neck: &mut [f32; NECK_LEN], bridge: &mut [f32; BRIDGE_LEN]) {
+	if !s.clean {
+		neck.fill(0.0);
+		bridge.fill(0.0);
+		s.clean = true;
+	}
 }
 
 /// a delay line's slot: with FAST, the plain index `fast` (the block's slots don't wrap: the caller
@@ -829,6 +842,7 @@ fn process_voice(
 		s.active = 1;
 		s.quiet = 0;
 	}
+	clear_lines(s, nbuf, bbuf); // (a voice from silence: its lines before it plays)
 	// a new note: the voice wakes from silence, or the host's count of the notes started on it moved
 	// (NoteControls::starts), also at the same pitch or on a voice still ringing; a pitch that jumps
 	// without it is the same note slid or bent
@@ -1272,7 +1286,7 @@ fn process_voice(
 		|| bad(peak, 1e3)
 		|| bad(s.pzc + s.pzs, 4.0)
 	{
-		reset_voice(s, nbuf, bbuf);
+		reset_voice(s);
 		return;
 	}
 	for (o, x) in out.iter_mut().zip(sb.iter()) {
@@ -1300,12 +1314,9 @@ impl Bowed {
 		self.ew = 0;
 		self.e_ph = [0.0, 0.43];
 		self.e_d = [600.0, 600.0];
-		// SAFETY: the host's regions, the engine's until the next init
-		let (st, bk) = unsafe { (&mut *self.stream, &mut *self.bulk) };
-		bk.ens.fill(0.0);
-		for (v, ((c, s), (neck, bridge))) in
-			self.vc.iter_mut().zip(self.vs.iter_mut()).zip(st.neck.iter_mut().zip(st.bridge.iter_mut())).enumerate()
-		{
+		// SAFETY: the host's bulk region, the engine's until the next init
+		unsafe { (*self.bulk).ens.fill(0.0) };
+		for (v, (c, s)) in self.vc.iter_mut().zip(self.vs.iter_mut()).enumerate() {
 			*c = NOTE_AT_REST;
 			*s = VOICE_ZERO;
 			s.seed = 0x9e37_79b9u32.wrapping_mul(v as u32 + 1);
@@ -1315,7 +1326,7 @@ impl Bowed {
 			s.corr = 0.003;
 			s.dcr = 0.999;
 			s.vib_ph = 0.137 * v as f32 - (0.137 * v as f32) as i32 as f32;
-			reset_voice(s, neck, bridge);
+			reset_voice(s);
 		}
 	}
 	/// p, as a preset leaves it, takes effect (index: the factory preset, -1 a preset by name).
@@ -1402,8 +1413,9 @@ unsafe impl Engine for Bowed {
 	};
 	const PARAMS: &'static [ParamDesc] = &PARAMS;
 	const PRESETS: &'static [PresetInfo] = &PRESETS;
-	// init() writes every byte of both regions (reset of every voice)
-	const INIT_WRITES_MEMORY: bool = true;
+	// (init() leaves the strings' lines to the blocks after it: a voice's are cleared before it
+	// plays, one silent voice's a block; so the stream region's bytes after init are what they were,
+	// and the sound is as over zeros)
 	type Stream = StreamMemory;
 	type Bulk = BulkMemory;
 
@@ -1480,6 +1492,11 @@ unsafe impl Engine for Bowed {
 		let nv = self.nvoices;
 		for ((s, c), (neck, bridge)) in self.vs[..nv].iter_mut().zip(&self.vc[..nv]).zip(st.neck.iter_mut().zip(st.bridge.iter_mut())) {
 			process_voice(s, c, &ctx, trem, body_shift, &mut self.seed_budget, neck, bridge, &mut self.sbuf, output);
+		}
+		// one silent voice's lines cleared a block (reset_voice leaves them), so a voice that wakes
+		// finds them clear and no block clears them all
+		if let Some(v) = self.vs[..nv].iter().position(|s| !s.clean) {
+			clear_lines(&mut self.vs[v], &mut st.neck[v], &mut st.bridge[v]);
 		}
 		self.process_section(output);
 		// safety soft limiter: linear up to 4, then smoothly towards 8 (C1 at the knee)
@@ -1679,6 +1696,49 @@ mod tests {
 				assert_ne!(d, prev, "preset {preset}: a new note at {pitch} kept the life's draws");
 				prev = d;
 			}
+		}
+	}
+
+	/// A switch to the engine clears no string line in init (the board's block budget): a voice
+	/// clears its own when it plays, and the blocks after init one silent voice's each; so the engine
+	/// plays the same bits over a stream region another engine left (bytes of 0x5a, a NaN's) as over
+	/// zeros, ten notes at once in the first block too
+	#[test]
+	fn init_leaves_the_lines_to_the_blocks_and_plays_as_over_zeros() {
+		for preset in 0..NUM_PRESETS as i32 {
+			let play = |fill: u8| {
+				// SAFETY: plain data, zeroed is a value (the Engine contract); the regions of any bytes
+				let mut e: std::boxed::Box<Bowed> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+				let mut stream: std::boxed::Box<StreamMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+				let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+				// SAFETY: plain f32 data: any bytes are a value
+				unsafe {
+					core::ptr::write_bytes(&mut *stream as *mut StreamMemory, fill, 1);
+					core::ptr::write_bytes(&mut *bulk as *mut BulkMemory, fill, 1);
+				}
+				e.init(&mut *stream, &mut *bulk, 48000, MAX_VOICES);
+				e.set_preset(preset);
+				assert!(e.vs.iter().all(|s| !s.clean), "init clears no line");
+				let mut vc = [NOTE_AT_REST; MAX_VOICES];
+				let mut out = std::vec::Vec::new();
+				for b in 0..200 {
+					for (v, c) in vc.iter_mut().enumerate() {
+						// (every voice from the first block; voice 9 only from block 30, after the background clears)
+						let on = if v == 9 { b >= 30 } else { b < 120 };
+						(c.pitch, c.velocity, c.gate, c.starts) = (48.0 + 3.0 * v as f32, 0.7, on as u8, 1);
+						let p = if on { 0.7 } else { 0.0 };
+						(c.pressure_rate, c.pressure) = (p - c.pressure, p);
+					}
+					let mut o = [0.0f32; BLOCK];
+					e.process(&vc, &INSTRUMENT_AT_REST, &mut o);
+					out.extend(o.iter().map(|x| x.to_bits()));
+				}
+				assert!(e.vs.iter().all(|s| s.clean), "every line cleared within the blocks");
+				out
+			};
+			let zero = play(0);
+			assert!(zero.iter().any(|&x| f32::from_bits(x) != 0.0), "preset {preset}: it sounds");
+			assert!(play(0x5a) == zero && play(0xff) == zero, "preset {preset}: not as over zeros");
 		}
 	}
 }
