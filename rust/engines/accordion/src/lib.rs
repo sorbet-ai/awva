@@ -332,6 +332,9 @@ struct VoiceState {
 	fg: f32,
 	/// note-on counter for the reed tuning errors and phases
 	seed: u32,
+	/// the host's count of the notes started on this voice (NoteControls::starts) as last seen: a
+	/// new value is a new note
+	starts: u32,
 	r: [Reed; NRANK],
 	// life: per note (start pitch offset, decaying; speaking time, brightness factors) and the
 	// flicker noises (pitch fast / slow, pressure, brightness); lseed: the note they belong to
@@ -361,7 +364,7 @@ pub struct Accordion {
 	k_glide: f32,
 	k_cassotto: f32,
 	r48: f32,
-	/// a jump's fade, in blocks (FADE_BLOCKS at 48 kHz)
+	/// a new note's fade, in blocks (FADE_BLOCKS at 48 kHz)
 	fade_blocks: i32,
 	sr: f32,
 	inv_sr: f32,
@@ -401,9 +404,10 @@ pub struct Accordion {
 }
 
 fn reset_voice(s: &mut VoiceState) {
-	let (seed, lrng, note) = (s.seed, s.lrng, s.note);
+	let (seed, lrng, note, starts) = (s.seed, s.lrng, s.note, s.starts);
 	*s = VOICE_ZERO;
 	s.seed = seed;
+	s.starts = starts;
 	s.lrng = lrng;
 	s.lseed = seed;
 	s.lsp = 1.0;
@@ -537,6 +541,7 @@ impl Accordion {
 			s.seed = 0;
 			s.lrng = 0x1656_67B1u32.wrapping_mul(v as u32 + 7).wrapping_add(4242);
 			s.note = 69.0;
+			s.starts = 0;
 			reset_voice(s);
 		}
 	}
@@ -561,6 +566,9 @@ impl Accordion {
 		let note_in = if !c.pitch.is_nan() { clampr(c.pitch, 0.0, 140.0) } else { 69.0 };
 		let dt = BLOCK as f32 * self.inv_sr;
 
+		// a new note (NoteControls::starts): the pitch moving, however far, is the same note bent
+		let new_note = c.starts != s.starts;
+		s.starts = c.starts; // (silent too: the host's count adopted)
 		if s.active == 0 {
 			if pres <= 0.0 {
 				s.note = note_in;
@@ -571,11 +579,10 @@ impl Accordion {
 			s.active = 1;
 			start_reeds(&mut self.rng, &mut self.nseed, q[REST], s);
 			tune_reeds(q[SPREAD], self.dir, s);
-		}
-		// a jump of a semitone or more: the voice went to another key. Fade the old reeds out over a
-		// few blocks (their pallet closes), then start the new key's reeds.
-		// (fade fade_blocks + 1 .. 2 ramps the gain down to 0, at 1 the new reeds start)
-		if s.fade == 0 && (note_in - s.note).abs() >= 0.99 {
+		} else if s.fade == 0 && new_note {
+			// a new note on a sounding voice: another key. Fade the old reeds out over a few blocks
+			// (their pallet closes), then start the new key's reeds.
+			// (fade fade_blocks + 1 .. 2 ramps the gain down to 0, at 1 the new reeds start)
 			s.fade = self.fade_blocks + 1;
 		}
 		if s.fade == 1 {
@@ -1106,5 +1113,39 @@ mod tests {
 			let t = tau(rate);
 			assert!((t / t48 - 1.0).abs() < 0.02, "{rate} Hz: {t} s against {t48} s");
 		}
+	}
+
+	/// a new note is the host's count (NoteControls::starts), never the pitch: a held note bent
+	/// several semitones a block keeps its reeds (they follow the pitch), and a new note a quarter
+	/// tone from a ringing one fades the old reeds out and starts its own
+	#[test]
+	fn a_new_note_is_the_hosts_count_not_the_pitch() {
+		// SAFETY: plain data, zeroed is a value (the Engine contract); the regions
+		let mut e: std::boxed::Box<Accordion> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		e.init(core::ptr::null_mut(), core::ptr::null_mut(), 48000, 1);
+		let mut out = [0.0f32; BLOCK];
+		let mut c = NoteControls { pitch: 60.0, pressure: 0.6, starts: 1, ..NOTE_AT_REST };
+		for _ in 0..40 {
+			e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+		}
+		let seed = e.vs[0].seed;
+		// a fast slide: 3 semitones a block, up an octave and back, the same note
+		for k in 1..=8 {
+			c.pitch = 60.0 + 3.0 * (if k <= 4 { k } else { 8 - k }) as f32;
+			e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+			assert_eq!((e.vs[0].fade, e.vs[0].seed, e.vs[0].note), (0, seed, c.pitch), "block {k} of the slide");
+		}
+		// released, still ringing: a new note a quarter tone up
+		c.pressure = 0.0;
+		e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+		assert_eq!(e.vs[0].active, 1);
+		c = NoteControls { pitch: 60.5, pressure: 0.6, starts: 2, ..NOTE_AT_REST };
+		e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+		assert!(e.vs[0].fade > 0, "the old reeds fade out");
+		for _ in 0..e.fade_blocks + 1 {
+			e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+		}
+		assert_eq!((e.vs[0].fade, e.vs[0].note), (0, 60.5));
+		assert_ne!(e.vs[0].seed, seed, "the new note's own reeds");
 	}
 }
