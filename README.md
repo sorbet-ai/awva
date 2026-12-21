@@ -49,7 +49,7 @@ ci/plugins.sh                                     # everything the plugins job r
 ## CI, and running it before a push
 
 Each job of `.github/workflows/ci.yml` is one script, `ci/<job>.sh`, which the workflow calls after setting up the runner's tools. `ci/local.sh` runs every job on the commit checked out, each in a clean clone of its own, before a push: the Linux jobs in Docker (`ci/linux.Dockerfile`, `ci/plugins-linux.Dockerfile`: the runners' OS and tools), the Windows jobs on a Windows PC, the macOS jobs on a Mac (`git config ci.mac <ssh host>` from another machine). The plugins jobs (`ci/plugins.sh`) run when the commit changes the plugins, the app, or what they are built from (`ci/changes.sh`), on GitHub and in `ci/local.sh` alike; name them to run them anyway (`ci/local.sh plugins-windows`).
-Jobs from every repository's runs take turns through one queue per machine, a lane each (`ci/local_lib.sh`), so runs at once don't slow each other down. `ci/local.sh --affected [<base>]` runs only the jobs whose inputs changed since `<base>` (default: upstream main), for iterating; the full run is the one before a push.
+Jobs from every repository's runs take turns through one queue per machine, a lane each (`ci/local_lib.sh`), so runs at once don't slow each other down (run by run, each run's longest job first); to stop a run, stop its `ci/local.sh`, never a job by a pattern. `ci/local.sh --affected [<base>]` runs only the jobs whose inputs changed since `<base>` (default: upstream main), for iterating; the full run is the one before a push.
 
 ## Use an engine in your own program
 

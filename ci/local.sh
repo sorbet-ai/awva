@@ -8,7 +8,7 @@
 # runs at once).
 #   Linux jobs     in Docker on this machine (ci/linux.Dockerfile: the ubuntu-22.04 runner's OS
 #                  and tool versions; ci/plugins-linux.Dockerfile: the ubuntu-24.04 runner's with
-#                  what the plugins job installs), each on its lane's 4 CPUs (--cpuset-cpus)
+#                  what the plugins job installs), each on its lane's 4 CPUs ($CI_DOCKER_ARGS)
 #   Windows jobs   on this machine, when it is Windows (Git Bash, as on the runner)
 #   macOS jobs     on this machine when it is a Mac, else on the Mac named by `git config ci.mac`
 # The plugins jobs (plugins-*: ci/plugins.sh) and the app's (app-*: ci/app.sh) run as on GitHub:
@@ -30,7 +30,8 @@
 set -euo pipefail
 # shellcheck source=ci/local_lib.sh
 . "$(dirname "$0")/local_lib.sh"
-all="format test-ubuntu sanitizers rust test-windows test-macos plugins-linux plugins-windows plugins-macos app-linux app-windows app-macos"
+# (longest first: the queue's order in a run; ci_job is called in this order)
+all="app-linux sanitizers plugins-linux test-ubuntu app-windows plugins-macos plugins-windows rust test-windows app-macos test-macos format"
 default="format test-ubuntu sanitizers rust test-windows test-macos"
 if [ "$(cd "$(dirname "$0")/.." && ci/changes.sh 2> /dev/null)" = plugins=true ]; then
   default="$default plugins-linux plugins-windows plugins-macos app-linux app-windows app-macos"
@@ -98,35 +99,37 @@ linux_job() { # <script> <image> [docker run options...]: the script in the imag
   docker image inspect "$img" > /dev/null 2>&1 ||
     { echo "the image $img did not build: see $logs/image-${img%%:*}.log" >&2; return 1; }
   [ "$os" != linux ] || user=(--user "$(id -u):$(id -g)" -e HOME=/tmp)
-  MSYS_NO_PATHCONV=1 docker run --rm ${CI_CPUS:+--cpuset-cpus="$CI_CPUS"} -e JOBS -e CI=true \
+  # shellcheck disable=SC2086 # (its label and its lane's CPUs, split on spaces)
+  MSYS_NO_PATHCONV=1 docker run --rm $CI_DOCKER_ARGS -e JOBS -e CI=true \
     "${user[@]+"${user[@]}"}" "$@" -v "$(pwd -W 2> /dev/null || pwd):/src" -w /src "$img" "$script"
 }
 
-if ci_wants format || ci_wants test-ubuntu || ci_wants sanitizers || ci_wants rust; then
-  (
-    build_image "$image" linux.Dockerfile
-    ci_job format linux linux_job ci/format.sh "$image" &
-    ci_job test-ubuntu linux linux_job ci/test.sh "$image" &
-    ci_job sanitizers linux linux_job ci/sanitizers.sh "$image" &
-    ci_job rust linux linux_job ci/rust.sh "$image" &
-    wait
-  ) &
-fi
+# (each group after its Linux image; in each, ci_job in the order of $all)
 if ci_wants plugins-linux || ci_wants app-linux; then
   (
     build_image "$plugins_image" plugins-linux.Dockerfile
     # (the downloads kept between runs in volumes: cargo's registry and git checkouts)
     cargo_volumes=(-v "$name-ci-cargo:/opt/cargo/registry" -v "$name-ci-cargo-git:/opt/cargo/git")
-    ci_job plugins-linux linux linux_job ci/plugins.sh "$plugins_image" "${cargo_volumes[@]}" &
-    ci_job app-linux linux linux_job ci/app.sh "$plugins_image" "${cargo_volumes[@]}" &
+    ci_job app-linux linux linux_job ci/app.sh "$plugins_image" "${cargo_volumes[@]}"
+    ci_job plugins-linux linux linux_job ci/plugins.sh "$plugins_image" "${cargo_volumes[@]}"
     wait
   ) &
 fi
-ci_job test-windows windows bash ci/test.sh &
-ci_job plugins-windows windows signed plugins-windows bash ci/plugins.sh &
-ci_job app-windows windows signed app-windows bash ci/app.sh &
-ci_job test-macos mac bash ci/test.sh &
-ci_job plugins-macos mac bash ci/plugins.sh &
-ci_job app-macos mac bash ci/app.sh &
+if ci_wants format || ci_wants test-ubuntu || ci_wants sanitizers || ci_wants rust; then
+  (
+    build_image "$image" linux.Dockerfile
+    ci_job sanitizers linux linux_job ci/sanitizers.sh "$image"
+    ci_job test-ubuntu linux linux_job ci/test.sh "$image"
+    ci_job rust linux linux_job ci/rust.sh "$image"
+    ci_job format linux linux_job ci/format.sh "$image"
+    wait
+  ) &
+fi
+ci_job app-windows windows signed app-windows bash ci/app.sh
+ci_job plugins-macos mac bash ci/plugins.sh
+ci_job plugins-windows windows signed plugins-windows bash ci/plugins.sh
+ci_job test-windows windows bash ci/test.sh
+ci_job app-macos mac bash ci/app.sh
+ci_job test-macos mac bash ci/test.sh
 wait
 ci_summary
