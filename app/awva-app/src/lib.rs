@@ -8,7 +8,7 @@
 //   controller.rs  what the screen shows, read from the core
 //   screen/        the one screen: header (the window's bar), the sound, footer, settings
 //   theme.rs       the design tokens (DESIGN.md; awva-host's design, generated from design/tokens.json)
-//   icons.rs       the UI's icons and the parameters' (awva-host's design, from assets/icons)
+//   icons.rs       the UI's icons (the parameters' are awva-icons')
 //   widgets.rs     the knob, the ribbons, the level: their painting and figures
 use std::borrow::Cow;
 

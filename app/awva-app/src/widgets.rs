@@ -6,9 +6,9 @@
 // plugins' editor shows them). The screen (screen/) wires them to the pointer and the keys.
 use std::f32::consts::PI;
 
+use awva_icons::pen::Pen;
 use gpui::{Bounds, Hsla, Pixels};
 
-use crate::icons::Pen;
 use crate::theme::{KNOB_STROKE, METER_STROKE, SLIDER_STROKE, c};
 
 // --- the knob ------------------------------------------------------------------------------------

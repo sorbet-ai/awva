@@ -1,4 +1,4 @@
-// GENERATED from assets/icons/*.svg by app/awva-gen: do not edit.
+// GENERATED from assets/icons/*.svg by app/awva-gen (awva-icons' svg.rs): do not edit.
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //

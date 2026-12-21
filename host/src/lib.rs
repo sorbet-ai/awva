@@ -26,7 +26,7 @@
 //!   paths.rs       awva's folders of the user's (the app's settings and packages, the editor's theme)
 //!   files.rs       a file read up to a limit, written whole and durably
 //!   wav.rs         the WAV writer (stereo float: the samples exact)
-//!   design/        the hosts' look: the design tokens and the parameters' icons (generated)
+//!   design/        the hosts' look: the design tokens (generated; the icons are awva-icons')
 pub mod blocks;
 pub mod catalog;
 pub mod component;

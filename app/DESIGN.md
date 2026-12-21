@@ -87,8 +87,9 @@ draws those two without it.
 - **Parameter icon**: every parameter leads its name with its icon, the engine's (awva
   `assets/icons`, `docs/icons.md`: a concept, or a concept with a modifier mark over a knockout of the
   background): 14 px under a knob, 16 px in a row, in the name's colour (text2), 1.5 lines on the
-  24 grid with round ends and joins. `awva-gen` turns awva's SVGs (`assets/icons`) into awva-host's
-  `host/src/design/icons.rs` (a test fails if it is stale), which the app and the editor both draw. An engine without its text shows no icon.
+  24 grid with round ends and joins. One crate draws them, `awva-icons` (`icons/`), for the app, the
+  editor and any other product on awva: `awva-gen` turns awva's SVGs (`assets/icons`) into its
+  `icons/src/shapes.rs` (a test fails if it is stale). An engine without its text shows no icon.
 - **Parameter tooltip**: resting 350 ms on a knob, a switch or a row's name shows the parameter's
   label (`small`, 600) and its hover text (`small`) under it: bg1, hairline, shadow, radiusSmall,
   at most 300 px wide; it goes when the pointer leaves or presses.

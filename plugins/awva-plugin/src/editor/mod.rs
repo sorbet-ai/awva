@@ -9,7 +9,7 @@
 //!   header   the logo, the engine's title, the preset picker (previous, the name, next), the theme
 //!   body     the sound's name, the engine's summary, the hero knobs four to a row, "Every parameter"
 //!            (grouped slider rows, then mono); the body scrolls. Each parameter shows its icon by
-//!            its name (awva's assets/icons: awva-host's design), and its label and hover text as a
+//!            its name (awva's assets/icons: awva-icons), and its label and hover text as a
 //!            tooltip when the pointer rests on it
 //!   footer   the voices playing, mono
 //!   menu     the presets, over the body
@@ -21,7 +21,6 @@ use std::f32::consts::PI;
 use awva_host::abi::NSC_PARAM_TOGGLE;
 use awva_host::abi::{NSC_PARAM_CONTINUOUS, NscParam};
 use awva_host::design::tokens::{self as t, Colors, TypeToken};
-use awva_host::design::{MODIFIER_KNOCKOUT, Shape, param_icon};
 use awva_host::param::{self, label};
 use awva_host::{Component, text};
 
@@ -144,17 +143,28 @@ fn wrap(c: &mut dyn Canvas, s: &str, ty: &TypeToken, w: f32) -> Vec<String> {
 	lines
 }
 
-/// an icon's shapes (awva-host's design) at x, y, k points a grid unit
-fn draw_shapes(c: &mut dyn Canvas, shapes: impl Iterator<Item = Shape>, x: f32, y: f32, k: f32, col: u32) {
-	for s in shapes {
-		match s {
-			Shape::Polyline(xy) => {
-				let pts: Vec<f32> = xy.iter().flat_map(|p| [x + p[0] * k, y + p[1] * k]).collect();
-				c.polyline(&pts, col, 1.5 * k);
-			}
-			Shape::Circle { cx, cy, r } => c.arc(x + cx * k, y + cy * k, r * k, 0.0, 2.0 * PI, col, 1.5 * k),
-			Shape::Disc { cx, cy, r } => c.disc(x + cx * k, y + cy * k, r * k, col),
-		}
+/// the canvas at x, y, drawing a parameter's icon (awva-icons) in fg, its knockout in bg
+struct IconPen<'a> {
+	c: &'a mut dyn Canvas,
+	x: f32,
+	y: f32,
+	fg: u32,
+	bg: u32,
+}
+
+impl awva_icons::Draw for IconPen<'_> {
+	fn line(&mut self, pts: &[(f32, f32)], width: f32) {
+		let xy: Vec<f32> = pts.iter().flat_map(|p| [self.x + p.0, self.y + p.1]).collect();
+		self.c.polyline(&xy, self.fg, width);
+	}
+	fn circle(&mut self, cx: f32, cy: f32, r: f32, width: f32) {
+		self.c.arc(self.x + cx, self.y + cy, r, 0.0, 2.0 * PI, self.fg, width);
+	}
+	fn disc(&mut self, cx: f32, cy: f32, r: f32) {
+		self.c.disc(self.x + cx, self.y + cy, r, self.fg);
+	}
+	fn knockout(&mut self, cx: f32, cy: f32, r: f32) {
+		self.c.disc(self.x + cx, self.y + cy, r, self.bg);
 	}
 }
 
@@ -292,17 +302,9 @@ impl Editor {
 	// --- painting --------------------------------------------------------------------------------
 
 	/// a parameter's icon ("concept" or "concept+modifier", awva docs/icons.md) in a size x size
-	/// square: the concept, then a knockout of the background at (19, 19) r 5.5 and the modifier;
-	/// nothing for none (an engine built without its text) or an unknown one
+	/// square (awva-icons); nothing for none (an engine built without its text) or an unknown one
 	fn paint_icon(c: &mut dyn Canvas, name: &str, x: f32, y: f32, size: f32, fg: u32, bg: u32) {
-		let Some((concept, modifier)) = param_icon(name) else { return };
-		let k = size / 24.0;
-		draw_shapes(c, concept, x, y, k, fg);
-		if let Some(m) = modifier {
-			let (kx, ky, kr) = MODIFIER_KNOCKOUT;
-			c.disc(x + kx * k, y + ky * k, kr * k, bg);
-			draw_shapes(c, m, x, y, k, fg);
-		}
+		awva_icons::draw_param_icon(&mut IconPen { c, x, y, fg, bg }, name, size);
 	}
 
 	/// the tooltip of parameter tip: its label (strong) and its hover text, under what it is about

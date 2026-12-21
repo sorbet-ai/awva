@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 Sorbet AI
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "awva-icons"
+description = "the parameters' icons (assets/icons/*.svg, docs/icons.md) as shapes, drawn the same by every host: the app, the plugins' editor and any other product on awva"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# the SVGs read and flattened to shapes: the generator's part (awva-gen writes src/shapes.rs)
+svg = ["dep:regex"]
+# a pen on a GPUI window (lines with round ends and joins, arcs, discs) and the icons as GPUI elements
+gpui = ["dep:gpui"]
+
+[dependencies]
+regex = { version = "1", optional = true }
+gpui = { workspace = true, optional = true }

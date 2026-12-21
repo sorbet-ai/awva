@@ -7,6 +7,7 @@
 // in): Enter or Space presses it, the arrow keys turn it (Shift: fine), Home and End go to the
 // ends, Delete to the default. The control with the focus wears a 1.5 px sage ring 2 px outside it.
 use awva_core::awva_host::param;
+use awva_icons::pen::{self, Pen};
 use gpui::prelude::*;
 use gpui::{
 	AnyElement, App, Bounds, CursorStyle, DispatchPhase, Div, ElementId, HitboxBehavior, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
@@ -15,7 +16,7 @@ use gpui::{
 
 use super::{Act, Drag, Keys, Screen, act};
 use crate::core::ParamInfo;
-use crate::icons::{self, Icon, Pen};
+use crate::icons::{self, Icon};
 use crate::theme::{self, Colors, alpha, c, text};
 use crate::widgets::{self, LevelColors};
 
@@ -354,8 +355,8 @@ impl Screen {
 	/// a parameter's name (lower case, spaced), led by its icon, centred
 	pub(super) fn param_name(p: &ParamInfo, k: &Colors) -> Div {
 		let mut row = div().flex().items_center().justify_center().max_w_full().min_w_0();
-		if icons::has_param_icon(&p.icon) {
-			row = row.child(icons::param_icon(&p.icon, k.text2, k.bg0, theme::ICON_SMALL)).child(div().w(px(5.0)).flex_none());
+		if awva_icons::has_param_icon(&p.icon) {
+			row = row.child(pen::param_icon(&p.icon, c(k.text2), c(k.bg0), theme::ICON_SMALL)).child(div().w(px(5.0)).flex_none());
 		}
 		row.child(text(div(), theme::BODY, k.text2).min_w_0().truncate().child(param::label(&p.name)))
 	}

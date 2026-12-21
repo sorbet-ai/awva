@@ -9,4 +9,4 @@ publish.workspace = true
 
 [dependencies]
 serde_json.workspace = true
-regex = "1"
+awva-icons = { workspace = true, features = ["svg"] }

@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
-//
-// The parameters' icons (assets/icons/*.svg) as shapes on their 24 grid (main.rs says how they
-// are encoded), for the app's Rust and the plugins' editor's.
+//! The icons' SVGs (assets/icons/*.svg) read and flattened to shapes on their 24 grid: each one a
+//! list of numbers (0 n x0 y0 .. x(n-1) y(n-1) a polyline of n points: a path, its curves and arcs
+//! flattened, a dashed one as its dashes; 1 cx cy r a stroked circle; 2 cx cy r a filled disc), and
+//! [`rust`], the Rust source of src/shapes.rs that holds them all (awva-gen writes it).
 use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::fmt::Write as _;
@@ -10,9 +11,10 @@ use std::path::Path;
 
 use regex::Regex;
 
-/// name -> shapes, every icon of the folder, by name
+/// every icon of a folder by name (its file's), with its shapes
 pub type Icons = Vec<(String, Vec<f64>)>;
 
+/// every SVG of `dir`, in its files' order
 pub fn read(dir: &Path) -> Icons {
 	let mut files: Vec<_> = std::fs::read_dir(dir)
 		.unwrap_or_else(|e| panic!("{}: no icons ({e})", dir.display()))
@@ -308,9 +310,10 @@ fn dashed(l: &[[f64; 2]], pattern: &[f64]) -> Vec<Vec<[f64; 2]>> {
 	out
 }
 
+/// src/shapes.rs: every icon by name
 pub fn rust(icons: &Icons) -> String {
 	let mut b = String::new();
-	b += "// GENERATED from assets/icons/*.svg by app/awva-gen: do not edit.\n";
+	b += "// GENERATED from assets/icons/*.svg by app/awva-gen (awva-icons' svg.rs): do not edit.\n";
 	b += "// SPDX-FileCopyrightText: 2026 Sorbet AI\n";
 	b += "// SPDX-License-Identifier: Apache-2.0\n";
 	b += "//\n";

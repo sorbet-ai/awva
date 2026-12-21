@@ -5,13 +5,14 @@
 // at most) four to a row, and "Every parameter": the grouped slider rows, then "play" (mono).
 use awva_core::awva_host::abi::NSC_PARAM_TOGGLE;
 use awva_core::awva_host::param;
+use awva_icons::pen;
 use gpui::prelude::*;
 use gpui::{AnyElement, ElementId, SharedString, Window, div, px};
 
 use super::{Screen, act};
 use crate::core::Sound;
 use crate::icons::{self, Icon};
-use crate::theme::{self, Colors, text};
+use crate::theme::{self, Colors, c, text};
 
 /// the sound's column at most: four knobs and their gaps, and room
 const COLUMN: f32 = 4.0 * (theme::KNOB + 24.0) + 3.0 * theme::S6 + 120.0;
@@ -169,7 +170,7 @@ impl Screen {
 						.w(px(ROW_NAME))
 						.flex()
 						.items_center()
-						.child(icons::param_icon("mono", k.text2, k.bg0, theme::ICON_ROW))
+						.child(pen::param_icon("mono", c(k.text2), c(k.bg0), theme::ICON_ROW))
 						.child(div().w(px(theme::S2)))
 						.child(text(div(), theme::BODY, k.text2).child("mono")),
 				)
@@ -185,7 +186,7 @@ impl Screen {
 			.id(ElementId::Name(sid.clone()))
 			.flex()
 			.items_center()
-			.child(icons::param_icon(&p.icon, k.text2, k.bg0, theme::ICON_ROW))
+			.child(pen::param_icon(&p.icon, c(k.text2), c(k.bg0), theme::ICON_ROW))
 			.child(div().w(px(theme::S2)).flex_none())
 			.child(
 				text(div(), theme::BODY, k.text2)

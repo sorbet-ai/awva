@@ -560,6 +560,7 @@ name = "awva-app"
 version = "0.2.0"
 dependencies = [
  "awva-core",
+ "awva-icons",
  "gpui",
  "gpui_platform",
  "image",
@@ -633,7 +634,7 @@ dependencies = [
 name = "awva-gen"
 version = "0.2.0"
 dependencies = [
- "regex",
+ "awva-icons",
  "serde_json",
 ]
 
@@ -646,6 +647,14 @@ dependencies = [
  "awva-package",
  "awva-va",
  "serde_json",
+]
+
+[[package]]
+name = "awva-icons"
+version = "0.2.0"
+dependencies = [
+ "gpui",
+ "regex",
 ]
 
 [[package]]
@@ -673,6 +682,7 @@ dependencies = [
  "awva-component",
  "awva-ep",
  "awva-host",
+ "awva-icons",
  "awva-modal",
  "awva-reed",
  "awva-sine",

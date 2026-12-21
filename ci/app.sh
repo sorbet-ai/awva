@@ -11,7 +11,7 @@
 #      clippy, the tests: the
 #      core's own checks (awva-core: the safety chain, packages, MIDI, ioquay's self-test, the audio
 #      policy on fake endpoints); the design tokens and icons generated from their one source are
-#      current (awva-gen); the UI's side of the core (tests/core.rs: the null sink, no MIDI); the screen
+#      current (awva-gen); the icons drawn (awva-icons); the UI's side of the core (tests/core.rs: the null sink, no MIDI); the screen
 #      against a fixed core (tests/screens.rs): the screenshots against their goldens
 #      (app/awva-app/tests/goldens/<os>/; all of them into target/screens/<os>/), every window size
 #      and state, the keys, the pointer. awva-host builds without ioquay (cargo tree), and its
@@ -61,7 +61,7 @@ echo "::endgroup::"
 rustup toolchain install # (the pinned one, rust-toolchain.toml)
 cargo --version
 export AWVA_BUILTIN="$root/plugins/build/app/engines"
-app=(-p awva-app -p awva-core -p ioquay-sys -p awva-gen)
+app=(-p awva-app -p awva-core -p ioquay-sys -p awva-icons -p awva-gen)
 echo "::group::rustfmt, clippy"
 cargo fmt --all --check
 cargo clippy "${app[@]}" --all-targets --locked -j "$jobs" -- -D warnings
