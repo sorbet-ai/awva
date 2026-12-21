@@ -29,7 +29,7 @@ use std::time::Duration;
 use awva_core::awva_host::load::{self, AWVA_COMMIT, LIBRARY_SUFFIX, host_tag};
 use awva_core::awva_host::safety::MASTER_MIN_DB;
 use awva_core::awva_host::{Catalog, Component, Folders, Instance, fx, text};
-use awva_core::awva_host::{InitError, LoadError, Refused};
+use awva_core::awva_host::{LoadError, Refused};
 use awva_core::{AudioMode, Bus, Core, Error, Learned, Options, Theme};
 use awva_package::{BOARD_TAG, Image, Manifest, ModuleHeader, Package, crc32};
 use serde_json::Value;
@@ -574,7 +574,7 @@ fn rate_checks(builtin: &Path, scratch: &Path) {
 	let a = core.audio();
 	core.ump(&[0x4090_4500, 0xc000_0000]);
 	assert!(
-		matches!(hfp, Err(Error::Init(InitError::Rate { rate: 8000, .. })))
+		matches!(hfp, Err(Error::Effects(8000))) // (outside the effects' rates, so every engine's: checked first)
 			&& a.state == awva_core::StreamState::Failed
 			&& a.message.contains("8000 Hz")
 			&& core.status().sample_rate == 96000
