@@ -71,7 +71,7 @@ A refused package is listed with its reason and never loaded.
 
 ## Writing one
 
-From a build of the SDK, with Python 3:
+From a build of the SDK:
 
 ```
 cmake --build build/sdk --target package_<id>      # -> build/sdk/packages/<id>-<slug>.awvapkg

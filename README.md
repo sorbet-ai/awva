@@ -39,6 +39,11 @@ Build and test on their own:
 cmake -S sdk -B build/sdk -G Ninja && cmake --build build/sdk && ctest --test-dir build/sdk
 ```
 
+You need CMake 3.25 or later, Ninja, git, rustup (the build's Rust is pinned by `rust-toolchain.toml`, which rustup installs on first use) and a C and C++ compiler that is GCC or Clang:
+- Linux: GCC or Clang;
+- macOS: the Command Line Tools' clang;
+- Windows: LLVM's clang with Visual Studio's C++ libraries (its x64 build tools), from a shell that has them (a Developer prompt, or Git Bash after `vcvars64.bat`), and `-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++` on the line above (`ci/test.sh` does all of this). MSVC's `cl` is refused: it ignores `-ffp-contract=off`, which the golden renders need (a C++ file contracted into fused multiply-adds renders other samples).
+
 The plugins and the app build on the engines of the same checkout, so an engine change reaches them in the same commit, with no pin to bump: their proofs check each plugin bit for bit against `awva_render` and the component, and the app against each plugin (`app.<engine>.equals_plugin`). Their dependencies (`fetch_deps.sh`: the CLAP, VST3 and AU SDKs; the submodules, Sorbet AI's forks of clap-wrapper, clap-validator and ioquay) are fetched only for them: the submodules are `update = none`, so a firmware that takes awva as a submodule, recursively, never fetches them.
 
 ```

@@ -13,15 +13,15 @@
 extra=()
 case "$(uname -s)" in
 MINGW* | MSYS* | CYGWIN*)
-  need cmake ctest ninja clang clang++ python git
+  need cmake ctest ninja clang clang++ git
   vs_libs
   extra=(-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++)
   ;;
 Darwin)
-  need cmake ctest ninja clang clang++ python3 git lipo
+  need cmake ctest ninja clang clang++ git lipo
   extra=("-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64")
   ;;
-*) need cmake ctest ninja cc c++ python3 git ;;
+*) need cmake ctest ninja cc c++ git ;;
 esac
 cmake --version | head -n 1
 echo "ninja $(ninja --version)"

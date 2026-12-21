@@ -5,7 +5,8 @@
 # tests: the goldens, the contract suite and the conformance on every engine, the C++ host kit's
 # own (dsp/, the C++ shim). No OS, no device. Built as part of an including project (an embedded
 # host's own engine in C++ is one more engine here: AWVA_ENGINES, its traits), or on its own:
-#   cmake -S sdk -B build/sdk && cmake --build build/sdk && ctest --test-dir build/sdk
+#   cmake -S sdk -B build/sdk -G Ninja && cmake --build build/sdk && ctest --test-dir build/sdk
+# (GCC or Clang; on Windows clang, -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++: README.md)
 #
 #   awva_cpp_options          awva's C++ flags (-O2, no FMA contraction): a C++ engine's component,
 #                               the tests
@@ -62,6 +63,11 @@ foreach(_v HARNESS_DIR:tools/harness DOCTEST_DIR:third_party/doctest)
 endforeach()
 cmake_path(NORMAL_PATH AWVA_HARNESS_DIR)
 cmake_path(NORMAL_PATH AWVA_DOCTEST_DIR)
+
+# GCC or Clang only: MSVC's cl ignores -ffp-contract=off (warning D9002), and the goldens need it
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+  message(FATAL_ERROR "awva's C++ builds with GCC or Clang, not MSVC's cl (${CMAKE_CXX_COMPILER}): the golden renders need -ffp-contract=off, which cl ignores. On Windows: -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ (README.md)")
+endif()
 
 # awva's C++: the renderers' flags (-O2, no FMA contraction: a C++ engine's samples are the same on
 # every machine and the golden checksums hold), a component library's and the tests' (a test adds
