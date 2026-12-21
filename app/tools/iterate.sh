@@ -7,8 +7,8 @@
 # running app lists within two seconds, next to the built-in engine it changes.
 #
 #   app/tools/iterate.sh ENGINE [options]
-#     ENGINE           any engine of the app's awva commit (its dsp/include/awva/engines/<ENGINE>.h):
-#                      the commit the check's CLI is built on (as the app it stands for); this
+#     ENGINE           any engine of the app's awva commit (its rust/engines/<ENGINE>): the
+#                      commit the check's CLI is built on (as the app it stands for); this
 #                      checkout must be on it or after it, with that commit's nsc.h (the package
 #                      format's pin)
 #   options
@@ -18,7 +18,7 @@
 #                      ~/Library/Application Support/awva/engines)
 #     --cli PATH       awva_app_cli, for the check, built on the app's commit (default: this
 #                      checkout's plugins/build/app/awva_app_cli; when it isn't built, it is built
-#                      here first if the engines have no uncommitted change: fetch_deps.sh,
+#                      here first if the checkout has no uncommitted change: fetch_deps.sh,
 #                      plugins/build.sh app)
 #
 # What it does: builds awva's own package_<ENGINE> target from this checkout (its sdk, in build/
@@ -63,14 +63,17 @@ fi
 mkdir -p "$engines"
 # the packager (rust/awva-package), built from this checkout
 packer() { cargo run --quiet --release --locked --manifest-path "$(native "$awva/rust/Cargo.toml")" -p awva-package -- "$@"; }
+# whether the checkout has uncommitted changes to what it builds (any tracked file: the engines in
+# rust/, the hosts' workspace, the component, the build files; an untracked file is built only
+# through a tracked one that changed)
+dirty() { [ -n "$(git -C "$awva" status --porcelain --untracked-files=no)" ]; }
 
-# the check's CLI: this checkout's (built here when it isn't, from engines with no uncommitted
+# the check's CLI: this checkout's (built here when it isn't, from a checkout with no uncommitted
 # change), or the one given
 if [ -z "$cli" ]; then
   cli="$HERE/plugins/build/app/awva_app_cli$exe"
   if [ ! -x "$cli" ]; then
-    [ -z "$(git -C "$awva" status --porcelain -- dsp sdk component presets)" ] ||
-      die "no $cli, and the engines have uncommitted changes: build it on the app's commit (plugins/build.sh app), or give --cli"
+    ! dirty || die "no $cli, and the checkout has uncommitted changes: build it on the app's commit (plugins/build.sh app), or give --cli"
     echo "iterate: building the app's CLI (plugins/build.sh app)"
     "$HERE/fetch_deps.sh" > /dev/null
     "$HERE/plugins/build.sh" app > /dev/null || die "the app's CLI didn't build (plugins/build.sh app)"
@@ -133,7 +136,7 @@ else
   run "cmake -P tools/presets_inc.cmake" > /dev/null
   # the version the app shows: the checkout's commit, "-dirty" with uncommitted changes
   version="$(git -C "$awva" rev-parse --short=7 HEAD)"
-  [ -z "$(git -C "$awva" status --porcelain -- dsp sdk component presets)" ] || version="$version-dirty"
+  ! dirty || version="$version-dirty"
   [ -f "$awva/build/iterate/CMakeCache.txt" ] || echo "iterate: configuring $awva/build/iterate (the first build compiles every engine once)"
   run "cmake -S sdk -B build/iterate $gen -DAWVA_VERSION=$version \"-DAWVA_PACKAGE_DIR=$(native "$work")\" \"-DAWVA_PACKAGE_LABEL=$label\" -DAWVA_PACKAGE_AWVA=$short -DAWVA_PACKAGE_SLUG=iter$n" > /dev/null
   echo "iterate: building $engine ($version)"
