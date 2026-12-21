@@ -1545,4 +1545,43 @@ mod tests {
 			}
 		}
 	}
+
+	/// A switch to the engine clears no delay line in init (the board's block budget): a voice clears
+	/// its own when it wakes, and the blocks after init one silent voice's each; so the engine plays
+	/// the same bits over a bulk region another engine left (bytes of 0x5a, a NaN's) as over zeros,
+	/// ten notes at once in the first block too
+	#[test]
+	fn init_leaves_the_lines_to_the_blocks_and_plays_as_over_zeros() {
+		for preset in 0..NUM_PRESETS as i32 {
+			let play = |fill: u8| {
+				// SAFETY: plain data, zeroed is a value (the Engine contract); the bulk region of any bytes
+				let mut e: std::boxed::Box<Wind> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+				let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+				// SAFETY: plain f32 data: any bytes are a value
+				unsafe { core::ptr::write_bytes(&mut *bulk as *mut BulkMemory, fill, 1) };
+				e.init(core::ptr::null_mut(), &mut *bulk, 48000, MAX_VOICES);
+				e.set_preset(preset);
+				assert!(e.vs.iter().all(|s| !s.clean), "init clears no line");
+				let mut vc = [NOTE_AT_REST; MAX_VOICES];
+				let mut out = std::vec::Vec::new();
+				for b in 0..200 {
+					for (v, c) in vc.iter_mut().enumerate() {
+						// (every voice from the first block; voice 9 only from block 30, after the background clears)
+						let on = if v == 9 { b >= 30 } else { b < 120 };
+						(c.pitch, c.velocity, c.gate, c.starts) = (48.0 + 3.0 * v as f32, 0.7, on as u8, 1);
+						let p = if on { 0.7 } else { 0.0 };
+						(c.pressure_rate, c.pressure) = (p - c.pressure, p);
+					}
+					let mut o = [0.0f32; BLOCK];
+					e.process(&vc, &INSTRUMENT_AT_REST, &mut o);
+					out.extend(o.iter().map(|x| x.to_bits()));
+				}
+				assert!(e.vs.iter().all(|s| s.clean), "every line cleared within the blocks");
+				out
+			};
+			let zero = play(0);
+			assert!(zero.iter().any(|&x| f32::from_bits(x) != 0.0), "preset {preset}: it sounds");
+			assert!(play(0x5a) == zero && play(0xff) == zero, "preset {preset}: not as over zeros");
+		}
+	}
 }
