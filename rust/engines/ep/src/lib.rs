@@ -165,7 +165,7 @@ const STRIKE_THR: f32 = 0.15;
 const DAMP_PRES: f32 = 0.06;
 /// strike fires at the pressure_rate peak, at most 2 blocks (of 48 kHz) later
 const ARM_BLOCKS: i32 = 2;
-/// fade-out of a voice taken over by a new key (2 ms: blocks of 48 kHz)
+/// fade-out of a sounding voice a new note takes over (2 ms: blocks of 48 kHz)
 const FADE_BLOCKS: i32 = 3;
 /// softest note (a very slow press still sounds)
 const VEL_MIN: f32 = 0.06;
@@ -308,7 +308,8 @@ struct VoiceState {
 	vpk: f32,
 	/// pressure peak since the strike
 	ppk: f32,
-	note_prev: f32,
+	/// the host's count of notes started on the voice, as of the last block (NoteControls::starts)
+	starts: u32,
 	/// blocks until the armed strike fires (0: none)
 	arm: i32,
 	/// a held key may strike again
@@ -666,11 +667,13 @@ fn process_voice(s: &mut VoiceState, c: &NoteControls, e: &Ctx, out: &mut [f32; 
 	let held = pres > 0.0;
 	let vp = clampr(c.pressure_rate, -1.0, 1.5);
 	let note = clampr(c.pitch, 0.0, 135.0);
-	let jump = (note - s.note_prev).abs() >= 1.0; // reassigned to a new key
-	s.note_prev = note;
+	// a new note (the host's count moved on: NoteControls::starts), also at the same pitch or on a
+	// voice still ringing; a pitch moving with the same count is the note bent or slid, however far
+	let new_note = c.starts != s.starts;
+	s.starts = c.starts;
 
 	// --- key events and strike arming ------------------------------------------------------------
-	let keydown = held && (s.held_prev == 0 || jump);
+	let keydown = held && (s.held_prev == 0 || new_note);
 	s.held_prev = held as i32;
 	let mut fire = false;
 	if keydown {
@@ -708,9 +711,9 @@ fn process_voice(s: &mut VoiceState, c: &NoteControls, e: &Ctx, out: &mut [f32; 
 		s.rearm = 1;
 	}
 
-	// --- new key on a sounding voice: fade the old note out over its fade (2 ms) with its old
+	// --- new note on a sounding voice: fade the old note out over its fade (2 ms) with its old
 	// pitch, then start fresh; a strike arriving meanwhile waits for the end of the fade ----------
-	if jump && s.active != 0 && s.fade == 0 {
+	if new_note && s.active != 0 && s.fade == 0 {
 		s.fade = e.st.fade;
 	}
 	if s.fade > 0 {
@@ -746,7 +749,7 @@ fn process_voice(s: &mut VoiceState, c: &NoteControls, e: &Ctx, out: &mut [f32; 
 		}
 		return;
 	}
-	if jump {
+	if new_note {
 		reset_voice(s);
 	}
 
@@ -1041,7 +1044,6 @@ impl Ep {
 			*c = NOTE_AT_REST;
 			*s = VOICE_ZERO;
 			reset_voice(s);
-			s.note_prev = 69.0;
 			s.arm = 0;
 			s.rearm = 1;
 			s.held_prev = 0;
@@ -1314,6 +1316,77 @@ mod tests {
 		for rate in [11025, 22050, 44100, 96000, 192000] {
 			let t = tau(rate);
 			assert!((t / t48 - 1.0).abs() < 0.02, "{rate} Hz: {t} s against {t48} s");
+		}
+	}
+
+	/// a voice at 48 kHz
+	fn ep() -> std::boxed::Box<Ep> {
+		// SAFETY: plain data, zeroed is a value (the Engine contract)
+		let mut e: std::boxed::Box<Ep> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		e.init(core::ptr::null_mut(), core::ptr::null_mut(), 48000, 1);
+		e
+	}
+
+	/// a key struck at block 0 and held (pressure 0.6)
+	fn key(b: usize) -> NoteControls {
+		NoteControls {
+			pitch: 60.0,
+			pressure: 0.6,
+			pressure_rate: if b == 0 { 0.8 } else { 0.0 },
+			velocity: 0.7,
+			gate: 1,
+			starts: 1,
+			..NOTE_AT_REST
+		}
+	}
+
+	/// a fast bend (3 semitones a block, an octave) of a held note is the same note: it sounds on,
+	/// neither faded out nor struck again
+	#[test]
+	fn a_fast_bend_is_one_note() {
+		let mut e = ep();
+		let mut out = [0.0f32; BLOCK];
+		for b in 0..40 {
+			let mut c = key(b);
+			c.pitch += 3.0 * (b as f32 - 19.0).clamp(0.0, 4.0);
+			e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+			let s = &e.vs[0];
+			if b >= 20 {
+				assert!(
+					s.active == 1 && s.fade == 0 && s.arm == 0,
+					"block {b}, pitch {}: active {} fade {} arm {}",
+					c.pitch,
+					s.active,
+					s.fade,
+					s.arm
+				);
+			}
+		}
+	}
+
+	/// a new note (the count moved on) on a voice still ringing, at the same pitch or within a
+	/// semitone, fades the old note out (2 ms) before the new one starts
+	#[test]
+	fn a_new_note_near_the_old_fades_it_out() {
+		for step in [0.0f32, 0.5] {
+			let (mut new, mut same) = (ep(), ep());
+			let mut out = [0.0f32; BLOCK];
+			for b in 0..25 {
+				// held, let go at block 20 (ringing), pressed again at block 24, a little higher
+				let mut c = key(b);
+				if (20..24).contains(&b) {
+					(c.pressure, c.pressure_rate, c.gate) = (0.0, if b == 20 { -0.5 } else { 0.0 }, 0);
+				} else if b == 24 {
+					assert_eq!(new.vs[0].active, 1, "the voice still rings");
+					(c.pitch, c.pressure_rate) = (60.0 + step, 0.8);
+				}
+				let mut d = c;
+				d.starts += (b >= 24) as u32;
+				new.process(&[d], &INSTRUMENT_AT_REST, &mut out);
+				same.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+			}
+			assert_eq!(new.vs[0].fade, new.st.fade - 1, "+{step}: fading out");
+			assert_eq!(same.vs[0].fade, 0, "+{step}: the same note pressed again");
 		}
 	}
 }
