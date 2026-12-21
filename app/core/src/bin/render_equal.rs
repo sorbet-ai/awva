@@ -4,16 +4,17 @@
 // The app plays what the plugin plays:
 //   render_equal PLUGIN.clap COMPONENT_LIB
 // The same UMP into the plugin (a minimal CLAP host, host blocks of 512 and of random sizes) and
-// into the app's core (render_offline: its Player, the safety chain at 0 dB): the outputs must be
-// equal, bit for bit, on both channels. Two performances: the MPE stream of an MPE controller (MIDI
-// 1.0, the plugin's MIDI dialect) and a MIDI 2.0 one (its MIDI2 dialect); the engine's default
-// sound and its last factory preset; 48 and 44.1 kHz. Opens no audio device.
+// into the app's core (an offline render, awva-host's Offline: its Player, the safety chain at
+// 0 dB): the outputs must be equal, bit for bit, on both channels. Two performances: the MPE stream
+// of an MPE controller (MIDI 1.0, the plugin's MIDI dialect) and a MIDI 2.0 one (its MIDI2
+// dialect); the engine's default sound and its last factory preset; 48 and 44.1 kHz. Opens no
+// audio device.
 use std::ffi::{CString, c_char, c_void};
 use std::process::ExitCode;
 
 use awva_host::offline::mpe_controller_performance;
 use awva_host::safety::CEILING;
-use awva_host::{Preset, Render, Tap, TimedUmp, load, render_offline, text};
+use awva_host::{Offline, Preset, Render, Tap, TimedUmp, load, text};
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::{
@@ -303,11 +304,10 @@ fn main() -> ExitCode {
 			}
 			for preset in presets {
 				let pe = Preset::Factory { name: String::new(), index: preset };
-				let how = Render { preset: (preset >= 0).then_some(&pe), frames, rate, ..Render::default() };
-				// the engine path (what the safety chain is given), and the whole output at 0 dB
-				let (Ok((el, er)), Ok((al, ar))) =
-					(render_offline(c, &ev, &Render { tap: Tap::Engine, ..how }), render_offline(c, &ev, &how))
-				else {
+				let how = Render { preset: (preset >= 0).then_some(&pe), rate, ..Render::default() };
+				// the effects' output (what the safety chain is given), and the whole output at 0 dB
+				let render = |how: &Render| Offline::new(c, how, &ev).map(|o| o.render(frames));
+				let (Ok((el, er)), Ok((al, ar))) = (render(&Render { tap: Tap::Effects, ..how }), render(&how)) else {
 					check(false, "the app's render");
 					continue;
 				};

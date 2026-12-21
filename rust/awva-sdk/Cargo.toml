@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
 name = "awva-sdk"
-description = "awva's programs on the PC: the engines by name or library, the inputs (controls, UMP and MIDI files), the offline render on awva-host's block driver, and the tools built on them"
+description = "awva's programs on the PC: the engines by name or library, the inputs (controls, UMP and MIDI files), and the tools built on awva-host (its offline renderer among them)"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

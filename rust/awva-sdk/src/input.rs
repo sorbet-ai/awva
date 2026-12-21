@@ -254,14 +254,14 @@ mod tests {
 		assert!(src.describe.contains("players.mid") && src.describe.contains("fnv"), "{}", src.describe);
 		assert_eq!(src.seconds, 2.6, "its last event and 2 s");
 		let Input::Events(events) = &src.input else { panic!("MIDI is events") };
-		let cfg = crate::render::Config { rate: 48000, voices: 10, control_hz: 0, mono: false, ftz: false, fx: false };
-		let mut r = crate::render::Render::new(crate::engines::engine("ep").expect("ep").c, cfg).expect("render");
-		let mut out = Vec::new();
+		let how = awva_host::Render { tap: awva_host::Tap::Engine, ..Default::default() };
+		let mut o = awva_host::Offline::new(crate::engines::engine("ep").expect("ep").c, &how, events).expect("ep");
+		let (mut l, mut r) = (Vec::new(), Vec::new());
 		for _ in 0..(src.seconds * 48000.0) as usize / NSC_BLOCK {
-			r.block_events(events, 0, &mut out);
+			o.block(&mut l, &mut r);
 		}
-		assert!(out.iter().any(|x| x.abs() > 0.0025), "it sounds");
-		assert_eq!(r.inst.active_voices(), 0, "and has ended");
+		assert!(l.iter().any(|x| x.abs() > 0.0025), "it sounds");
+		assert_eq!(o.instance().active_voices(), 0, "and has ended");
 		assert!(Source::midi(Path::new("no/such/file.mid"), 48000, false).is_err());
 	}
 }

@@ -3,7 +3,7 @@
 //! each: its key, its name and its peak (or why it was refused, or didn't play).
 //!
 //!     cargo run -p awva-host --example catalog_render -- <built-in engines folder> [<packages folder>]
-use awva_host::{Catalog, Folders, Render, TimedUmp, render_offline, ump};
+use awva_host::{Catalog, Folders, Offline, Render, TimedUmp, ump};
 
 const RATE: i32 = 48_000;
 
@@ -18,7 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	// a note on at frame 0, off at a quarter second (MIDI 2.0)
 	let note = [TimedUmp { frame: 0, w: ump::note_on(0, 60, 0xC000) }, TimedUmp { frame: RATE as u64 / 4, w: ump::note_off(0, 60, 0) }];
-	let half_a_second = Render { frames: RATE as u64 / 2, rate: RATE, ..Render::default() };
+	let how = Render { rate: RATE, ..Render::default() };
 
 	for e in catalog.entries() {
 		let c = match &e.component {
@@ -28,7 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 				continue;
 			}
 		};
-		match render_offline(c, &note, &half_a_second) {
+		match Offline::new(c, &how, &note).map(|o| o.render(RATE as u64 / 2)) {
 			Ok((l, r)) => {
 				let peak = l.iter().chain(&r).fold(0.0f32, |m, s| m.max(s.abs()));
 				println!("{:<22} {:<24} peak {peak:.3}", e.key, c.name());

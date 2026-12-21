@@ -1,13 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
-//! An engine rendered offline, through the app's own path (the Player the live audio plays
-//! through), and the MPE controller performance the checks and smoke runs play.
+//! An engine rendered offline, the one way every program renders one: block by block through
+//! the Player (the app's sound: the same engine, effects and safety chain), from MIDI at frames
+//! (the component's MIDI side) or from the voices' controls (process_voices: the embedded profile),
+//! tapped at the engine, after the effects or at the output; and the MPE controller performance
+//! the checks and smoke runs play.
 use std::fmt;
+
+use awva_component::abi::{NSC_BLOCK, NSC_MODE_KEEP_DENORMALS, NscGlobals, NscVoice};
 
 use crate::catalog::Preset;
 use crate::component::Component;
-use crate::instance::{InitError, PresetError};
-use crate::player::{Engine, Player};
+use crate::instance::{InitError, Instance, PresetError};
+use crate::player::{Engine, MAX_VOICES, Player};
 use crate::safety::DELAY;
 
 /// a UMP packet at an absolute frame
@@ -17,27 +22,35 @@ pub struct TimedUmp {
 	pub w: [u32; 4],
 }
 
-/// Where an offline render takes its samples
+/// Where an offline render takes its samples, along the way out
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tap {
+	/// the engine's own samples, as the component gives them (both channels: a mono engine's on
+	/// both): the goldens'
+	Engine,
+	/// after the master effects: what the safety chain is given (the plugins' output)
+	Effects,
 	/// after the safety chain: what the app sends to its output
 	#[default]
 	Output,
-	/// the engine and the master effects: what the safety chain is given (the plugins' output)
-	Engine,
 }
 
-/// How an engine is rendered offline. `Render::default()`: its default sound, polyphonic, one second
-/// at 48 kHz, the master level at 0 dB, after the safety chain
+/// How an engine is rendered offline. `Render::default()`: its default sound, polyphonic with the
+/// player's voices, MIDI taken every block, at 48 kHz, subnormals flushed (every host's mode on a
+/// PC), the master level at 0 dB, after the safety chain
 #[derive(Clone, Copy, Debug)]
 pub struct Render<'a> {
 	/// the preset (None: the engine's default sound)
 	pub preset: Option<&'a Preset>,
-	/// the engine in mono mode
+	/// the engine in mono mode (its MIDI side's)
 	pub mono: bool,
-	/// the frames rendered
-	pub frames: u64,
+	/// the voices (the component's max_voices if fewer)
+	pub voices: i32,
+	/// the control rate MIDI is taken at, Hz (0: every block; an embedded host's scan, e.g. 500)
+	pub control_hz: i32,
 	pub rate: i32,
+	/// subnormals kept (NSC_MODE_KEEP_DENORMALS: an embedded host's arithmetic, the goldens')
+	pub keep_denormals: bool,
 	/// the master level, at once (no fade)
 	pub master_db: f32,
 	pub tap: Tap,
@@ -45,15 +58,28 @@ pub struct Render<'a> {
 
 impl Default for Render<'_> {
 	fn default() -> Self {
-		Render { preset: None, mono: false, frames: 48000, rate: 48000, master_db: 0.0, tap: Tap::Output }
+		Render {
+			preset: None,
+			mono: false,
+			voices: MAX_VOICES,
+			control_hz: 0,
+			rate: 48000,
+			keep_denormals: false,
+			master_db: 0.0,
+			tap: Tap::Output,
+		}
 	}
 }
 
 /// Why an offline render didn't play
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderError {
-	/// the engine refused the rate (or its voices)
+	/// the engine refused the rate, its voices or the control rate
 	Init(InitError),
+	/// the engine has no mono (NSC_MODE_MONO)
+	NoMono,
+	/// the engine has no floating-point mode (NSC_MODE_KEEP_DENORMALS)
+	NoKeepDenormals,
 	/// the master effects don't run at the rate
 	Effects(i32),
 	/// the engine refused the preset file
@@ -64,6 +90,8 @@ impl fmt::Display for RenderError {
 	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
 		match self {
 			RenderError::Init(e) => e.fmt(f),
+			RenderError::NoMono => f.write_str("the engine has no mono (NSC_MODE_MONO)"),
+			RenderError::NoKeepDenormals => f.write_str("the engine has no floating-point mode (NSC_MODE_KEEP_DENORMALS)"),
 			RenderError::Effects(rate) => write!(f, "the effects don't run at {rate} Hz"),
 			RenderError::Preset(e) => write!(f, "the preset is refused: {e}"),
 		}
@@ -72,46 +100,82 @@ impl fmt::Display for RenderError {
 
 impl std::error::Error for RenderError {}
 
-/// an engine played with these events (in time order) as `how` says, through the Player: its
-/// left and right samples. The safety chain's look-ahead delay (DELAY frames) is removed: the
-/// first sample is frame 0's.
-pub fn render_offline(c: Component, events: &[TimedUmp], how: &Render) -> Result<(Vec<f32>, Vec<f32>), RenderError> {
-	let mut e = Engine::new(c, how.rate).map_err(RenderError::Init)?;
-	if let Some(p) = how.preset {
-		p.apply(e.instance_mut()).map_err(RenderError::Preset)?;
-	}
-	if how.mono {
-		e.instance_mut().set_mono(true);
-	}
-	let mut p = Player::default();
-	if !p.prepare(how.rate) {
-		return Err(RenderError::Effects(how.rate));
-	}
-	let _ = p.swap(Some(e));
-	p.safety_mut().set_now_db(how.master_db); // (at once: no fade-in)
-	// (the safety chain's output comes DELAY frames late)
-	let delay = if how.tap == Tap::Output { DELAY } else { 0 };
-	let total = how.frames + delay as u64;
-	let (mut l, mut r) = (vec![0.0f32; total as usize], vec![0.0f32; total as usize]);
-	const CHUNK: u64 = 256; // (any size gives the same samples: the engine's own block grid)
-	let mut k = 0;
-	let mut f = 0;
-	while f < total {
-		let n = CHUNK.min(total - f);
-		while k < events.len() && events[k].frame < f + n {
-			p.event(events[k].frame, &events[k].w);
-			k += 1;
+/// An engine being rendered offline: block by block, from its events (in time order, at frames
+/// from the render's start) or from the voices' controls. At Tap::Output the safety chain's
+/// look-ahead (DELAY frames) is dropped: the first sample out is frame 0's.
+pub struct Offline<'e> {
+	player: Player,
+	tap: Tap,
+	events: &'e [TimedUmp],
+	next: usize,
+	frame: u64,
+	/// the frames still to drop (the safety chain's look-ahead)
+	skip: usize,
+}
+
+impl<'e> Offline<'e> {
+	/// the engine initialised and set up as `how` says, to play these events
+	pub fn new(c: Component, how: &Render, events: &'e [TimedUmp]) -> Result<Offline<'e>, RenderError> {
+		let voices = how.voices.min(c.desc().max_voices);
+		let mut inst = Instance::new_at(c, how.rate, voices, how.control_hz).map_err(RenderError::Init)?;
+		if how.keep_denormals && inst.mode(NSC_MODE_KEEP_DENORMALS, 1) != 1 {
+			return Err(RenderError::NoKeepDenormals);
 		}
-		let (a, b) = (f as usize, (f + n) as usize);
-		match how.tap {
-			Tap::Output => {
-				let _ = p.render(&mut l[a..b], &mut r[a..b]);
-			}
-			Tap::Engine => p.render_engine(&mut l[a..b], &mut r[a..b]),
+		if how.mono && !inst.set_mono(true) {
+			return Err(RenderError::NoMono);
 		}
-		f += CHUNK;
+		if let Some(p) = how.preset {
+			p.apply(&mut inst).map_err(RenderError::Preset)?;
+		}
+		let mut player = Player::default();
+		if !player.prepare(how.rate) {
+			return Err(RenderError::Effects(how.rate));
+		}
+		let _ = player.swap(Some(Engine::of(inst)));
+		player.safety_mut().set_now_db(how.master_db); // (at once: no fade-in)
+		let skip = if how.tap == Tap::Output { DELAY } else { 0 };
+		Ok(Offline { player, tap: how.tap, events, next: 0, frame: 0, skip })
 	}
-	Ok((l.split_off(delay), r.split_off(delay)))
+	/// the engine's instance (its parameters, its preset, its voices)
+	pub fn instance(&self) -> &Instance {
+		self.player.engine().expect("an offline render's engine").instance()
+	}
+	pub fn instance_mut(&mut self) -> &mut Instance {
+		self.player.engine_mut().expect("an offline render's engine").instance_mut()
+	}
+	/// the next block (NSC_BLOCK frames) from the events, appended to l and r
+	pub fn block(&mut self, l: &mut Vec<f32>, r: &mut Vec<f32>) {
+		self.play(None, l, r);
+	}
+	/// the next block from the voices' controls (the instance's voices of them), appended to l and r
+	pub fn block_controls(&mut self, voices: &[NscVoice], g: &NscGlobals, l: &mut Vec<f32>, r: &mut Vec<f32>) {
+		self.play(Some((voices, g)), l, r);
+	}
+	/// the first `frames` frames from the events: the left and right samples
+	pub fn render(mut self, frames: u64) -> (Vec<f32>, Vec<f32>) {
+		let n = frames as usize;
+		let (mut l, mut r) = (Vec::with_capacity(n + NSC_BLOCK), Vec::with_capacity(n + NSC_BLOCK));
+		while l.len() < n {
+			self.block(&mut l, &mut r);
+		}
+		l.truncate(n);
+		r.truncate(n);
+		(l, r)
+	}
+	fn play(&mut self, controls: Option<(&[NscVoice], &NscGlobals)>, l: &mut Vec<f32>, r: &mut Vec<f32>) {
+		let end = self.frame + NSC_BLOCK as u64;
+		while let Some(e) = self.events.get(self.next).filter(|e| e.frame < end) {
+			self.player.event(e.frame, &e.w);
+			self.next += 1;
+		}
+		let (mut a, mut b) = ([0.0f32; NSC_BLOCK], [0.0f32; NSC_BLOCK]);
+		self.player.block(controls, self.tap, &mut a, &mut b);
+		self.frame = end;
+		let k = self.skip.min(NSC_BLOCK);
+		self.skip -= k;
+		l.extend_from_slice(&a[k..]);
+		r.extend_from_slice(&b[k..]);
+	}
 }
 
 /// std::clamp for ints
@@ -216,6 +280,62 @@ pub fn mpe_controller_performance(rate: i32, seconds: f64) -> Vec<TimedUmp> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::ump;
+	use awva_component::dsp::{INSTRUMENT_AT_REST, NOTE_AT_REST};
+
+	fn va() -> Component {
+		Component::new(&awva_va::awva_va_full).expect("va")
+	}
+
+	/// a note on at frame 100, off at a quarter second
+	const NOTE: [TimedUmp; 2] =
+		[TimedUmp { frame: 100, w: ump::note_on(0, 60, 0xC000) }, TimedUmp { frame: 12000, w: ump::note_off(0, 60, 0) }];
+
+	#[test]
+	fn midi_at_frames_plays_at_its_frame_and_ends() {
+		let how = Render { tap: Tap::Engine, keep_denormals: true, ..Render::default() };
+		let mut o = Offline::new(va(), &how, &NOTE).expect("va");
+		let (mut l, mut r) = (Vec::new(), Vec::new());
+		for _ in 0..3000 {
+			o.block(&mut l, &mut r);
+		}
+		assert_eq!(l.len(), 3000 * NSC_BLOCK);
+		assert!(l[..100].iter().all(|&x| x == 0.0), "silent before its note");
+		assert!(l[200..12000].iter().any(|&x| x != 0.0), "the note sounds");
+		assert_eq!(l, r, "a mono engine on both channels");
+		assert_eq!(o.instance().active_voices(), 0, "ended");
+	}
+
+	#[test]
+	fn render_is_its_blocks_and_every_tap_plays() {
+		for tap in [Tap::Engine, Tap::Effects, Tap::Output] {
+			let how = Render { tap, ..Render::default() };
+			let (l, r) = Offline::new(va(), &how, &NOTE).expect("va").render(10_000);
+			let mut o = Offline::new(va(), &how, &NOTE).expect("va");
+			let (mut bl, mut br) = (Vec::new(), Vec::new());
+			while bl.len() < 10_000 {
+				o.block(&mut bl, &mut br);
+			}
+			assert_eq!((l.len(), &l[..], &r[..]), (10_000, &bl[..10_000], &br[..10_000]), "{tap:?}");
+			assert!(l.iter().any(|&x| x.abs() > 1e-3), "{tap:?}: it sounds");
+		}
+	}
+
+	#[test]
+	fn the_voices_controls_play_through_process_voices() {
+		let how = Render { tap: Tap::Engine, voices: 4, ..Render::default() };
+		let mut o = Offline::new(va(), &how, &[]).expect("va");
+		let (mut l, mut r) = (Vec::new(), Vec::new());
+		let mut vc = [NOTE_AT_REST; 4];
+		o.block_controls(&vc, &INSTRUMENT_AT_REST, &mut l, &mut r);
+		assert!(l.iter().all(|&x| x == 0.0), "at rest: silence");
+		(vc[0].pitch, vc[0].pressure, vc[0].gate) = (60.0, 0.8, 1);
+		for _ in 0..100 {
+			o.block_controls(&vc, &INSTRUMENT_AT_REST, &mut l, &mut r);
+		}
+		assert!(l.iter().any(|&x| x.abs() > 1e-3), "a pressed voice sounds");
+		assert_eq!(o.instance().voices(), 4);
+	}
 
 	#[test]
 	fn the_performance_ends_at_any_rate() {

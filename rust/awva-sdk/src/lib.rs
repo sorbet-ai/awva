@@ -1,12 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //! awva's programs on the PC, and what they share: every engine is a component (nsc.h), played
-//! through awva-host as the plugins and the app play it.
+//! through awva-host as the plugins and the app play it (an offline render: awva-host's Offline).
 //!   engines.rs    the engines: awva's linked in, by name; any other by its component library
 //!   input.rs      what plays one offline: controls block by block (a controls file), or MIDI at
 //!                 frames (a UMP file, a Standard MIDI File: smf.rs) for the component's MIDI side
 //!   regions.rs    a component's region between guards, as the suites place it
-//!   render.rs     an engine played offline on awva-host's block driver, the master effects after it
 //!   files.rs      a file's identity for a log, a render's hash, float32 and WAV files, numbers
 //!                 as printf writes them
 //!   loudness.rs   a render measured for ears (BS.1770-4): integrated loudness, true peak
@@ -32,7 +31,6 @@ pub mod levels;
 pub mod loudness;
 pub mod presets;
 pub mod regions;
-pub mod render;
 pub mod smf;
 
 pub use awva_host;

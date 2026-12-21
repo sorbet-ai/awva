@@ -230,9 +230,10 @@ impl Instance {
 		// SAFETY: an initialized instance
 		unsafe { (self.c().table().mode)(self.s(), which, value) }
 	}
-	pub fn set_mono(&mut self, on: bool) {
+	/// false: the component has no mono (NSC_MODE_MONO not taken)
+	pub fn set_mono(&mut self, on: bool) -> bool {
 		self.mono = on;
-		self.mode(NSC_MODE_MONO, on as i32);
+		self.mode(NSC_MODE_MONO, on as i32) == 1
 	}
 	pub fn mono(&self) -> bool {
 		self.mono

@@ -33,7 +33,7 @@ use awva_host::offline::mpe_controller_performance;
 use awva_host::paths::{cache_dir, data_dir};
 use awva_host::safety::CEILING;
 use awva_host::wav::write_wav;
-use awva_host::{Catalog, Folders, Render, render_offline};
+use awva_host::{Catalog, Folders, Offline, Render};
 use serde_json::json;
 
 struct Args(Vec<String>);
@@ -170,8 +170,8 @@ fn check(a: &Args) -> ExitCode {
 	for i in 0..n {
 		let p = e.presets.get(i);
 		let name = p.map_or("(default)", |p| p.name());
-		let how = Render { preset: p, frames: (rate * 3) as u64, rate, ..Render::default() };
-		let Ok((l, r)) = render_offline(c, &ev, &how) else {
+		let (how, frames) = (Render { preset: p, rate, ..Render::default() }, (rate * 3) as u64);
+		let Ok((l, r)) = Offline::new(c, &how, &ev).map(|o| o.render(frames)) else {
 			println!("  {name:<24} doesn't render");
 			ok = false;
 			continue;
@@ -189,7 +189,7 @@ fn check(a: &Args) -> ExitCode {
 			let q = rf.presets.iter().rfind(|x| p.is_some_and(|p| x.name() == p.name()));
 			if p.is_some() && q.is_none() {
 				cmp = "  (no preset of that name to compare)".into();
-			} else if let Ok((rl, rr)) = render_offline(rc, &ev, &Render { preset: q, ..how }) {
+			} else if let Ok((rl, rr)) = Offline::new(rc, &Render { preset: q, ..how }, &ev).map(|o| o.render(frames)) {
 				let diff =
 					(0..l.len().min(rl.len())).filter(|&k| l[k].to_bits() != rl[k].to_bits() || r[k].to_bits() != rr[k].to_bits()).count();
 				cmp = if diff > 0 { format!("  differs from {vs} in {diff} frames") } else { format!("  bit for bit {vs}'s") };
@@ -224,10 +224,10 @@ fn render(a: &Args) -> ExitCode {
 	let seconds = a.num("--seconds", 4.0);
 	let pi: i32 = a.num("--preset", -1);
 	let p = usize::try_from(pi).ok().and_then(|i| e.presets.get(i));
-	let how =
-		Render { preset: p, frames: (rate as f64 * seconds) as u64, rate, master_db: a.num("--master-db", 0.0f32), ..Render::default() };
-	let (l, r) = match render_offline(c, &mpe_controller_performance(rate, seconds), &how) {
-		Ok(lr) => lr,
+	let how = Render { preset: p, rate, master_db: a.num("--master-db", 0.0f32), ..Render::default() };
+	let ev = mpe_controller_performance(rate, seconds);
+	let (l, r) = match Offline::new(c, &how, &ev) {
+		Ok(o) => o.render((rate as f64 * seconds) as u64),
 		Err(why) => {
 			eprintln!("render: {why}");
 			return ExitCode::from(1);

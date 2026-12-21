@@ -7,11 +7,9 @@
 use std::path::Path;
 
 use awva_component::abi::{NSC_BLOCK, NSC_PARAM_CONTINUOUS, NSC_PARAM_STEPS, NscParam};
-use awva_component::dsp::{ParamDesc, ParamKind, ParamText, write_param};
-use awva_host::{Component, Instance, cstr, text};
+use awva_component::dsp::{INSTRUMENT_AT_REST, ParamDesc, ParamKind, ParamText, write_param};
+use awva_host::{Component, Instance, Offline, Render, Tap, TimedUmp, cstr, text};
 use awva_sdk::engines::LINKED;
-use awva_sdk::input::TimedUmp;
-use awva_sdk::render::{Config, Render};
 
 const RATE: i32 = 48000;
 const VOICES: i32 = 10;
@@ -162,14 +160,21 @@ fn ump_performance() -> Vec<TimedUmp> {
 	v
 }
 
-/// `settle` seconds of silence (the time a glide gets), then two seconds of the performance: those
-fn settle_then_play(r: &mut Render, settle: f64) -> Vec<f32> {
-	let (quiet, play) = ((settle * RATE as f64) as usize / NSC_BLOCK, 2 * RATE as usize / NSC_BLOCK);
-	let (perf, mut out) = (ump_performance(), Vec::new());
-	for _ in 0..quiet + play {
-		r.block_events(&perf, (quiet * NSC_BLOCK) as u64, &mut out);
+/// the silence a glide gets before the performance, blocks
+const SETTLE: usize = 3 * RATE as usize / NSC_BLOCK;
+
+/// the performance after SETTLE's silence
+fn settled_performance() -> Vec<TimedUmp> {
+	ump_performance().into_iter().map(|e| TimedUmp { frame: e.frame + (SETTLE * NSC_BLOCK) as u64, w: e.w }).collect()
+}
+
+/// the silence, then two seconds of the performance: those
+fn settle_then_play(o: &mut Offline) -> Vec<f32> {
+	let (mut l, mut r) = (Vec::new(), Vec::new());
+	for _ in 0..SETTLE + 2 * RATE as usize / NSC_BLOCK {
+		o.block(&mut l, &mut r);
 	}
-	out.split_off(quiet * NSC_BLOCK)
+	l.split_off(SETTLE * NSC_BLOCK)
 }
 
 #[test]
@@ -177,28 +182,58 @@ fn glides_arrive_an_edit_after_a_preset_given_its_time_sounds_as_the_values_load
 	// (a free-running oscillator's rate is left alone: its phase is the integral of the rate, so a
 	// glide leaves it shifted for good)
 	let free_running = [("wind", "vib_hz"), ("modal", "tremrate")];
-	let cfg = Config { rate: RATE, voices: VOICES, control_hz: 0, mono: false, ftz: true, fx: false };
+	let how = Render { voices: VOICES, tap: Tap::Engine, ..Render::default() };
+	let perf = settled_performance();
 	for e in LINKED {
 		let c = e.component();
 		for pr in 0..c.presets().len().max(1) {
-			let (mut a, mut b) = (Render::new(c, cfg).expect("a"), Render::new(c, cfg).expect("b"));
+			let (mut a, mut b) = (Offline::new(c, &how, &perf).expect("a"), Offline::new(c, &how, &perf).expect("b"));
 			if !c.presets().is_empty() {
-				a.inst.set_preset(pr as i32);
+				a.instance_mut().set_preset(pr as i32);
 			}
 			let mut rng = 1234u32 + pr as u32;
 			for (i, p) in c.params().iter().enumerate().take(c.params().len() - 1) {
 				rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
 				if !free_running.contains(&(e.name, text(p.name))) {
-					a.inst.set_param(i, p.min + (p.max - p.min) * ((rng >> 8) as f32 / 16_777_216.0));
+					a.instance_mut().set_param(i, p.min + (p.max - p.min) * ((rng >> 8) as f32 / 16_777_216.0));
 				}
 			}
-			assert!(b.inst.load_preset(&a.inst.save_preset("x")).is_ok());
+			let file = a.instance().save_preset("x");
+			assert!(b.instance_mut().load_preset(&file).is_ok());
 			let bits = |x: Vec<f32>| x.into_iter().map(f32::to_bits).collect::<Vec<_>>();
-			assert!(
-				bits(settle_then_play(&mut a, 3.0)) == bits(settle_then_play(&mut b, 3.0)),
-				"{} preset {pr}: the edits haven't arrived",
-				e.name
-			);
+			assert!(bits(settle_then_play(&mut a)) == bits(settle_then_play(&mut b)), "{} preset {pr}: the edits haven't arrived", e.name);
 		}
+	}
+}
+
+/// blocks of an engine (its own samples) from MIDI 1.0 in UMP at frames
+fn play(c: Component, events: &[(u64, u32)], blocks: usize) -> Vec<f32> {
+	let ev: Vec<TimedUmp> = events.iter().map(|&(frame, w0)| TimedUmp { frame, w: [w0, 0, 0, 0] }).collect();
+	let how = Render { voices: VOICES, keep_denormals: true, tap: Tap::Engine, ..Render::default() };
+	let mut o = Offline::new(c, &how, &ev).expect("it plays");
+	let (mut l, mut r) = (Vec::new(), Vec::new());
+	for _ in 0..blocks {
+		o.block(&mut l, &mut r);
+	}
+	l
+}
+
+#[test]
+fn every_engine_plays_a_midi_note() {
+	for e in LINKED {
+		let out = play(e.component(), &[(0, 0x2090_396e)], 9600 / NSC_BLOCK);
+		assert!(out.iter().all(|x| x.is_finite()), "{}", e.name);
+		assert!(out.iter().any(|x| x.abs() > 2.5e-4), "{}: it sounds", e.name);
+	}
+}
+
+#[test]
+fn no_pedal_is_no_sustain() {
+	// a note with no CC64 plays as with the pedal sent up (0)
+	assert_eq!(INSTRUMENT_AT_REST.sustain, 0.0);
+	let note = [(0, 0x2090_396e), (24000, 0x2080_3940)];
+	for e in LINKED {
+		let up = [&[(0, 0x20b0_4000)][..], &note].concat();
+		assert!(play(e.component(), &note, 4500) == play(e.component(), &up, 4500), "{}", e.name);
 	}
 }

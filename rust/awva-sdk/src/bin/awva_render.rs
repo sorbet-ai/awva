@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! awva_render: any engine and preset, played by controls (a controls file: the scripted
 //! performances, a key stream, an embedded host's capture) or by MIDI (a UMP file, a MIDI file), to
-//! a WAV (and raw float32), through awva-host as every host plays an engine. It says on stderr
+//! a WAV (and raw float32), through awva-host's offline renderer (Offline: the app's Player, block
+//! by block; the engine's own samples, or after the master effects). It says on stderr
 //! exactly which engine, preset and input it used (the input file's absolute path, size and
 //! checksum), and refuses anything it can't find rather than falling back to something else.
 //!
@@ -36,7 +37,8 @@
 //!   --transpose T     every note the engine gets moved by T semitones
 //!   --notes N1,N2,..  every new press takes the next note of the list, in turn
 //!   --ctl-out FILE    the controls the engine got (the --ctl layout)
-//!   --out FILE.f32    the render as float32 (mono, or L R interleaved)
+//!   --out FILE.f32    the render as float32: the engine's channels (a mono engine's one), L R
+//!                     interleaved through the effects
 //!   --wav FILE.wav    16 bit WAV, clipped at full scale (1); its INFO chunk names the engine,
 //!                     preset and input
 //!   --manifest FILE   a JSON record of the render: engine, preset, parameters, input, settings,
@@ -70,14 +72,13 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use awva_component::abi::NSC_BLOCK;
-use awva_host::text;
+use awva_host::{Offline, Render, Tap, TimedUmp, text};
 use awva_sdk::engines::{LINKED, engine, find_preset};
 use awva_sdk::files::{hash_samples, identity, read_f32, write_f32, write_wav16, write_wav24};
 use awva_sdk::input::{CTL_WIDTH, Controls, Input, Source, at_rest};
 use awva_sdk::json::{self, g};
 use awva_sdk::levels::{self, Levels};
 use awva_sdk::loudness::{loudness, true_peak_db};
-use awva_sdk::render::{Config, Render};
 
 fn fail(msg: impl AsRef<str>) -> ! {
 	eprintln!("awva_render: {}", msg.as_ref());
@@ -241,9 +242,31 @@ fn main() -> ExitCode {
 	}
 	let fx = a.fx || a.listen; // (a render for ears goes through the effects)
 	let sr = a.rate;
-	let mut r = Render::new(c, Config { rate: sr, voices: a.nv, control_hz: a.control_hz, mono: a.mono, ftz: a.ftz, fx })
-		.unwrap_or_else(|e| fail(e));
-	let inst = &mut r.inst;
+	let src = match (&a.ctl, &a.ump, &a.midi) {
+		(Some(p), _, _) => Source::controls(p, sr),
+		(_, Some(p), _) => Source::ump(p, sr, a.mono),
+		(_, _, Some(p)) => Source::midi(p, sr, a.mono),
+		_ => unreachable!("one input"),
+	}
+	.unwrap_or_else(|e| fail(e));
+	// the MIDI, after the silence of --settle (controls are given block by block)
+	let nsettle = (a.settle * sr as f64 / NSC_BLOCK as f64) as usize;
+	let events: Vec<TimedUmp> = match &src.input {
+		Input::Events(ev) => ev.iter().map(|e| TimedUmp { frame: e.frame + (nsettle * NSC_BLOCK) as u64, w: e.w }).collect(),
+		Input::Controls(_) => Vec::new(),
+	};
+	let how = Render {
+		mono: a.mono,
+		voices: a.nv,
+		control_hz: a.control_hz,
+		rate: sr,
+		keep_denormals: !a.ftz,
+		tap: if fx { Tap::Effects } else { Tap::Engine },
+		..Render::default()
+	};
+	let mut o = Offline::new(c, &how, &events)
+		.unwrap_or_else(|e| fail(format!("the engine {} doesn't play at {sr} Hz with {} voices so: {e}", c.id(), a.nv)));
+	let inst = o.instance_mut();
 	if let Some(p) = preset {
 		inst.set_preset(p);
 	}
@@ -262,13 +285,6 @@ fn main() -> ExitCode {
 		return ExitCode::SUCCESS;
 	}
 
-	let src = match (&a.ctl, &a.ump, &a.midi) {
-		(Some(p), _, _) => Source::controls(p, sr),
-		(_, Some(p), _) => Source::ump(p, sr, a.mono),
-		(_, _, Some(p)) => Source::midi(p, sr, a.mono),
-		_ => unreachable!("one input"),
-	}
-	.unwrap_or_else(|e| fail(e));
 	let own_length = a.seconds.is_none();
 	let seconds = a.seconds.unwrap_or(src.seconds + a.tail);
 
@@ -310,28 +326,22 @@ fn main() -> ExitCode {
 		Input::Controls(cf) if own_length && a.tail == 0.0 => cf.blocks.len(),
 		_ => (seconds * sr as f64 / NSC_BLOCK as f64) as usize,
 	};
-	let nsettle = (a.settle * sr as f64 / NSC_BLOCK as f64) as usize;
-	let channels = r.channels();
-	let mut out = Vec::with_capacity(nblocks * NSC_BLOCK * channels);
+	// the engine's own channels (a mono engine's first), both through the effects
+	let channels = if fx { 2 } else { c.desc().channels as usize };
+	let (mut l, mut r) = (Vec::with_capacity(nblocks * NSC_BLOCK), Vec::with_capacity(nblocks * NSC_BLOCK));
 	let mut ctl_rec: Vec<[f32; CTL_WIDTH]> = Vec::new();
 	let compute = Instant::now();
 	match &src.input {
-		Input::Events(ev) => {
-			let mut skip = Vec::new();
-			for _ in 0..nsettle {
-				r.block_events(&[], 0, &mut skip); // (silence first: nothing of it written)
-			}
-			let offset = (nsettle * NSC_BLOCK) as u64;
-			for _ in 0..nblocks {
-				r.block_events(ev, offset, &mut out);
+		Input::Events(_) => {
+			for _ in 0..nsettle + nblocks {
+				o.block(&mut l, &mut r);
 			}
 		}
 		Input::Controls(cf) => {
 			let nv = a.nv as usize;
 			let (mut vc, mut g) = at_rest(nv);
-			let mut skip = Vec::new();
 			for _ in 0..nsettle {
-				r.block_controls(&vc, &g, &mut skip);
+				o.block_controls(&vc, &g, &mut l, &mut r);
 			}
 			// the engine gets a moved copy (the file writes only what changes): transposed, the list's notes
 			let moved = a.transpose != 0.0 || !a.notes.is_empty();
@@ -353,11 +363,14 @@ fn main() -> ExitCode {
 				if a.ctl_out.is_some() {
 					ctl_rec.push(Controls::record(&to, &g));
 				}
-				r.block_controls(&to, &g, &mut out);
+				o.block_controls(&to, &g, &mut l, &mut r);
 			}
 		}
 	}
 	let compute_s = compute.elapsed().as_secs_f64();
+	// (the silence of --settle: nothing of it written)
+	let (l, r) = (l.split_off(nsettle * NSC_BLOCK), r.split_off(nsettle * NSC_BLOCK));
+	let mut out = if channels == 2 { l.iter().zip(&r).flat_map(|(&x, &y)| [x, y]).collect() } else { l };
 
 	// the listening render: normalised to its loudness, its true peak checked, refused if it would clip
 	let (mut lufs_raw, mut lufs_out, mut tp_out, mut gain_db) = (f64::NAN, f64::NAN, f64::NAN, 0.0);
@@ -527,7 +540,7 @@ fn main() -> ExitCode {
 			failed = true;
 		}
 		if let Some(t) = a.silent_after {
-			let active = r.inst.active_voices();
+			let active = o.instance().active_voices();
 			if loud_tail > 0 {
 				eprintln!("!! {loud_tail} samples above 2.5e-5 after {t:.2} s");
 				failed = true;

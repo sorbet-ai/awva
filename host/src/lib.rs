@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! An awva component (nsc.h, the C ABI) as its hosts have it, from loading it to playing it, with
 //! no device: the plugins (plugins/awva-plugin), the app (app/core, which adds the audio and MIDI
-//! devices) and awva's programs (rust/awva-sdk: the renderer, the suites) are built on this one
+//! devices) and awva's programs (rust/awva-sdk: awva_render, the suites) are built on this one
 //! crate, so what they play and show is the same.
 //!   component.rs   the component: its descriptor read as Rust, its heroes
 //!   library.rs     a shared library opened for the process
@@ -17,12 +17,15 @@
 //!   safety.rs      the output's safety chain: the master level, a true-peak limiter, a ceiling
 //!   player.rs      the sound: an engine (an instance and its blocks), the effects, the safety
 //!                  chain, the controller's MIDI setup replayed into a new engine
-//!   offline.rs     an engine rendered offline through the player; an MPE controller's performance
+//!   offline.rs     an engine rendered offline (awva's one renderer: the programs', the goldens',
+//!                  the app's checks): through the player, block by block, from MIDI or from the
+//!                  voices' controls, tapped at the engine, the effects or the output; an MPE
+//!                  controller's performance
 //!   param.rs       a parameter as people see it: its label, its value as text, where its ribbon starts
 //!   ring.rs        a single-producer single-consumer ring between two threads (its two ends), nothing allocated
 //!   paths.rs       awva's folders of the user's (the app's settings and packages, the editor's theme)
 //!   files.rs       a file read up to a limit, written whole and durably
-//!   wav.rs         a stereo float WAV writer
+//!   wav.rs         the WAV writer (stereo float: the samples exact)
 //!   design/        the hosts' look: the design tokens and the parameters' icons (generated)
 pub mod blocks;
 pub mod catalog;
@@ -52,6 +55,6 @@ pub use component::{Component, cstr, text};
 pub use instance::{InitError, Instance, PresetError, PresetLoad, View};
 pub use library::Library;
 pub use load::LoadError;
-pub use offline::{Render, RenderError, Tap, TimedUmp, render_offline};
+pub use offline::{Offline, Render, RenderError, Tap, TimedUmp};
 pub use player::{Engine, Player};
 pub use ring::{Consumer, Producer};

@@ -331,7 +331,9 @@ impl Shared {
 						i.set_preset(k);
 						self.generation.fetch_add(1, Ordering::SeqCst);
 					}
-					Cmd::Mono(on) => i.set_mono(on),
+					Cmd::Mono(on) => {
+						i.set_mono(on); // (an engine without mono plays on, polyphonic)
+					}
 					_ => {}
 				}
 			}

@@ -11,10 +11,13 @@
 //! Threads: an Engine is made, initialised and set up on one thread (the app's UI thread), then
 //! given to the Player's (the audio thread: it is moved there); another thread reads its values
 //! through a View (awva-host's, any-thread reads).
-use crate::blocks::Blocks;
+use awva_component::abi::{NSC_BLOCK, NscEvent, NscGlobals, NscVoice};
+
+use crate::blocks::{Blocks, flush};
 use crate::component::Component;
 use crate::fx::{self, Fx};
 use crate::instance::{InitError, Instance};
+use crate::offline::Tap;
 use crate::safety::{Safety, SafetyResult};
 
 /// the voices an engine plays with (the plugins' too), or its component's max_voices if fewer
@@ -31,9 +34,12 @@ pub struct Engine {
 impl Engine {
 	/// an instance at a rate; Err: the component refused it
 	pub fn new(c: Component, rate: i32) -> Result<Box<Engine>, InitError> {
-		let voices = MAX_VOICES.min(c.desc().max_voices);
-		let inst = Instance::new(c, rate, voices)?;
-		Ok(Box::new(Engine { inst, blocks: Blocks::new(c.desc().max_events), voices, strict: false }))
+		Ok(Engine::of(Instance::new(c, rate, MAX_VOICES.min(c.desc().max_voices))?))
+	}
+	/// an instance initialised otherwise (an offline render's: its voices, its control rate)
+	pub(crate) fn of(inst: Instance) -> Box<Engine> {
+		let (blocks, voices) = (Blocks::new(inst.c().desc().max_events), inst.voices());
+		Box::new(Engine { inst, blocks, voices, strict: false })
 	}
 	/// stopped for good at its first overload (a package's own engine), rather than reset
 	pub fn set_strict(&mut self, on: bool) {
@@ -67,12 +73,27 @@ impl Engine {
 	fn render(&mut self, l: &mut [f32], r: &mut [f32], effects: &mut Fx, values: &[f32; fx::COUNT]) {
 		let e = &mut self.inst;
 		self.blocks.play(l, r, |_, _, events, out| {
-			e.process(events, out);
-			e.ended_all(|_| {}); // (the notes have no ids: the ones handed back are dropped)
-			effects.sync(values);
-			effects.process(out);
+			engine_block(e, events, None, out);
+			effects_block(effects, values, out);
 		});
 	}
+}
+
+/// one block of an instance into out: from its events, or from the voices' controls
+/// (process_voices: the embedded profile) when given. (The notes have no ids: the ones handed back
+/// are dropped.)
+fn engine_block(e: &mut Instance, events: &[NscEvent], controls: Option<(&[NscVoice], &NscGlobals)>, out: &mut [[f32; NSC_BLOCK]; 2]) {
+	match controls {
+		Some((voices, g)) => e.process_voices(voices, g, out),
+		None => e.process(events, out),
+	}
+	e.ended_all(|_| {});
+}
+
+/// one block of the engine's through the master effects, at these values
+fn effects_block(effects: &mut Fx, values: &[f32; fx::COUNT], out: &mut [[f32; NSC_BLOCK]; 2]) {
+	effects.sync(values);
+	effects.process(out);
 }
 
 #[derive(Clone, Copy)]
@@ -271,25 +292,24 @@ impl Player {
 
 	/// the next frames: the engine, the effects, the safety chain. A sample past the engine bound
 	/// (or not finite) faults the block: muted, the engine reset (a strict one stopped)
-	// (!(x <= bound): a NaN breaks it too)
-	#[allow(clippy::neg_cmp_op_on_partial_ord)]
 	pub fn render(&mut self, l: &mut [f32], r: &mut [f32]) -> SafetyResult {
 		match self.engine.as_mut() {
-			Some(e) if !self.stopped => {
-				e.render(l, r, &mut self.fx, &self.fx_values);
-				for i in 0..l.len() {
-					if !(l[i].abs() <= ENGINE_BOUND) || !(r[i].abs() <= ENGINE_BOUND) {
-						l[i] = f32::NAN; // (a fault below: the block muted, the engine reset)
-						if e.strict {
-							self.stopped = true;
-						}
-						break;
-					}
-				}
-			}
+			Some(e) if !self.stopped => e.render(l, r, &mut self.fx, &self.fx_values),
 			_ => {
 				l.fill(0.0);
 				r.fill(0.0);
+			}
+		}
+		self.out(l, r)
+	}
+	/// the engine's samples (through the effects) out: the bound, then the safety chain
+	// (!(x <= bound): a NaN breaks it too)
+	#[allow(clippy::neg_cmp_op_on_partial_ord)]
+	fn out(&mut self, l: &mut [f32], r: &mut [f32]) -> SafetyResult {
+		if let Some(i) = (0..l.len()).find(|&i| !(l[i].abs() <= ENGINE_BOUND) || !(r[i].abs() <= ENGINE_BOUND)) {
+			l[i] = f32::NAN; // (a fault below: the block muted, the engine reset)
+			if self.engine.as_ref().is_some_and(|e| e.strict) {
+				self.stopped = true;
 			}
 		}
 		let res = self.safety.process(l, r);
@@ -308,6 +328,32 @@ impl Player {
 				l.fill(0.0);
 				r.fill(0.0);
 			}
+		}
+	}
+	/// the next block whole, tapped (an offline render's, offline.rs): the engine's from its events,
+	/// or from the voices' controls when given; at Tap::Engine its samples as the component gives
+	/// them, else through the effects and out as render_engine() and render() play them
+	pub(crate) fn block(
+		&mut self,
+		controls: Option<(&[NscVoice], &NscGlobals)>,
+		tap: Tap,
+		l: &mut [f32; NSC_BLOCK],
+		r: &mut [f32; NSC_BLOCK],
+	) {
+		let mut out = [[0.0f32; NSC_BLOCK]; 2];
+		if !self.stopped
+			&& let Some(e) = self.engine.as_mut()
+		{
+			let (_, events) = e.blocks.next_block();
+			engine_block(&mut e.inst, events, controls, &mut out);
+			if tap != Tap::Engine {
+				effects_block(&mut self.fx, &self.fx_values, &mut out);
+				out = out.map(|c| c.map(flush));
+			}
+		}
+		[*l, *r] = out;
+		if tap == Tap::Output {
+			let _ = self.out(l, r);
 		}
 	}
 }
