@@ -132,6 +132,7 @@ pub enum PortState {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct MidiPortInfo {
+	pub id: String,
 	pub name: String,
 	pub enabled: bool,
 	pub state: PortState,

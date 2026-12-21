@@ -226,8 +226,8 @@ impl Controller {
 		self.core.set_theme(t);
 	}
 
-	pub fn enable_port(&mut self, name: &str, on: bool) {
-		self.core.midi_enable(name, on);
+	pub fn enable_port(&mut self, id: &str, on: bool) {
+		self.core.midi_enable(id, on);
 		self.ports = self.core.midi_ports();
 	}
 

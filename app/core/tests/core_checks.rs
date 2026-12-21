@@ -689,6 +689,21 @@ fn saved_sound_checks(builtin: &Path, scratch: &Path) {
 		"the preset kept by name, a preset added before it: {} {name:?}",
 		s.engine.key
 	);
+	// Distinct sections can have identical display titles. The second is still
+	// selected after a restart, including after inserting another earlier tag.
+	let twin = alpha.replace("Alpha", "Beta");
+	for (files, want) in [
+		(vec![("01-other", twin.as_str()), ("02-beta", beta.as_str())], 1),
+		(vec![("00-first", alpha.as_str()), ("01-other", twin.as_str()), ("02-beta", beta.as_str())], 2),
+	] {
+		write_awvapkg(&root.join("pk.awvapkg"), &manifest("pk", "va", ""), &[], &files);
+		let mut core = start(o.clone());
+		let sound = core.sound().expect("a sound");
+		assert_eq!(sound.preset, want);
+		assert_eq!(sound.presets[want as usize - 1].name, sound.presets[want as usize].name);
+		core.select_preset(want).expect("second Beta");
+		core.stop();
+	}
 	std::fs::remove_file(root.join("pk.awvapkg")).expect("removed");
 	let mut core = start(o);
 	let s = core.sound().expect("the first engine plays");

@@ -258,22 +258,22 @@ impl<const NOTES: usize, const VOICES: usize, const STEP_QUEUE: usize> NoteMappe
 	pub fn num_voices(&self) -> i32 {
 		self.v.nv
 	}
-	/// mono: one voice, played by every held key; the held notes are forgotten on a switch, and
-	/// the voices beyond the first go quiet
+	/// Change the voice layout without losing held keys or leaving a gate on
+	/// a voice which their eventual releases can no longer reach.
 	pub fn set_mono(&mut self, on: bool) {
-		if on == self.v.mono_on {
+		let v = &mut self.v;
+		if on == v.mono_on {
 			return;
 		}
-		self.v.mono_on = on;
-		self.v.mono.clear();
-		if on {
-			for v in 1..self.v.nv as usize {
-				let c = &mut self.v.vc[v];
-				c.pressure = 0.0;
-				c.pressure_rate = 0.0;
-				c.gate = 0;
-			}
+		v.mono_on = on;
+		v.mono.clear();
+		v.alloc.clear_assignments();
+		for c in &mut v.vc[..v.nv as usize] {
+			c.pressure = 0.0;
+			c.pressure_rate = 0.0;
+			c.gate = 0;
 		}
+		self.dec.replay_held(v);
 	}
 	pub fn mono(&self) -> bool {
 		self.v.mono_on
@@ -507,6 +507,27 @@ mod tests {
 		assert_eq!((starts(&m), m.voices()[0].pitch), (3, 61.0));
 		send(&mut *m, &[&[0x80, 61, 0], &[0x90, 72, 100]]); // released and pressed in one step
 		assert_eq!((starts(&m), m.voices()[0].gate), (4, 1));
+	}
+
+	#[test]
+	fn changing_mode_transfers_held_keys_and_releases_all_voices() {
+		let mut m = pc(4);
+		send(&mut *m, &[&[0x90, 60, 100], &[0x90, 62, 100], &[0x80, 60, 0]]);
+		assert_eq!(voice_of(&*m, 62.0), Some(1));
+		m.set_mono(true);
+		send(&mut *m, &[&[0xa0, 62, 110]]);
+		assert_eq!(voice_of(&*m, 62.0), Some(0));
+		assert!(m.voices()[1..].iter().all(|v| v.gate == 0));
+		m.set_mono(false);
+		assert!(voice_of(&*m, 62.0).is_some());
+		send(&mut *m, &[&[0x80, 62, 0]]);
+		assert!(m.voices().iter().all(|v| v.gate == 0 && v.pressure == 0.0));
+
+		send(&mut *m, &[&[0x90, 60, 100], &[0x90, 62, 100]]);
+		m.set_mono(true);
+		m.step();
+		m.set_mono(false);
+		assert!(voice_of(&*m, 60.0).is_some() && voice_of(&*m, 62.0).is_some());
 	}
 
 	#[test]

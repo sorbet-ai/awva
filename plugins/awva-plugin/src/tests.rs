@@ -36,6 +36,7 @@ pub fn va() -> Component {
 /// an event a test sends
 #[derive(Clone, Copy)]
 pub enum Ev {
+	Pressure { key: i16, id: i32, v: f64 },
 	On { t: u32, key: i16, id: i32 },
 	Off { t: u32, key: i16, id: i32 },
 	Param { t: u32, id: u32, v: f64 },
@@ -53,6 +54,7 @@ pub enum Out {
 #[repr(C)]
 #[derive(Clone, Copy)]
 union Raw {
+	expression: clap_event_note_expression,
 	h: clap_event_header,
 	note: clap_event_note,
 	param: clap_event_param_value,
@@ -68,6 +70,17 @@ fn raw(e: &Ev) -> Raw {
 		note: clap_event_note { header: header::<clap_event_note>(t, type_), note_id: id, port_index: 0, channel: 0, key, velocity: 0.8 },
 	};
 	match *e {
+		Ev::Pressure { key, id, v } => Raw {
+			expression: clap_event_note_expression {
+				header: header::<clap_event_note_expression>(0, CLAP_EVENT_NOTE_EXPRESSION),
+				expression_id: CLAP_NOTE_EXPRESSION_PRESSURE,
+				note_id: id,
+				port_index: 0,
+				channel: 0,
+				key,
+				value: v,
+			},
+		},
 		Ev::On { t, key, id } => note(t, CLAP_EVENT_NOTE_ON, key, id),
 		Ev::Off { t, key, id } => note(t, CLAP_EVENT_NOTE_OFF, key, id),
 		Ev::Param { t, id, v } => Raw {
@@ -97,6 +110,7 @@ unsafe extern "C" fn in_get(l: *const clap_input_events, i: u32) -> *const clap_
 	unsafe { &(&*((*l).ctx as *const Vec<Raw>))[i as usize].h }
 }
 thread_local! {
+	static REJECT_ONCE: Cell<Option<u16>> = const { Cell::new(None) };
 	/// the time of the plugin's last output event in the call, and whether they came in time order
 	/// (CLAP's rule)
 	static OUT_ORDER: Cell<(u32, bool)> = const { Cell::new((0, true)) };
@@ -106,6 +120,10 @@ unsafe extern "C" fn out_push(l: *const clap_output_events, e: *const clap_event
 	unsafe {
 		let out = &mut *((*l).ctx as *mut Vec<Out>);
 		let h = &*e;
+		if REJECT_ONCE.get() == Some(h.type_) {
+			REJECT_ONCE.set(None);
+			return false;
+		}
 		OUT_ORDER.set((h.time, OUT_ORDER.get().1 && h.time >= OUT_ORDER.get().0));
 		out.push(match h.type_ {
 			CLAP_EVENT_NOTE_END => {
@@ -743,4 +761,104 @@ fn a_broken_engine_ends_every_note_and_is_silenced() {
 	assert_eq!(ends(&a.out), [7], "its NOTE_END");
 	let (out, slept) = p.play_out(4.0, 48000.0);
 	assert!(ends(&out).is_empty() && slept);
+}
+
+#[test]
+fn a_refused_end_is_retried_before_sleep() {
+	let mut p = Plug::new();
+	assert!(p.activate(48000.0));
+	REJECT_ONCE.set(Some(CLAP_EVENT_NOTE_END));
+	let a = p.process(512, &[Ev::On { t: 0, key: 60, id: 7 }, Ev::On { t: 256, key: 60, id: 8 }]);
+	assert!(ends(&a.out).is_empty());
+	assert_eq!(REJECT_ONCE.get(), None);
+	let b = p.process(256, &[Ev::Off { t: 10, key: 60, id: 8 }]);
+	assert_eq!(b.out, [Out::End { t: 0, key: 60, id: 7 }]);
+	let (out, slept) = p.play_out(4.0, 48000.0);
+	assert!(slept);
+	assert_eq!(ends(&out), [8]);
+}
+
+#[test]
+fn the_event_grid_is_one_engine_block() {
+	let onset = |t| {
+		let mut p = Plug::new();
+		assert!(p.activate(48000.0));
+		p.process(512, &[Ev::On { t, key: 60, id: 1 }]).l.iter().position(|x| x.abs() > 1e-8).expect("attack")
+	};
+	let start = onset(0);
+	for t in [1, 31, 32, 33, 95, 96] {
+		assert_eq!(onset(t), start + (t as usize).div_ceil(32) * 32);
+	}
+}
+
+#[test]
+fn note_ends_and_silence_after_mono_pressure_and_return_to_poly() {
+	let mut p = Plug::new();
+	assert!(p.activate(48000.0));
+	let mode = |v| Ev::Param { t: 0, id: crate::plugin::MONO_ID, v };
+	let mut out = p.process(1024, &[Ev::On { t: 0, key: 60, id: 60 }, Ev::On { t: 0, key: 62, id: 62 }]).out;
+	for event in [
+		Ev::Off { t: 0, key: 60, id: 60 },
+		mode(1.0),
+		Ev::Pressure { key: 62, id: 62, v: 0.8 },
+		mode(0.0),
+		Ev::Off { t: 0, key: 62, id: 62 },
+	] {
+		out.extend(p.process(1024, &[event]).out);
+	}
+	let (tail, slept) = p.play_out(35.0, 48000.0);
+	out.extend(tail);
+	let mut ids = ends(&out);
+	ids.sort_unstable();
+	assert_eq!(ids, [60, 62]);
+	assert!(slept);
+	assert!(p.process(4096, &[]).l.iter().all(|x| x.abs() < 1e-6));
+}
+
+#[test]
+fn state_and_editor_changes_have_one_order_even_before_processing() {
+	let (k, id) = param("res");
+	for active in [false, true] {
+		let mut p = Plug::new();
+		if active {
+			assert!(p.activate(48000.0));
+		}
+		p.shared().gui_set(k, 0.75);
+		p.shared().gui_push(CLAP_EVENT_PARAM_VALUE, crate::plugin::MONO_ID, 1.0);
+		let saved = p.save();
+		p.shared().gui_set(k, 0.5);
+		assert!(!p.load(b"invalid"));
+		assert_eq!(p.value(id), 0.5);
+		assert!(p.load(&saved));
+		assert_eq!(p.value(id), 0.75);
+		assert_eq!(p.value(crate::plugin::MONO_ID), 1.0);
+		if !active {
+			assert!(p.activate(48000.0));
+		}
+		assert!(p.process(256, &[]).out.is_empty());
+		assert_eq!(p.value(id), 0.75);
+		p.shared().gui_select(2);
+		p.shared().gui_set(k, 0.25);
+		let edited = p.save();
+		assert!(p.load(&edited));
+		assert_eq!(p.shared().preset(), 2);
+		assert_eq!(p.value(id), 0.25);
+	}
+}
+
+#[test]
+fn delayed_flush_keeps_the_last_move_and_balances_the_gesture() {
+	let (k, id) = param("res");
+	let mut p = Plug::new();
+	assert!(p.activate(48000.0));
+	let s = p.shared();
+	assert!(s.gui_push(CLAP_EVENT_PARAM_GESTURE_BEGIN, id, 0.0));
+	for i in 0..600 {
+		s.gui_set(k, i as f32 / 1024.0);
+	}
+	assert!(s.gui_push(CLAP_EVENT_PARAM_GESTURE_END, id, 0.0));
+	REJECT_ONCE.set(Some(CLAP_EVENT_PARAM_GESTURE_END));
+	assert_eq!(p.process(256, &[]).out, [Out::Other(CLAP_EVENT_PARAM_GESTURE_BEGIN), Out::Value { id, v: 599.0 / 1024.0 }]);
+	assert_eq!(p.process(256, &[]).out, [Out::Other(CLAP_EVENT_PARAM_GESTURE_END)]);
+	assert_eq!(p.value(id), 599.0 / 1024.0);
 }

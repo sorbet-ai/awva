@@ -65,7 +65,6 @@ impl MainThread<'_> {
 	/// a state into the plugin: false if it isn't this engine's
 	pub fn load(&self, st: &[u8]) -> bool {
 		let s = self.shared;
-		s.forget_editor_preset(); // (the host's load comes after it)
 		let Ok(Value::Object(sound)) = serde_json::from_slice(st) else { return false };
 		let own = sound.get(PLUGIN_KEY);
 		let field = |k: &str| own.and_then(|o| o.get(k));
@@ -134,7 +133,6 @@ impl PluginPresetLoadImpl for MainThread<'_> {
 	/// a factory preset by its load key (preset-discovery lists them: load_key), or a preset file by
 	/// its path
 	fn load_from_location(&self, location: Location, key: Option<&CStr>) -> Result<(), PluginError> {
-		self.shared.forget_editor_preset(); // (the host's load comes after it)
 		let ok = match location {
 			Location::Plugin => {
 				let i = key.and_then(|k| k.to_str().ok()).and_then(|k| preset_of_key(self.shared.c(), k));

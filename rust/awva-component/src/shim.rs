@@ -909,10 +909,11 @@ mod tests {
 	/// The subnormal flush (denormals.rs) is two asm blocks around the engine's own code, which
 	/// stdarch calls undefined (the compiler may move float operations across them). Kept, by the
 	/// argument in denormals.rs; this pins what the build does: the engine's arithmetic inside a
-	/// call is flushed, NSC_MODE_KEEP_DENORMALS's is not, and the host's mode is back after each.
+	/// PC call is flushed unless KEEP_DENORMALS is set. Embedded builds keep the caller's
+	/// mode in both cases. The host's mode must be back after each call.
 	#[test]
 	#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-	fn the_engines_arithmetic_in_a_call_is_flushed_and_the_hosts_mode_is_back_after() {
+	fn the_engine_obeys_the_profiles_denormal_mode_and_restores_the_hosts_mode() {
 		let host_ieee = || core::hint::black_box(f32::MIN_POSITIVE) * core::hint::black_box(0.5f32) > 0.0;
 		for keep in [0, 1] {
 			let mut hot = std::boxed::Box::new(Hot([0; 4096]));
@@ -938,7 +939,7 @@ mod tests {
 			assert_eq!(block(), 2.0 * f32::MIN_POSITIVE);
 			assert_eq!(block(), f32::MIN_POSITIVE);
 			let fourth = block(); // (half the smallest normal: a subnormal, or 0 flushed)
-			if keep == 0 {
+			if cfg!(feature = "pc") && keep == 0 {
 				assert_eq!(fourth, 0.0);
 			} else {
 				assert_eq!(fourth, 0.5 * f32::MIN_POSITIVE);

@@ -13,6 +13,7 @@ jobs="${JOBS:-$( (nproc || sysctl -n hw.ncpu) 2> /dev/null || echo 4)}"
 command -v rustup > /dev/null || { echo "ci/rust.sh: no rustup on the PATH (rustup.rs)" >&2; exit 127; }
 rustup toolchain install # (the pinned one, its components and the board's target)
 cargo --version
+python3 ../ci/changes_test.py
 cargo fmt --check
 cargo clippy --workspace --locked --offline -j "$jobs" -- -D warnings
 cargo test --workspace --exclude awva-rs --features awva-component/pc --locked --offline -j "$jobs"

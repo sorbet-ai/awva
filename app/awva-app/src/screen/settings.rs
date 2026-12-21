@@ -174,8 +174,8 @@ impl Screen {
 				PortState::Failed => k.error,
 				PortState::Closed => k.bg3,
 			};
-			let name = p.name.clone();
-			let sw = self.switch(&format!("port-{n}"), &p.name, p.enabled, move |s, on, _, _| s.k.enable_port(&name, on), k, window, cx);
+			let id = p.id.clone();
+			let sw = self.switch(&format!("port-{n}"), &p.name, p.enabled, move |s, on, _, _| s.k.enable_port(&id, on), k, window, cx);
 			let mut item = div().pb(px(theme::S2)).flex().flex_col().child(
 				div()
 					.flex()

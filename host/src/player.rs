@@ -203,6 +203,10 @@ impl Default for Chan {
 #[derive(Clone, Default)]
 struct MidiSetup {
 	ch: [Chan; 16],
+	// Last effective writes in arrival order. Member channels and MIDI 1/2
+	// share one bend range, so channel order can change the resulting pitch.
+	order: [[u64; 4]; 16],
+	serial: u64,
 }
 
 impl MidiSetup {
@@ -222,15 +226,25 @@ impl MidiSetup {
 				// an NRPN chosen: the data entry after it is no RPN's (the engine's decoder too)
 				(c.msb, c.lsb) = (127, 127);
 			} else if (cc == 6 || cc == 38) && c.msb == 0 && (c.lsb == 0 || c.lsb == 6) {
-				let d = if c.lsb == 0 { &mut c.range } else { &mut c.mcm };
-				d[if cc == 6 { 0 } else { 1 }] = v;
-				d[2] = 1;
+				let range = c.lsb == 0;
+				let d = if range { &mut c.range } else { &mut c.mcm };
+				if cc == 38 {
+					d[1] = v; // the decoder only changes these controls on Data Entry MSB
+				} else if (range && v > 0) || (!range && v <= 15) {
+					d[0] = v;
+					d[2] = 1;
+					self.serial += 1;
+					self.order[ch][range as usize] = self.serial;
+				}
 			}
 		} else if mt == 4 && status == 0x2 {
 			// a Registered Controller
 			let bank = (w[0] >> 8) & 0x7f;
 			let index = w[0] & 0x7f;
-			if bank == 0 && (index == 0 || index == 6) {
+			let top = w[1] >> 25;
+			if bank == 0 && ((index == 0 && top > 0) || (index == 6 && top <= 15)) {
+				self.serial += 1;
+				self.order[ch][2 + (index == 0) as usize] = self.serial;
 				let c = &mut self.ch[ch];
 				let d = if index == 0 { &mut c.range2 } else { &mut c.mcm2 };
 				d[0] = w[0];
@@ -247,33 +261,40 @@ impl MidiSetup {
 	}
 
 	/// the setup again, into an engine at its frame f (its queue empty: a new engine, or one that
-	/// stopped; 224 events at most)
+	/// stopped; 192 events at most)
 	fn replay(&self, e: &mut Engine, f: u64) {
 		let mut push = |w: [u32; 4]| {
 			let _ = e.push(f, w, -1, |_| {});
 		};
-		for (ch, c) in self.ch.iter().enumerate() {
-			for (d, lsb) in [(&c.mcm, 6u32), (&c.range, 0u32)] {
-				if d[2] == 0 {
-					continue;
-				}
+		let mut writes = [0u8; 64];
+		let mut count = 0;
+		for (i, &serial) in self.order.iter().flatten().enumerate() {
+			if serial != 0 {
+				writes[count] = i as u8;
+				count += 1;
+			}
+		}
+		writes[..count].sort_unstable_by_key(|&i| self.order[i as usize / 4][i as usize % 4]);
+		for &i in &writes[..count] {
+			let ch = i as usize / 4;
+			let c = &self.ch[ch];
+			if i % 4 >= 2 {
+				let p = if i % 4 == 2 { c.mcm2 } else { c.range2 };
+				push([p[0], p[1], 0, 0]);
+			} else {
 				let base = 0x20b0_0000u32 | (ch as u32) << 16;
-				let seq = [
-					base | 101 << 8,
-					base | 100 << 8 | lsb,
-					base | 6 << 8 | d[0] as u32,
-					base | 38 << 8 | d[1] as u32,
-					base | 101 << 8 | 127,
-					base | 100 << 8 | 127,
-				];
-				for s in seq {
-					push([s, 0, 0, 0]);
+				let (d, lsb) = if i % 4 == 0 { (c.mcm, 6) } else { (c.range, 0) };
+				for (cc, value) in [(101, 0), (100, lsb), (6, d[0]), (38, d[1])] {
+					push([base | cc << 8 | value as u32, 0, 0, 0]);
 				}
 			}
-			for p in [&c.mcm2, &c.range2] {
-				if p[0] != 0 {
-					push([p[0], p[1], 0, 0]);
-				}
+		}
+		// Restore complete, partial and null selections for subsequent Data Entry.
+		for (ch, c) in self.ch.iter().enumerate() {
+			if (c.msb, c.lsb) != (127, 127) || c.range[2] != 0 || c.mcm[2] != 0 {
+				let base = 0x20b0_0000u32 | (ch as u32) << 16;
+				push([base | 101 << 8 | c.msb as u32, 0, 0, 0]);
+				push([base | 100 << 8 | c.lsb as u32, 0, 0, 0]);
 			}
 		}
 	}
@@ -399,12 +420,19 @@ impl Player {
 	/// note ended (Engine::push; the app's MIDI is placed ahead of the buffer it comes in, so its
 	/// audio can't be played up to it first)
 	pub fn event(&mut self, f: u64, w: &[u32; 4]) {
+		let _ = self.try_event(f, w);
+	}
+	/// As event(), reporting a queue overflow so the caller can forget any
+	/// per-input ownership of the notes which the engine has ended.
+	pub fn try_event(&mut self, f: u64, w: &[u32; 4]) -> Result<(), Lost> {
 		self.setup.see(w);
 		if let Some(e) = self.engine.as_mut()
 			&& e.push(f, *w, -1, |_| {}).is_err()
 		{
 			self.replay();
+			return Err(Lost);
 		}
+		Ok(())
 	}
 
 	/// the next frames: the engine through the effects (Engine::render), the safety chain. A fault
@@ -590,7 +618,7 @@ mod tests {
 			p.event(48000, &[0x2090_4000, 0, 0, 0]); // (a Note On of another key, far ahead)
 		}
 		assert!(p.engine().expect("set").instance().active_voices() > 0, "the note sounds");
-		p.event(48000, &NOTE_OFF);
+		assert_eq!(p.try_event(48000, &NOTE_OFF), Err(Lost));
 		let (mut l, mut r) = ([0.0f32; 256], [0.0f32; 256]);
 		for _ in 0..48000 * 2 / 256 {
 			let _ = p.render(&mut l, &mut r);
@@ -613,6 +641,45 @@ mod tests {
 		cc(&mut s, 98, 2);
 		cc(&mut s, 6, 40); // (an NRPN's data entry)
 		assert_eq!(s.range(0), Some([12, 0]), "the bend range as RPN 0 set it");
+	}
+
+	#[test]
+	fn replay_preserves_the_last_effective_bend_range_and_live_rpn_selection() {
+		let render = |setup: &[[u32; 2]], later: &[u32], reset: u8| {
+			let new_engine = || Engine::new(Component::new(VA).expect("va"), 48000).expect("48 kHz");
+			let mut p = Player::default();
+			p.safety_mut().set_now_db(0.0);
+			p.swap(Some(new_engine()));
+			for &[a, b] in setup {
+				p.event(0, &[a, b, 0, 0]);
+			}
+			p.render(&mut [0.; 256], &mut [0.; 256]);
+			match reset {
+				1 => {
+					p.swap(Some(new_engine()));
+				}
+				2 => p.panic(),
+				_ => {}
+			}
+			let f = p.engine().expect("set").frame();
+			for &w in later.iter().chain(&[0x20e1_0050, 0x2091_3c70, 0x20d1_6400]) {
+				p.event(f, &[w, 0, 0, 0]);
+			}
+			let mut l = vec![0.; 8192];
+			assert!(!p.render(&mut l, &mut vec![0.; 8192]).fault);
+			l[4800..].to_vec()
+		};
+		let twelve = [[0x20b1_6500, 0], [0x20b1_6400, 0], [0x20b1_060c, 0]];
+		let mut multi = vec![[0x20b2_6500, 0], [0x20b2_6400, 0], [0x20b2_0630, 0], [0x4021_0000, 24 << 25]];
+		multi.extend(twelve);
+		multi.push([0x20b1_0600, 0]); // ignored, not a new range
+		let select = [[0x20b1_6500, 0], [0x20b1_6400, 0], [0x20b1_0630, 0]];
+		for reset in 0..=2 {
+			let expected = render(&twelve, &[], reset);
+			assert!(expected != render(&select, &[], reset));
+			assert!(expected == render(&multi, &[], reset));
+			assert!(expected == render(&select, &[0x20b1_060c], reset));
+		}
 	}
 
 	#[test]

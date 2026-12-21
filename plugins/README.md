@@ -12,14 +12,15 @@
   - VST3: notes with poly pressure and the tuning and brightness note expressions; MPE through the MIDI controllers of all 16 channels;
   - AU: MIDI 2.0 (the AU asks its host for it); MIDI 1.0 and MPE, which the system hands the AU as MIDI 2.0.
 
-  A note plays on its own MIDI channel, with its own id, so any number of notes can overlap. The engine's voice allocator takes over the oldest voice when it runs out. Each CLAP note gets one NOTE_END, when the engine hands the note back.
+  CLAP notes on distinct channel and key pairs can overlap within the engine's voice limits. A new note on the same pair takes over the previous one. The allocator prefers a free voice, then a released voice, then a quieter held voice if available.
+  The plug-in tracks 128 notes. It retries a refused NOTE_END at frame 0 of the next process call and keeps the slot until delivery, reset or deactivation. It also buffers up to 128 refused endings for additional notes it could not play. Beyond that limit the host must accept those immediate endings to receive them.
 - **Output:** stereo: the engine through the master effects (`rust/awva-fx`, the same as the board's: drive, phaser, chorus, tremolo, delay, plate reverb, width, level, limiter; at the board's defaults, a touch of chorus and a light plate), their parameters after the engine's and mono (module `effects/<group>`), kept in the state.
 - **Editor:** the awva app's screen, to `../app/DESIGN.md`: the presets, the hero knobs, every
   parameter, mono, light and dark. It is a child window of the host's (baseview: an HWND on Windows,
   an NSView on macOS, an X11 window on Linux, on a thread of its own there), painted on the CPU
   with tiny-skia, its type set from DM Sans by rustybuzz, the same pixels on every OS. Its changes
-  reach the host as CLAP gestures and values (so a DAW records them as automation), through the
-  VST3's and the AU's views as well (clap-wrapper). The design tokens and the parameters' icons are
+  reach the host as CLAP gestures and values. Between host flushes, repeated moves of the same parameter are combined into the latest value. This applies through the
+  VST3 and AU views as well (clap-wrapper). The design tokens and the parameters' icons are
   the app's, from one source (awva-desktop's `design`, `../app/desktop`, generated from `../app/design/tokens.json`, and
   awva-icons, `../app/icons`, from `../assets/icons`), and so are the hero knobs, the values' text and the ribbons; the font
   (DM Sans, OFL) and the logo are in the binary, and nothing is installed. The theme follows the OS unless chosen in the editor (on Linux the
@@ -133,7 +134,7 @@ plugins/tools/package.sh windows-x64   # or macos-universal, linux-x64: dist/awv
 - **many:** 20 overlapping CLAP notes, each with its own brightness:
   - every note sounds: without it, the output differs;
   - every note's brightness is its own: changing it changes the output (checked for the engines that read y);
-  - each note gets exactly one NOTE_END, with its id.
+  - the test host accepts exactly one NOTE_END with each note’s id.
 
 None of the proofs or validators opens an audio device.
 
@@ -194,7 +195,7 @@ CPU load as a % of one core, at 48 kHz in host blocks of 128. The workload is 1 
 
 Every engine runs 10 voices in under 4 % of one core, in every format. Each format adds about 0.02 to 0.15 % over the bare component, within the runners' noise.
 
-**Latency:** every format reports 0 samples, since the plugin never delays its output. A Note On sounds at the engine's next 2 ms step, so 0 to 91 frames at 48 kHz, plus the engine's own onset (32 for modal, 64 for ep, about 150 for brass). This is the same in every format.
+**Latency:** every format reports 0 samples, since the plugin never delays its output. A Note On takes effect at the first 32-frame boundary at or after its timestamp, so the grid adds 0 to 31 frames, plus the engine's own onset (32 for modal, 64 for ep, about 150 for brass). This is the same in every format.
 
 `plugins/build.sh bench` makes the tables (`plugins/build/bench/table.md`). CI runs it on Windows, macOS and Linux as a regression check: every format must stay under 25 % of a core at 10 voices, and at most twice the bare component's load plus 0.5 %.
 
@@ -210,7 +211,7 @@ clap-validator runs all its tests, the preset-discovery ones included. It is bui
 
 ## Timing
 
-The engines take their input in 2 ms steps on an integer frame grid and render 32-frame blocks. A host block can end inside a 32-frame block. An event in the rest of that block then arrives after the block was rendered.
+The plug-in sets control_hz to 0. The engine takes events every 32 frames, once per render block (0.667 ms at 48 kHz). A host block can end inside a 32-frame block. An event in the rest of that block then arrives after the block was rendered.
 - The plugin gives such an event to the next block as a late event, with a negative frame (`nsc_event.frame`, -31 .. -1).
 - The engine takes it at the step its own frame is due at.
 - So any host block size gives the same samples at any sample rate. The midi and ump proofs check this at 44.1 and 48 kHz.

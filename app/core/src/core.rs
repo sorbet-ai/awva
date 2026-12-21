@@ -18,7 +18,6 @@
 // than PER_STEP in a step: a late wake-up, a dense controller) goes on over the next steps, in order,
 // so no step gets more than the engine's tables take (the board's sizes: 256 a step), however the
 // buffers split it (spread.rs).
-use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, Ordering};
@@ -36,7 +35,7 @@ use crate::json::flag_of;
 #[cfg(feature = "testing")]
 #[cfg(feature = "testing")]
 use crate::json::{num_of, str_of};
-use crate::midi::{MidiIn, SLOTS, midi1_to_ump};
+use crate::midi::{Held, MidiIn, SLOTS, midi1_to_ump};
 use crate::platform::{builtin_dir, make_dirs, now_ns};
 use crate::settings::Settings;
 use crate::spread::StepSpread;
@@ -198,12 +197,15 @@ enum Ret {
 
 #[derive(Clone, Copy, Default)]
 struct MidiEv {
+	epoch: u32,
 	ns: u64,
 	w: [u32; 4],
 }
 
 #[derive(Clone, Copy, Default)]
 struct Batched {
+	slot: usize,
+	epoch: u32,
 	ns: u64,
 	/// its place in the batch: messages of one time keep their order
 	seq: u32,
@@ -217,11 +219,14 @@ const BATCH: usize = 2048;
 /// the message, and every one after it until the audio thread has taken what the ring held and
 /// ended every note (a Panic): a Note Off lost never leaves a note hanging.
 struct PortTx {
+	epoch: Arc<AtomicU32>,
 	ring: Producer<MidiEv>,
 	lost: Arc<AtomicBool>,
 }
 /// the audio thread's end of a port
 struct PortRx {
+	epoch: Arc<AtomicU32>,
+	playing: u32,
 	ring: Consumer<MidiEv>,
 	lost: Arc<AtomicBool>,
 }
@@ -229,11 +234,18 @@ struct PortRx {
 fn port() -> (PortTx, PortRx) {
 	let (tx, rx) = ring::new(1024);
 	let lost = Arc::new(AtomicBool::new(false));
-	(PortTx { ring: tx, lost: lost.clone() }, PortRx { ring: rx, lost })
+	let epoch = Arc::new(AtomicU32::new(0));
+	(PortTx { ring: tx, epoch: epoch.clone(), lost: lost.clone() }, PortRx { ring: rx, epoch, playing: 0, lost })
 }
 
 impl PortTx {
-	fn push(&mut self, e: MidiEv) {
+	fn close(&self) {
+		// The port is stopped. No marker has to fit in its ring and any
+		// unread messages can be distinguished from a replacement port's.
+		self.epoch.fetch_add(1, Ordering::Release);
+	}
+	fn push(&mut self, mut e: MidiEv) {
+		e.epoch = self.epoch.load(Ordering::Relaxed);
 		if self.lost.load(Ordering::Acquire) || self.ring.push(e).is_err() {
 			self.lost.store(true, Ordering::Release);
 		}
@@ -248,6 +260,7 @@ struct AudioSide {
 	rets: Producer<Ret>,
 	/// the MIDI: the ports', then inject()'s
 	rings: Vec<PortRx>,
+	held: Held,
 	/// the samples as they go to the device, for the probe's thread
 	probe: Producer<(f32, f32)>,
 	/// the sound, at the stream's rate
@@ -306,6 +319,7 @@ impl Shared {
 		match c {
 			Cmd::Swap(engine) => {
 				let old = p.swap(engine);
+				a.held = Held::default();
 				let f = p.engine().map_or(0, Engine::frame);
 				a.spread.reset(f);
 				if let Some(old) = old
@@ -316,7 +330,10 @@ impl Shared {
 				self.generation.fetch_add(1, Ordering::SeqCst);
 			}
 			Cmd::Master(db) => p.safety_mut().set_target_db(db),
-			Cmd::Panic => p.panic(),
+			Cmd::Panic => {
+				p.panic();
+				a.held = Held::default();
+			}
 			Cmd::SetFx(k, v) => p.set_fx(k, v),
 			Cmd::LoadText(t) => {
 				if let Some(e) = p.engine_mut() {
@@ -355,7 +372,7 @@ impl Shared {
 		let base = a.player.engine().map_or(0, Engine::frame);
 		let mut k = 0;
 		let mut lost = false;
-		for port in a.rings.iter_mut() {
+		for (slot, port) in a.rings.iter_mut().enumerate() {
 			// (a port that lost messages: once what its ring held is taken, it may push again; nothing
 			// it pushes before that)
 			let was_lost = port.lost.load(Ordering::Acquire);
@@ -365,7 +382,7 @@ impl Shared {
 					taken = true;
 					break;
 				};
-				a.batch[k] = Batched { ns: e.ns, seq: k as u32, w: e.w };
+				a.batch[k] = Batched { slot, epoch: e.epoch, ns: e.ns, seq: k as u32, w: e.w };
 				k += 1;
 			}
 			if was_lost && taken {
@@ -378,10 +395,33 @@ impl Shared {
 		a.batch[..k].sort_unstable_by_key(|b| (b.ns, b.seq));
 		let rate = a.player.rate();
 		let step = ((rate + 499) / 500) as u64; // (the engine's 2 ms step, frames)
+		// Read epochs after draining. A closed input's queued events are
+		// discarded, and a replacement in its slot starts with no held notes.
+		for (slot, port) in a.rings.iter_mut().enumerate() {
+			let epoch = port.epoch.load(Ordering::Acquire);
+			if epoch != port.playing {
+				port.playing = epoch;
+				let mut reset = false;
+				a.held.close(slot, |w| {
+					if !reset {
+						let f = a.spread.place(base, step);
+						reset = a.player.try_event(f, &w).is_err();
+					}
+				});
+				if reset {
+					a.held = Held::default();
+				}
+			}
+		}
 		for i in 0..k {
-			let b = a.batch[i];
+			let mut b = a.batch[i];
+			if b.epoch != a.rings[b.slot].playing || !a.held.accept(b.slot, &mut b.w) {
+				continue;
+			}
 			let f = a.spread.place(base, step); // (spread.rs: at most PER_STEP a step)
-			a.player.event(f, &b.w);
+			if a.player.try_event(f, &b.w).is_err() {
+				a.held = Held::default();
+			}
 			// measured: from the message's time to its frame's time in this output stream
 			let at = host_ns as f64 + (f as f64 - base as f64) * 1e9 / rate as f64;
 			let us = ((at - b.ns as f64) / 1e3) as i64;
@@ -391,6 +431,7 @@ impl Shared {
 			self.lat_max.fetch_max(us, Ordering::Relaxed);
 		}
 		if lost {
+			a.held = Held::default();
 			a.player.panic(); // (every note ended: one whose Note Off was lost among them)
 		}
 		let played = a.player.render(l, r);
@@ -399,6 +440,7 @@ impl Shared {
 		self.peak_r.max(res.peak_r);
 		self.min_gain.min(res.min_gain);
 		if played.fault {
+			a.held = Held::default();
 			self.faults.fetch_add(1, Ordering::SeqCst);
 		}
 		self.stopped.store(a.player.stopped() as i32, Ordering::SeqCst);
@@ -540,6 +582,7 @@ impl Core {
 				cmds: cmds_rx,
 				rets: rets_tx,
 				rings,
+				held: Held::default(),
 				probe: probe_tx,
 				player: Player::default(),
 				batch: Box::new([Batched::default(); BATCH]),
@@ -644,7 +687,13 @@ impl Core {
 		let key = self.settings.engine.clone();
 		let first = self.catalog.entries().iter().find(|x| x.component.is_ok()).map(|x| x.key.clone());
 		if self.play_engine(&key).is_ok() {
-			let saved = self.engine.as_ref().and_then(|e| e.presets.iter().position(|p| p.name() == self.settings.preset));
+			let saved = self.engine.as_ref().and_then(|e| {
+				e.presets.iter().position(|p| match (&self.settings.preset_tag, p) {
+					(Some(saved), Preset::File { tag, .. }) => tag == saved,
+					(Some(_), Preset::Factory { .. }) => false,
+					(None, _) => p.name() == self.settings.preset, // factory or legacy settings
+				})
+			});
 			if let Some(i) = saved {
 				let _ = self.play_preset(i as i32);
 			}
@@ -676,18 +725,24 @@ impl Core {
 		self.run_audio(false);
 		if !o.no_midi {
 			let mut midi = MidiIn::default();
-			midi.set_disabled(self.settings.midi_off.clone());
+			midi.set_disabled(self.settings.midi_off_ids.clone(), self.settings.midi_off.clone());
 			let sh = self.shared.clone();
 			// (each slot's calls come from one thread at a time: its lock is never contended)
 			let rings: Vec<Mutex<PortTx>> = std::mem::take(&mut self.midi_rings).into_iter().map(Mutex::new).collect();
-			midi.start(Box::new(move |slot, w, ns| {
-				let mut e = MidiEv { ns, w: [0; 4] };
+			midi.start(Box::new(move |slot, packet| {
+				let mut tx = rings[slot].lock().unwrap_or_else(|e| e.into_inner());
+				let Some((w, ns)) = packet else {
+					tx.close();
+					return;
+				};
+				let mut e = MidiEv { ns, ..Default::default() };
 				let n = w.len().min(4);
 				e.w[..n].copy_from_slice(&w[..n]);
-				rings[slot].lock().unwrap_or_else(|e| e.into_inner()).push(e);
+				tx.push(e);
 				sh.midi_count.fetch_add(1, Ordering::Relaxed);
 			}));
 			self.midi = Some(midi);
+			self.save_midi();
 		}
 	}
 
@@ -795,12 +850,16 @@ impl Core {
 		self.mono = false;
 		Ok(())
 	}
-	/// the sound into the settings: its engine, and its preset by name ("" none: a preset's place in
-	/// the list moves when presets are added)
+	/// Factory names and package section tags survive reordering. Two files
+	/// in the same package can have identical display titles.
 	fn save_sound(&mut self) {
-		let preset = usize::try_from(self.preset).ok().and_then(|i| self.engine.as_ref()?.presets.get(i)).map(|p| p.name().to_string());
+		let preset = usize::try_from(self.preset).ok().and_then(|i| self.engine.as_ref()?.presets.get(i));
 		self.settings.engine.clone_from(&self.engine_key);
-		self.settings.preset = preset.unwrap_or_default();
+		self.settings.preset = preset.map(|p| p.name().to_string()).unwrap_or_default();
+		self.settings.preset_tag = match preset {
+			Some(Preset::File { tag, .. }) => Some(tag.clone()),
+			_ => None,
+		};
 		self.save_settings();
 	}
 
@@ -991,6 +1050,7 @@ impl Core {
 		self.take_scan();
 		if let Some(m) = self.midi.as_mut() {
 			m.refresh();
+			self.save_midi();
 		}
 		self.rescan_if_changed(); // (a package written while the app runs is listed within two seconds)
 		let Some(audio) = &self.audio else { return };
@@ -1009,19 +1069,22 @@ impl Core {
 			let _ = self.restart_audio(def || devs); // (Err: the output's state says why)
 		}
 	}
-	pub fn midi_enable(&mut self, name: &str, on: bool) {
+	/// Enable one input by MidiPortInfo::id. Accept an unambiguous display
+	/// name from older clients, but never select a group of ports by name.
+	pub fn midi_enable(&mut self, id: &str, on: bool) {
 		let Some(m) = self.midi.as_mut() else { return };
-		let mut off: BTreeSet<String> = m.disabled().clone();
-		if on {
-			off.remove(name);
-		} else {
-			off.insert(name.to_string());
-		}
-		m.set_disabled(off.clone());
-		self.settings.midi_off = off;
-		self.save_settings();
-		if let Some(m) = self.midi.as_mut() {
-			m.refresh();
+		let ports = m.ports();
+		let Some(port) = ports.iter().find(|p| p.id == id).or_else(|| ports.iter().find(|p| p.name == id)) else { return };
+		m.enable(&port.id, on);
+		self.save_midi();
+	}
+	fn save_midi(&mut self) {
+		let Some(m) = self.midi.as_ref() else { return };
+		let (ids, names) = m.disabled();
+		if ids != &self.settings.midi_off_ids || names != &self.settings.midi_off {
+			self.settings.midi_off_ids.clone_from(ids);
+			self.settings.midi_off.clone_from(names);
+			self.save_settings();
 		}
 	}
 	/// UMP words straight into the sound, as from a port (tests, smoke runs)
@@ -1030,7 +1093,7 @@ impl Core {
 		let mut i = 0;
 		while i < w.len() {
 			let n = ump::words(w[i]).min(w.len() - i);
-			let mut e = MidiEv { ns: t, w: [0; 4] };
+			let mut e = MidiEv { ns: t, ..Default::default() };
 			e.w[..n].copy_from_slice(&w[i..i + n]);
 			self.inject.push(e);
 			self.shared.midi_count.fetch_add(1, Ordering::Relaxed);
@@ -1304,6 +1367,7 @@ impl Core {
 				RateError::Effects(r) => Error::Effects(r),
 				RateError::Init(e) => Error::Init(e),
 			})?;
+			a.held = Held::default();
 			self.rate = r;
 		}
 		Ok(())
@@ -1418,7 +1482,20 @@ fn fx_icon(name: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-	use super::XrunClock;
+	use super::{MidiEv, XrunClock, port};
+
+	#[test]
+	fn a_reused_port_distinguishes_messages_queued_before_close() {
+		let (mut tx, mut rx) = port();
+		tx.push(MidiEv { w: [0x2090_3c70, 0, 0, 0], ..Default::default() });
+		tx.close();
+		tx.push(MidiEv { w: [0x2090_4070, 0, 0, 0], ..Default::default() });
+		let prior = rx.ring.pop().expect("old input");
+		let current = rx.ring.pop().expect("new input");
+		let epoch = rx.epoch.load(std::sync::atomic::Ordering::Acquire);
+		assert_ne!(prior.epoch, epoch);
+		assert_eq!(current.epoch, epoch);
+	}
 
 	#[test]
 	fn a_callback_late_on_its_stream_is_an_xrun_and_a_new_streams_first_never() {

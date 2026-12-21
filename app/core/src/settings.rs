@@ -21,9 +21,13 @@ pub struct Settings {
 	/// the last engine chosen (its catalog key) and its preset, by name ("" none)
 	pub engine: String,
 	pub preset: String,
+	/// Section tag within the selected package. A factory preset uses its name.
+	pub preset_tag: Option<String>,
 	/// the master level, dB
 	pub master_db: Option<f32>,
-	/// the MIDI ports turned off, by name
+	/// MIDI ports turned off by ioquay ID. Old settings have only names,
+	/// which are migrated as those ports appear.
+	pub midi_off_ids: BTreeSet<String>,
 	pub midi_off: BTreeSet<String>,
 	/// the output chosen (an output's id; "" the system's default), and its name (for the line that
 	/// says it isn't connected)

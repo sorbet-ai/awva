@@ -137,6 +137,7 @@ impl std::error::Error for PresetError {}
 pub struct Instance {
 	r: Arc<Regions>,
 	mono: bool,
+	control_hz: i32,
 }
 
 /// the most a preset file of an instance may be
@@ -164,7 +165,7 @@ impl Instance {
 	pub fn new_at(c: Component, rate: i32, voices: i32, control_hz: i32) -> Result<Instance, InitError> {
 		let d = c.desc();
 		let r = Regions { c, state: Region::new(d.hot_bytes), stream: Region::new(d.stream_bytes), bulk: Region::new(d.bulk_bytes) };
-		let mut inst = Instance { r: Arc::new(r), mono: false };
+		let mut inst = Instance { r: Arc::new(r), mono: false, control_hz };
 		inst.init_at(rate, voices, control_hz)?;
 		Ok(inst)
 	}
@@ -201,14 +202,15 @@ impl Instance {
 			return Err(InitError::Refused);
 		}
 		self.mono = false;
+		self.control_hz = control_hz;
 		Ok(())
 	}
 	/// init() at another rate, the sound kept (nsc.h: init again at a new rate): the factory
-	/// preset, else the preset file it is (its heroes with it), then every value; and mono
+	/// preset, else the preset file it is (its heroes with it), then every value, mono and the control rate
 	pub fn reinit(&mut self, rate: i32, voices: i32) -> Result<(), InitError> {
 		let (preset, values, mono) = (self.preset(), self.values(), self.mono);
 		let file = (preset < 0).then(|| self.save_preset(""));
-		self.init(rate, voices)?;
+		self.init_at(rate, voices, self.control_hz)?;
 		match file {
 			Some(f) => {
 				let _ = self.load_preset(&f); // (an embedded component takes none: the values below)
@@ -228,11 +230,14 @@ impl Instance {
 	/// nsc.h's mode(): 1 done, 0 not supported
 	pub fn mode(&mut self, which: i32, value: i32) -> i32 {
 		// SAFETY: an initialized instance
-		unsafe { (self.c().table().mode)(self.s(), which, value) }
+		let result = unsafe { (self.c().table().mode)(self.s(), which, value) };
+		if result == 1 && which == NSC_MODE_MONO {
+			self.mono = value != 0;
+		}
+		result
 	}
 	/// false: the component has no mono (NSC_MODE_MONO not taken)
 	pub fn set_mono(&mut self, on: bool) -> bool {
-		self.mono = on;
 		self.mode(NSC_MODE_MONO, on as i32) == 1
 	}
 	pub fn mono(&self) -> bool {
@@ -451,6 +456,22 @@ mod tests {
 		let before = a.values();
 		a.reinit(44100, 10).expect("44.1 kHz");
 		assert_eq!((a.preset(), a.values(), a.mono()), (1, before, true));
+	}
+
+	#[test]
+	fn mono_tracks_the_accepted_mode_and_reinit_keeps_the_control_rate() {
+		let mut a = Instance::new_at(va(), 48000, 10, 500).expect("va");
+		assert_eq!(a.mode(NSC_MODE_MONO, 1), 1);
+		assert!(a.mono());
+		a.reinit(44100, 10).expect("44.1 kHz");
+		assert!(a.mono());
+		assert_eq!(a.control_hz, 500);
+		assert_eq!(a.mode(NSC_MODE_MONO, 0), 1);
+		assert!(!a.mono());
+		let embedded = Component::new(&awva_va::awva_va_embedded).expect("embedded va");
+		let mut e = Instance::new(embedded, 48000, 10).expect("48 kHz");
+		assert!(!e.set_mono(true));
+		assert!(!e.mono());
 	}
 
 	#[test]

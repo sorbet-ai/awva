@@ -75,7 +75,10 @@ pub fn tail_seconds(v: &[f32; COUNT]) -> f32 {
 	}
 	if at("dlmix") > 0.0 {
 		let fb = at("dlfb").max(1e-3);
-		t += at("dltime") * 0.001 * (TAIL.max(awva_fx::DELAY_FLOOR).ln() / fb.ln());
+		// Each trip writes fb² back to the line. The second tap can still play
+		// through fb on the last trip, even when that write truncates to zero.
+		let trips = (TAIL.max(awva_fx::DELAY_FLOOR).ln() / (2.0 * fb.ln())).ceil();
+		t += 2.0 * at("dltime") * 0.001 * trips;
 	}
 	t
 }
@@ -164,7 +167,10 @@ mod tests {
 	/// and not far after (a plate starts under full scale, so two decays overshoot by a part of one)
 	#[test]
 	fn the_tail_is_where_the_output_falls_under_120_db() {
-		for set in [&[][..], &[("rvdecay", 5.0), ("rvpre", 150.0)], &[("rvmix", 0.0), ("dlmix", 0.5), ("dltime", 650.0), ("dlfb", 0.7)]] {
+		let last_tap = &[("chmix", 0.0), ("rvmix", 0.0), ("dlmix", 1.0), ("dltime", 650.0), ("dltone", 1.0), ("dlfb", 0.036)];
+		for set in
+			[&[][..], &[("rvdecay", 5.0), ("rvpre", 150.0)], &[("rvmix", 0.0), ("dlmix", 0.5), ("dltime", 650.0), ("dlfb", 0.7)], last_tap]
+		{
 			let mut v = defaults();
 			for &(n, x) in set {
 				v[named(n).expect("a parameter")] = x;
@@ -177,9 +183,15 @@ mod tests {
 			let input = 4800; // 0.1 s of noise, then silence
 			while frame < ((said.min(60.0) + 2.0) * rate) as usize + input {
 				let mut b = [[0.0f32; NSC_BLOCK]; 2];
-				for x in b[0].iter_mut() {
+				for (i, x) in b[0].iter_mut().enumerate() {
 					r = r.wrapping_mul(1664525).wrapping_add(1013904223);
-					*x = if frame < input { 0.5 * ((r >> 8) as f32 / 8388608.0 - 1.0) } else { 0.0 };
+					if frame < input {
+						*x = if set == last_tap {
+							0.5 * (std::f32::consts::TAU * ((frame + i) % 48) as f32 / 48.0).sin()
+						} else {
+							0.5 * ((r >> 8) as f32 / 8388608.0 - 1.0)
+						};
+					}
 				}
 				f.process(&mut b);
 				for n in 0..NSC_BLOCK {

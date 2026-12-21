@@ -455,8 +455,13 @@ fn a_midi_port_leaves_and_comes_back() {
 	assert_eq!(s.read(|x| x.midi_line()).0, "No MIDI input");
 	assert!(s.read(|x| x.k.ports.iter().all(|p| p.name != "MPE controller")), "the panel lists the ports that are there");
 	// back, busy in another app first, then open
-	let port =
-		|state: PortState, message: &str| MidiPortInfo { name: "MPE controller".into(), enabled: true, state, message: message.into() };
+	let port = |state: PortState, message: &str| MidiPortInfo {
+		id: "mpe".into(),
+		name: "MPE controller".into(),
+		enabled: true,
+		state,
+		message: message.into(),
+	};
 	fake.0.borrow_mut().ports = vec![port(PortState::Busy, "held by another app: close it, or turn the port off here"), keyboard.clone()];
 	s.update(|x| x.slow_tick());
 	let (line, busy) = s.read(|x| x.midi_line());

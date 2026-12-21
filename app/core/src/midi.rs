@@ -25,7 +25,8 @@ const IOQ_SLOTS: usize = ioq::IOQ_MIDI_MAX as usize;
 pub const SLOTS: usize = 16;
 
 /// one UMP packet from slot s, at its time (each slot's calls come from one thread at a time)
-pub type Sink = Box<dyn Fn(usize, &[u32], u64) + Send + Sync>;
+/// None marks the end of this port's ownership of the slot.
+pub type Sink = Box<dyn Fn(usize, Option<(&[u32], u64)>) + Send + Sync>;
 
 struct Shared {
 	sink: Sink,
@@ -37,12 +38,13 @@ pub struct MidiIn {
 	shared: Option<Box<Shared>>,
 	started: bool,
 	disabled: BTreeSet<String>,
+	legacy_names: BTreeSet<String>,
 	listed: Mutex<Vec<MidiPortInfo>>,
 }
 
 impl Default for MidiIn {
 	fn default() -> Self {
-		Self { shared: None, started: false, disabled: BTreeSet::new(), listed: Mutex::new(Vec::new()) }
+		Self { shared: None, started: false, disabled: BTreeSet::new(), legacy_names: BTreeSet::new(), listed: Mutex::new(Vec::new()) }
 	}
 }
 
@@ -74,18 +76,27 @@ unsafe extern "C" fn ump(user: *mut c_void, words: *const u32, n: i32) -> i32 {
 		if i + len > w.len() {
 			break;
 		}
-		(sh.sink)(slot as usize, &w[i..i + len], ns);
+		(sh.sink)(slot as usize, Some((&w[i..i + len], ns)));
 		i += len;
 	}
 	n
 }
 
 impl MidiIn {
-	pub fn set_disabled(&mut self, names: BTreeSet<String>) {
-		self.disabled = names;
+	pub fn set_disabled(&mut self, ids: BTreeSet<String>, names: BTreeSet<String>) {
+		self.disabled = ids;
+		self.legacy_names = names;
 	}
-	pub fn disabled(&self) -> &BTreeSet<String> {
-		&self.disabled
+	pub fn disabled(&self) -> (&BTreeSet<String>, &BTreeSet<String>) {
+		(&self.disabled, &self.legacy_names)
+	}
+	pub fn enable(&mut self, id: &str, on: bool) {
+		if on {
+			self.disabled.remove(id);
+		} else {
+			self.disabled.insert(id.into());
+		}
+		self.refresh();
 	}
 
 	pub fn start(&mut self, sink: Sink) {
@@ -140,19 +151,29 @@ impl MidiIn {
 		// one view of each port: a MIDI 2.0 endpoint stands for the MIDI 1.0 ports linked to it
 		let ump_links: BTreeSet<String> = all.iter().filter(|d| d.protocol == 2 && d.link[0] != 0).map(|d| ioq::text(&d.link)).collect();
 		let mut listed = Vec::new();
+		let mut migrated = BTreeSet::new();
 		for d in &all {
-			if d.protocol == 1 && d.link[0] != 0 && ump_links.contains(&ioq::text(&d.link)) {
-				continue;
-			}
 			let id = CString::new(ioq::text(&d.id)).unwrap_or_default();
-			let mut p = MidiPortInfo { name: ioq::text(&d.name), ..Default::default() };
-			p.enabled = !self.disabled.contains(&p.name);
-			if d.present == 0 {
-				// SAFETY: a known id
-				unsafe { ioq::ioq_midi_close(id.as_ptr()) }; // (gone: forgotten)
+			let shadow = d.protocol == 1 && d.link[0] != 0 && ump_links.contains(&ioq::text(&d.link));
+			if d.open == 0 {
+				// A refresh can close an old input and immediately list its
+				// replacement under the same ID. End the old slot first.
 				self.release(d.slot);
+			}
+			if d.present == 0 || shadow {
+				if d.present == 0 || d.open != 0 {
+					// SAFETY: a known id
+					unsafe { ioq::ioq_midi_close(id.as_ptr()) };
+					self.release(d.slot);
+				}
 				continue;
 			}
+			let mut p = MidiPortInfo { id: ioq::text(&d.id), name: ioq::text(&d.name), ..Default::default() };
+			if self.legacy_names.contains(&p.name) {
+				self.disabled.insert(p.id.clone());
+				migrated.insert(p.name.clone());
+			}
+			p.enabled = !self.disabled.contains(&p.id);
 			if !p.enabled {
 				if d.open != 0 {
 					// SAFETY: a known id
@@ -183,6 +204,19 @@ impl MidiIn {
 				}
 			}
 			listed.push(p);
+		}
+		self.legacy_names.retain(|n| !migrated.contains(n));
+		let mut names = BTreeSet::new();
+		let mut duplicates = BTreeSet::new();
+		for p in &listed {
+			if !names.insert(p.name.clone()) {
+				duplicates.insert(p.name.clone());
+			}
+		}
+		for p in &mut listed {
+			if duplicates.contains(&p.name) {
+				p.name = format!("{} ({})", p.name, p.id);
+			}
 		}
 		*self.listed.lock().unwrap_or_else(|e| e.into_inner()) = listed;
 	}
@@ -218,8 +252,74 @@ impl MidiIn {
 	fn release(&self, ioq_slot: i32) {
 		if let (Some(sh), Ok(i)) = (&self.shared, usize::try_from(ioq_slot))
 			&& i < IOQ_SLOTS
+			&& let Ok(slot) = usize::try_from(sh.slot[i].swap(-1, Ordering::AcqRel))
 		{
-			sh.slot[i].store(-1, Ordering::Release);
+			(sh.sink)(slot, None);
+		}
+	}
+}
+
+/// Keys held by each input (one bit per port, plus the UI injection ring).
+/// The decoder merges MIDI groups and has one gate per channel and key.
+pub(crate) struct Held {
+	keys: [u32; 16 * 128],
+	pedals: [u32; SLOTS + 1],
+}
+
+impl Default for Held {
+	fn default() -> Self {
+		Self { keys: [0; 16 * 128], pedals: [0; SLOTS + 1] }
+	}
+}
+
+impl Held {
+	fn pedal(&self) -> u32 {
+		self.pedals.iter().copied().max().unwrap_or_default()
+	}
+
+	/// Merge releases and the global sustain control. A release from one
+	/// keyboard must not silence another keyboard holding the same key.
+	pub fn accept(&mut self, slot: usize, w: &mut [u32; 4]) -> bool {
+		let mt = w[0] >> 28;
+		if mt != 2 && mt != 4 {
+			return true;
+		}
+		let channel = (w[0] >> 16) as usize & 15;
+		let key = (w[0] >> 8) as usize & 127;
+		let op = w[0] >> 20 & 15;
+		let owners = &mut self.keys[channel * 128 + key];
+		let bit = 1 << slot;
+		if op == 8 || (mt == 2 && op == 9 && w[0] & 127 == 0) {
+			*owners &= !bit;
+			return *owners == 0;
+		}
+		if op == 9 {
+			*owners |= bit;
+		} else if op == 11 && key == 64 {
+			let value = if mt == 2 { (((w[0] & 127) as u64 * u32::MAX as u64) / 127) as u32 } else { w[1] };
+			self.pedals[slot] = value;
+			let merged = self.pedal();
+			if merged != value {
+				*w = ump::control_change(channel as u8, 64, merged);
+			}
+		}
+		true
+	}
+
+	/// Release the closing input's last contributions, in the same ordered
+	/// stream as its Note Ons (some can still be waiting in the player).
+	pub fn close(&mut self, slot: usize, mut send: impl FnMut([u32; 4])) {
+		let bit = 1 << slot;
+		for (key, owners) in self.keys.iter_mut().enumerate() {
+			if *owners == bit {
+				send(ump::note_off((key / 128) as u8, (key % 128) as u8, 0));
+			}
+			*owners &= !bit;
+		}
+		let old = self.pedal();
+		self.pedals[slot] = 0;
+		if self.pedal() != old {
+			send(ump::control_change(0, 64, self.pedal()));
 		}
 	}
 }
@@ -261,6 +361,67 @@ pub(crate) fn midi1_to_ump(bytes: &[u8]) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn same_name_ports_toggle_and_restore_by_id_after_reordering() {
+		// ioquay's fake enumeration works without opening a system MIDI service.
+		let mut ports = [ioq::ioq_test_midi_port::default(); 2];
+		for (p, id) in ports.iter_mut().zip(["id-A", "id-B"]) {
+			ioq::set_text(&mut p.name, "Keys");
+			ioq::set_text(&mut p.id, id);
+			ioq::set_text(&mut p.key, id);
+		}
+		let start = |ports: &[ioq::ioq_test_midi_port], ids: BTreeSet<String>, names: BTreeSet<String>| {
+			// SAFETY: the test enumerator copies this slice.
+			unsafe { ioq::ioq_test_midi_system(ports.as_ptr(), ports.len() as i32) };
+			let mut m = MidiIn {
+				started: true,
+				shared: Some(Box::new(Shared { slot: std::array::from_fn(|_| AtomicI32::new(-1)), sink: Box::new(|_, _| {}) })),
+				disabled: ids,
+				legacy_names: names,
+				listed: Mutex::default(),
+			};
+			m.refresh();
+			m
+		};
+		let mut a = start(&ports, BTreeSet::new(), BTreeSet::from(["Keys".into()]));
+		assert!(a.ports().iter().all(|p| !p.enabled));
+		a.enable("id-B", true);
+		assert_ne!(a.ports()[0].name, a.ports()[1].name);
+		let (ids, names) = a.disabled();
+		assert_eq!(*ids, BTreeSet::from(["id-A".into()]));
+		assert!(names.is_empty());
+		let ids = ids.clone();
+		drop(a);
+		ports.reverse();
+		let b = start(&ports, ids, BTreeSet::new());
+		assert_eq!(b.ports().len(), 2);
+		for p in b.ports() {
+			assert_eq!(p.enabled, p.id == "id-B");
+			assert_eq!(p.state == PortState::Open, p.enabled);
+		}
+		drop(b);
+		// SAFETY: n < 0 returns to system enumeration without accessing a slice.
+		unsafe { ioq::ioq_test_midi_system(std::ptr::null(), -1) };
+	}
+
+	#[test]
+	fn closing_a_port_releases_only_its_own_keys_and_pedal() {
+		let mut h = Held::default();
+		assert!(h.accept(0, &mut ump::midi1(0x91, 60, 100)));
+		assert!(h.accept(0, &mut ump::midi1(0x92, 60, 100)));
+		assert!(h.accept(1, &mut ump::note_on(1, 60, 50000)));
+		assert!(h.accept(1, &mut ump::control_change(0, 64, 12345)));
+		assert!(h.accept(0, &mut ump::midi1(0xb0, 64, 127)));
+		let mut out = Vec::new();
+		h.close(0, |w| out.push(w));
+		assert_eq!(out, [ump::note_off(2, 60, 0), ump::control_change(0, 64, 12345)]);
+		assert!(!h.accept(0, &mut ump::midi1(0x91, 60, 0)));
+		assert!(h.accept(1, &mut ump::note_off(1, 60, 0)));
+		out.clear();
+		h.close(1, |w| out.push(w));
+		assert_eq!(out, [ump::control_change(0, 64, 0)]);
+	}
 
 	#[test]
 	fn midi1_bytes_to_ump() {

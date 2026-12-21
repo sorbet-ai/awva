@@ -41,12 +41,17 @@ impl<const NOTES: usize, const VOICES: usize> VoiceAllocator<NOTES, VOICES> {
 	/// as constructed (in place): no note has a voice, no voice a note
 	pub fn init(&mut self) {
 		let () = Self::_CHECK;
-		self.voice = [-1; NOTES];
-		self.owner = [-1; VOICES];
+		self.clear_assignments();
 		self.level = [0.0; NOTES];
 		self.voices = VOICES as i32;
 		self.decay = LEVEL_DECAY;
 		self.step = LEVEL_STEP;
+	}
+
+	/// Drop voice ownership without changing the voice count or control rate.
+	pub(super) fn clear_assignments(&mut self) {
+		self.voice = [-1; NOTES];
+		self.owner = [-1; VOICES];
 	}
 
 	/// the step tick() is called at, in seconds (2 ms unless the host says another)

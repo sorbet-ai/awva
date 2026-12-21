@@ -13,7 +13,7 @@ use std::sync::{Mutex, MutexGuard, TryLockError};
 use awva_host::abi::NscDesc;
 use awva_host::float::AtomicF32;
 use awva_host::player::Engine;
-use awva_host::{Component, Consumer, InitError, Instance, Producer, View, fx, ring, text};
+use awva_host::{Component, InitError, Instance, View, fx, text};
 use clack_extensions::params::{HostParams, ParamRescanFlags};
 use clack_plugin::prelude::*;
 
@@ -24,10 +24,6 @@ pub const MONO_ID: u32 = 1;
 pub const VENDOR: &str = "Sorbet AI";
 /// the plugins' version: awva's (Cargo.toml)
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-fn nan_values(n: usize) -> Box<[AtomicF32]> {
-	(0..n).map(|_| AtomicF32::new(f32::NAN)).collect()
-}
 
 /// A sound loaded on the main thread (a preset, a preset file, a state), as the thread that plays
 /// makes it: a preset file the component loads itself (its values and its heroes), or a factory
@@ -76,6 +72,11 @@ pub struct Pending {
 	load: Option<Load>,
 	/// the audio thread applied it
 	taken: bool,
+	// Index num_params is mono. Store one value and both gesture edges for
+	// each parameter, regardless of how long the host takes to flush.
+	edits: Box<[Edit]>,
+	dirty: bool,
+	selection: Option<i32>,
 }
 
 impl Pending {
@@ -85,22 +86,36 @@ impl Pending {
 	}
 }
 
-/// One of the editor's changes, for the host (CLAP_EVENT_PARAM_GESTURE_BEGIN, _VALUE, _GESTURE_END)
-#[derive(Clone, Copy, Default)]
-pub struct GuiEv {
-	pub kind: u16,
-	pub id: u32,
-	pub value: f64,
+#[derive(Default)]
+struct Edit {
+	begin: bool,
+	value: Option<f32>,
+	end: bool,
+	// A begin already delivered must be paired even if a load cancels the edit.
+	open: bool,
+}
+
+impl Pending {
+	fn discard_edits(&mut self, keep_output: Option<usize>, keep_mono: bool) {
+		let mono = self.edits.len() - 1;
+		for (i, e) in self.edits.iter_mut().enumerate() {
+			if keep_output != Some(i) && !(keep_mono && i == mono) {
+				e.begin = false;
+				e.value = None;
+				e.end = e.open;
+			}
+		}
+		self.dirty = self.edits.iter().any(|e| e.begin || e.value.is_some() || e.end);
+	}
 }
 
 /// What plays the sound: the engine (the instance and its blocks: awva-host's, as every host plays
-/// it), and the editor's changes on their way to it. The main
+/// it). The main
 /// thread's while the plugin is inactive (Shared::home), the audio thread's while it is active
 /// (activate takes it, deactivate gives it back): the thread that has it is the one that may play
 /// it and change it.
 pub struct Live {
 	pub engine: Box<Engine>,
-	gui: Consumer<GuiEv>,
 }
 
 /// What every thread of the plugin sees
@@ -122,14 +137,6 @@ pub struct Shared<'a> {
 	pending: Mutex<Pending>,
 	/// the audio thread applied a loaded preset or state: the host reads the values again
 	pub rescan: AtomicBool,
-	/// the editor's changes, its thread -> the audio thread (or the params flush: Live's end); 512
-	/// ahead: dropped
-	gui: Mutex<Producer<GuiEv>>,
-	/// the editor's values not yet applied (NaN: none): set with its change, cleared when the audio
-	/// thread (or the flush) applies it
-	pub gui_val: Box<[AtomicF32]>,
-	/// a preset the editor chose, for the main thread to load (-1: none)
-	gui_preset: AtomicI32,
 	/// the next CLAP note's id in the component (nsc_event.note_id; ours, as a host's may be -1)
 	pub next_token: AtomicI32,
 	/// the master effects' values (awva-host's fx: the board's parameters), by index: the plugin
@@ -146,7 +153,6 @@ impl<'a> Shared<'a> {
 		let engine = Engine::new(c, 48000)?;
 		let (nv, view) = (engine.instance().voices(), engine.instance().view());
 		let n = c.params().len();
-		let (gui_tx, gui_rx) = ring::new(512);
 		Ok(Shared {
 			host,
 			view,
@@ -155,14 +161,11 @@ impl<'a> Shared<'a> {
 			active: AtomicBool::new(false),
 			mono: AtomicBool::new(false),
 			out_index: c.param_named("output"),
-			pending: Mutex::new(Pending::default()),
+			pending: Mutex::new(Pending { edits: (0..=n).map(|_| Edit::default()).collect(), ..Default::default() }),
 			rescan: AtomicBool::new(false),
-			gui: Mutex::new(gui_tx),
-			gui_val: nan_values(n),
-			gui_preset: AtomicI32::new(-1),
 			next_token: AtomicI32::new(0),
 			fx: fx::defaults().iter().map(|&v| AtomicF32::new(v)).collect(),
-			home: Mutex::new(Some(Live { engine, gui: gui_rx })),
+			home: Mutex::new(Some(Live { engine })),
 		})
 	}
 	pub fn c(&self) -> Component {
@@ -215,11 +218,10 @@ impl<'a> Shared<'a> {
 	/// a value as the host should see it: the editor's not yet applied, then a waiting load's,
 	/// then the instance's
 	pub fn value(&self, k: usize) -> f64 {
-		let g = self.gui_val[k].load();
-		if !g.is_nan() {
+		let p = self.pending();
+		if let Some(g) = p.edits[k].value {
 			return g as f64;
 		}
-		let p = self.pending();
 		match p.waiting() {
 			Some(l) => l.values[k] as f64,
 			None => self.view.param(k) as f64,
@@ -227,17 +229,19 @@ impl<'a> Shared<'a> {
 	}
 	pub fn mono_value(&self) -> f64 {
 		let p = self.pending();
+		if let Some(g) = p.edits[self.num_params()].value {
+			return g as f64;
+		}
 		let m = p.waiting().and_then(|l| l.mono).unwrap_or(self.mono.load(Ordering::Acquire));
 		if m { 1.0 } else { 0.0 }
 	}
 	/// the factory preset the sound is (-1: none): the editor's choice not yet loaded, then a
 	/// waiting load's, then the instance's
 	pub fn preset(&self) -> i32 {
-		let g = self.gui_preset.load(Ordering::Acquire);
-		if g >= 0 {
-			return g;
-		}
 		let p = self.pending();
+		if let Some(preset) = p.selection {
+			return preset;
+		}
 		p.waiting().map_or_else(|| self.view.preset(), |l| l.preset)
 	}
 	pub fn output_now(&self) -> f32 {
@@ -277,38 +281,70 @@ impl<'a> Shared<'a> {
 	}
 	/// the main thread (host: its handle there): a sound, into the instance now while inactive,
 	/// else by the audio thread before its next block
-	pub fn load(&self, host: &HostMainThreadHandle, l: Load) {
-		if let Some(live) = self.home().as_mut() {
+	fn load(&self, host: &HostMainThreadHandle, l: Load, editor: bool) {
+		let mut home = self.home();
+		let mut p = self.pending();
+		if editor {
+			// A later editor selection has already replaced this one.
+			if p.selection != Some(l.preset) {
+				return;
+			}
+		} else {
+			// A successfully parsed host load supersedes earlier choices and
+			// values. Standalone presets preserve the output level and mono.
+			let preset = l.mono.is_none();
+			p.discard_edits(self.out_index.filter(|_| preset), preset);
+		}
+		p.selection = None;
+		let active = home.is_none();
+		if let Some(live) = home.as_mut() {
 			self.apply_load(live.engine.instance_mut(), &l);
 		} else {
-			let mut p = self.pending();
 			p.load = Some(l); // (the one it replaces freed here)
 			p.taken = false;
-			drop(p);
-			// (a sleeping instance takes it at the flush the host schedules)
-			if let Some(hp) = self.host.get_extension::<HostParams>() {
-				hp.request_flush(&self.host);
-			}
-			return;
 		}
-		self.rescan_values(host);
+		let flush = active || p.dirty;
+		drop(p);
+		drop(home);
+		if flush && let Some(hp) = self.host.get_extension::<HostParams>() {
+			hp.request_flush(&self.host);
+		}
+		if !active {
+			self.rescan_values(host);
+		}
 	}
 	/// the sound as a preset file titled with its factory preset's name (the engine's, for none),
 	/// its output level and mono, and the factory preset: the instance's, or a waiting load's (made
 	/// in scratch: an instance at the plugin's rate, a scratch one of the main thread's)
 	pub fn sound(&self, scratch: &mut Option<Instance>) -> Option<(Vec<u8>, f32, bool, i32)> {
 		let title = |p: i32| usize::try_from(p).ok().and_then(|p| self.c().presets().get(p)).map_or(self.c().name(), |p| text(p.name));
-		let mono = self.mono.load(Ordering::Acquire);
 		let p = self.pending();
-		let Some(l) = p.waiting() else {
-			let preset = self.view.preset();
-			let output = self.out_index.map_or(1.0, |o| self.view.param(o));
+		let mono = p.edits[self.num_params()]
+			.value
+			.map(|v| v >= 0.5)
+			.or_else(|| p.waiting().and_then(|l| l.mono))
+			.unwrap_or_else(|| self.mono.load(Ordering::Acquire));
+		let preset = p.waiting().map_or_else(|| self.view.preset(), |l| l.preset);
+		let output = self
+			.out_index
+			.map_or(1.0, |o| p.edits[o].value.unwrap_or_else(|| p.waiting().map_or_else(|| self.view.param(o), |l| l.values[o])));
+		let edits = &p.edits[..self.num_params()];
+		if p.waiting().is_none() && !edits.iter().any(|e| e.value.is_some()) {
 			return Some((self.view.save_preset(title(preset)), output, mono, preset));
-		};
+		}
 		let sx = self.scratch(scratch)?;
-		l.apply(sx);
-		let preset = sx.preset();
-		Some((sx.save_preset(title(preset)), self.out_index.map_or(1.0, |o| l.values[o]), l.mono.unwrap_or(mono), preset))
+		if let Some(l) = p.waiting() {
+			l.apply(sx);
+		} else {
+			// Keep custom heroes and the published values as one snapshot.
+			sx.load_preset(&self.view.save_preset(title(preset))).ok()?;
+		}
+		for (i, edit) in edits.iter().enumerate() {
+			if let Some(v) = edit.value {
+				sx.set_param(i, v);
+			}
+		}
+		Some((sx.save_preset(title(preset)), output, mono, preset))
 	}
 	/// the main thread's scratch instance, as new at the plugin's rate (for reading presets without
 	/// touching the one playing)
@@ -322,66 +358,86 @@ impl<'a> Shared<'a> {
 	}
 
 	// --- the editor's changes -----------------------------------------------------------------
-	/// the editor's thread: a gesture or a value for the host, which is asked for a flush; false
-	/// when 512 wait (dropped)
+	/// Coalesce moves between flushes while keeping the final value and
+	/// the gesture boundaries. The editor and host loads share one order.
 	pub fn gui_push(&self, kind: u16, id: u32, value: f64) -> bool {
-		if self.gui.lock().unwrap_or_else(|e| e.into_inner()).push(GuiEv { kind, id, value }).is_err() {
+		let k = if id == MONO_ID {
+			self.num_params()
+		} else if let Some(k) = self.index_of(id) {
+			k
+		} else {
 			return false;
+		};
+		let mut p = self.pending();
+		let e = &mut p.edits[k];
+		match kind {
+			clap_sys::events::CLAP_EVENT_PARAM_GESTURE_BEGIN => {
+				e.begin = !e.open;
+				e.end = false;
+			}
+			clap_sys::events::CLAP_EVENT_PARAM_VALUE => e.value = Some(value as f32),
+			clap_sys::events::CLAP_EVENT_PARAM_GESTURE_END => e.end = e.begin || e.open,
+			_ => return false,
 		}
+		p.dirty = true;
+		drop(p);
 		if let Some(hp) = self.host.get_extension::<HostParams>() {
 			hp.request_flush(&self.host);
 		}
 		true
 	}
-	/// the editor's thread: parameter k's value v (settled), shown as the value until the audio
-	/// thread applies it (gui_drain)
 	pub fn gui_set(&self, k: usize, v: f32) {
-		self.gui_val[k].store(v);
-		if !self.gui_push(clap_sys::events::CLAP_EVENT_PARAM_VALUE, self.c().params()[k].id, v as f64) {
-			self.gui_shown(k, v); // (dropped: never applied)
-		}
+		self.gui_push(clap_sys::events::CLAP_EVENT_PARAM_VALUE, self.c().params()[k].id, v as f64);
 	}
-	/// the editor's thread: factory preset i chosen, loaded by the main thread at the host's callback
-	/// (the editor's thread may be its own); the preset at once (preset())
 	pub fn gui_select(&self, i: i32) {
-		self.gui_preset.store(i, Ordering::Release);
+		let mut p = self.pending();
+		p.discard_edits(self.out_index, true);
+		p.selection = Some(i);
+		drop(p);
 		self.host.request_callback();
 	}
-	/// the main thread: a preset the editor chose and the main thread hasn't loaded yet, dropped (a
-	/// load of the host's came after it)
-	pub fn forget_editor_preset(&self) {
-		self.gui_preset.store(-1, Ordering::Release);
-	}
-	/// the editor's value v of parameter k no longer shown (applied, or dropped), unless the editor
-	/// has set another since
-	fn gui_shown(&self, k: usize, v: f32) {
-		let _ = self.gui_val[k].compare_exchange(v, f32::NAN);
-	}
-	/// the thread that has what plays (the audio thread, or the flush while inactive): the editor's
-	/// changes applied, and told to the host, at frame 0; true if there were any
+	/// The audio thread never waits for a writer. A newer pending load
+	/// must be applied before its edits. Retry refused outputs in order.
 	pub fn gui_drain(&self, live: &mut Live, out: &mut OutputEvents) -> bool {
 		use clack_plugin::events::event_types::{ParamGestureBeginEvent, ParamGestureEndEvent, ParamValueEvent};
-		let mut any = false;
-		while let Some(e) = live.gui.pop() {
-			any = true;
-			let Some(id) = ClapId::from_raw(e.id) else { continue };
-			match e.kind {
-				clap_sys::events::CLAP_EVENT_PARAM_VALUE => {
-					self.param(live.engine.instance_mut(), e.id, e.value);
-					if let Some(k) = self.index_of(e.id) {
-						self.gui_shown(k, e.value as f32);
-					}
-					let _ = out.try_push(ParamValueEvent::new(0, id, Pckn::match_all(), e.value));
+		let mut p = match self.pending.try_lock() {
+			Ok(p) => p,
+			Err(TryLockError::Poisoned(e)) => e.into_inner(),
+			Err(TryLockError::WouldBlock) => return true,
+		};
+		if !p.dirty || p.selection.is_some() || p.waiting().is_some() {
+			return p.dirty;
+		}
+		for (k, e) in p.edits.iter_mut().enumerate() {
+			if !e.begin && e.value.is_none() && !e.end {
+				continue;
+			}
+			let raw = self.c().params().get(k).map_or(MONO_ID, |p| p.id);
+			let Some(id) = ClapId::from_raw(raw) else { continue };
+			if e.begin {
+				if out.try_push(ParamGestureBeginEvent::new(0, id)).is_err() {
+					return true;
 				}
-				clap_sys::events::CLAP_EVENT_PARAM_GESTURE_BEGIN => {
-					let _ = out.try_push(ParamGestureBeginEvent::new(0, id));
+				e.begin = false;
+				e.open = true;
+			}
+			if let Some(v) = e.value {
+				if out.try_push(ParamValueEvent::new(0, id, Pckn::match_all(), v as f64)).is_err() {
+					return true;
 				}
-				_ => {
-					let _ = out.try_push(ParamGestureEndEvent::new(0, id));
+				self.param(live.engine.instance_mut(), raw, v as f64);
+				e.value = None;
+			}
+			if e.end {
+				if out.try_push(ParamGestureEndEvent::new(0, id)).is_err() {
+					return true;
 				}
+				e.open = false;
+				e.end = false;
 			}
 		}
-		any
+		p.dirty = false;
+		true
 	}
 }
 
@@ -413,10 +469,13 @@ impl<'a> MainThread<'a> {
 	}
 	/// a sound: now while inactive, else by the audio thread before its next block
 	pub fn load_sound(&self, l: Load) {
-		self.shared.load(&self.host, l);
+		self.shared.load(&self.host, l, false);
 	}
 	/// factory preset i, the output level and mono kept: false for no such preset
 	pub fn load_factory(&self, i: i32) -> bool {
+		self.factory(i, false)
+	}
+	fn factory(&self, i: i32, editor: bool) -> bool {
 		let s = self.shared;
 		let output = s.output_now();
 		let mut scratch = self.scratch.borrow_mut();
@@ -427,15 +486,14 @@ impl<'a> MainThread<'a> {
 		if let Some(o) = s.out_index {
 			values[o] = output;
 		}
-		self.load_sound(Load::preset(i, values, None));
+		self.shared.load(&self.host, Load::preset(i, values, None), editor);
 		true
 	}
 	/// a preset the editor chose: loaded, then no longer the editor's to show
 	pub fn take_editor_preset(&self) {
-		let p = self.shared.gui_preset.load(Ordering::Acquire);
-		if p >= 0 {
-			self.load_factory(p);
-			let _ = self.shared.gui_preset.compare_exchange(p, -1, Ordering::AcqRel, Ordering::Acquire);
+		let choice = self.shared.pending().selection;
+		if let Some(p) = choice {
+			self.factory(p, true);
 		}
 	}
 }

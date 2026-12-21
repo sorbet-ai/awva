@@ -29,10 +29,10 @@ same design is what the plugins show in a DAW, drawn natively (`DESIGN.md`).
 
 - **Engines:** the built-in engines (awva's component libraries, beside the app), and your own
   engine packages from a folder (below), listed by their labels.
-- **Presets:** the engine's factory presets, and a package's preset files.
+- **Presets:** the engine's factory presets, and a package's preset files. A saved package preset is identified by its section tag, so duplicate display titles survive a restart.
 - **The heroes:** the preset's hero parameters (else the engine's) as knobs; every parameter on
   request; mono.
-- **MIDI in:** every input port the OS has (turn one off in Settings).
+- **MIDI in:** each input port can be turned off in Settings. Ports with the same name show their ioquay IDs. The app remembers each ID separately and releases that port's keys and pedal on disconnect. When several inputs hold the same channel and key, the last release closes the gate.
   - Windows: WinMM, and Windows MIDI Services' MIDI 2.0 endpoints as UMP (the endpoint listed instead
     of the WinMM port the service makes for it). Where Windows MIDI Services runs (Windows 11), ports
     are multi-client, so another app can have the controller open at the same time. Without it a USB

@@ -55,7 +55,7 @@ pub enum Preset {
 	/// one of the component's own (its index)
 	Factory { name: String, index: i32 },
 	/// a preset file (awva-preset/1 text) and its own heroes (none: the engine's)
-	File { name: String, text: String, heroes: Vec<String> },
+	File { tag: String, name: String, text: String, heroes: Vec<String> },
 }
 
 impl Preset {
@@ -301,7 +301,7 @@ fn add_presets(e: &mut Entry, c: Component, files: &[(&str, &[u8])]) {
 			}
 		}
 		if !listed {
-			e.presets.push(Preset::File { name, text, heroes });
+			e.presets.push(Preset::File { tag: tag.into(), name, text, heroes });
 		}
 	}
 }

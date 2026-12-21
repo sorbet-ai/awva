@@ -125,16 +125,13 @@ impl crate::editor::Host for Link {
 		self.s().gui_select(i);
 	}
 	fn mono(&self) -> bool {
-		self.s().mono.load(Ordering::Acquire)
+		self.s().mono_value() != 0.0
 	}
 	fn set_mono(&mut self, on: bool) {
 		let s = self.s();
 		s.gui_push(CLAP_EVENT_PARAM_GESTURE_BEGIN, MONO_ID, 0.0);
 		s.gui_push(CLAP_EVENT_PARAM_VALUE, MONO_ID, if on { 1.0 } else { 0.0 });
 		s.gui_push(CLAP_EVENT_PARAM_GESTURE_END, MONO_ID, 0.0);
-		if !s.active.load(Ordering::Acquire) {
-			s.mono.store(on, Ordering::Release);
-		}
 	}
 	fn voices(&self) -> i32 {
 		let s = self.s();

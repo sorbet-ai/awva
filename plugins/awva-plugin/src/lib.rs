@@ -28,7 +28,7 @@
 //! the tuning and brightness note expressions, which the clap.plugin-info-as-vst3 extension
 //! declares), and the MIDI controllers of the 16 channels (IMidiMapping: pitch bend, channel
 //! pressure, CCs) as MIDI 1.0.
-//! Time: the component renders 32-frame blocks and takes its events in 2 ms steps on an integer
+//! Time: the component takes events at the start of every 32-frame block on an integer
 //! frame grid (nsc.h). A block is rendered when its first frame is due, with every event queued
 //! for its frames; an event that arrives after its block was rendered (a host block ending inside
 //! a 32-frame block) goes to the next block with its negative frame (a late event, nsc.h), so the

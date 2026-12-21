@@ -39,7 +39,7 @@ const SOUND_BOWED: &str = include_str!("../fixtures/sound_bowed.json");
 const SOUND_VA: &str = include_str!("../fixtures/sound_va.json");
 
 fn port(name: &str, enabled: bool, state: PortState, message: &str) -> MidiPortInfo {
-	MidiPortInfo { name: name.into(), enabled, state, message: message.into() }
+	MidiPortInfo { id: name.into(), name: name.into(), enabled, state, message: message.into() }
 }
 
 fn output(id: &str, name: &str, bus: Bus, is_default: bool) -> OutputDeviceInfo {
@@ -182,8 +182,8 @@ impl Backend for FakeBackend {
 		self.0.borrow().ports.clone()
 	}
 	fn midi_refresh(&mut self) {}
-	fn midi_enable(&mut self, name: &str, on: bool) {
-		self.0.borrow_mut().calls.push(format!("midi {name} {on}"));
+	fn midi_enable(&mut self, id: &str, on: bool) {
+		self.0.borrow_mut().calls.push(format!("midi {id} {on}"));
 	}
 	fn audio(&mut self) -> AudioInfo {
 		let s = self.0.borrow();

@@ -28,7 +28,7 @@ pub trait Backend {
 	fn status(&mut self) -> Status;
 	fn midi_ports(&mut self) -> Vec<MidiPortInfo>;
 	fn midi_refresh(&mut self);
-	fn midi_enable(&mut self, name: &str, on: bool);
+	fn midi_enable(&mut self, id: &str, on: bool);
 	fn audio(&mut self) -> AudioInfo;
 	fn audio_restart(&mut self) -> Result<(), String>;
 	/// frames: the exclusive buffer asked for (None keeps it)
@@ -84,8 +84,8 @@ impl Backend for Core {
 	fn midi_refresh(&mut self) {
 		Core::midi_refresh(self)
 	}
-	fn midi_enable(&mut self, name: &str, on: bool) {
-		Core::midi_enable(self, name, on)
+	fn midi_enable(&mut self, id: &str, on: bool) {
+		Core::midi_enable(self, id, on)
 	}
 	fn audio(&mut self) -> AudioInfo {
 		Core::audio(self)

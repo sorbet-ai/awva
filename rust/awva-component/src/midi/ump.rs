@@ -437,6 +437,26 @@ impl<const NOTES: usize> Decoder<NOTES> {
 			self.queued += 1;
 		}
 	}
+	/// Rebuild a changed allocator from the keys still down, oldest first. A freed
+	/// slot can be reused by a newer note, so slot order is not press order.
+	pub(super) fn replay_held<H: DecoderHost>(&self, h: &mut H) {
+		let mut held = [0u8; NOTES];
+		let mut count = 0;
+		for (i, slot) in self.slot.iter().enumerate() {
+			if slot.on {
+				held[count] = i as u8;
+				count += 1;
+			}
+		}
+		held[..count].sort_unstable_by_key(|&i| core::cmp::Reverse(self.age.wrapping_sub(self.slot[i as usize].age)));
+		for &i in &held[..count] {
+			let id = i as usize;
+			let c = self.controls(id);
+			h.note_started(id, &c);
+			h.note_changed(id, &c);
+		}
+	}
+
 	fn controls(&self, id: usize) -> NoteControls {
 		let n = &self.slot[id];
 		NoteControls {

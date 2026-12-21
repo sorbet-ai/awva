@@ -72,26 +72,33 @@ pub struct Audio<'a> {
 	told: [f32; fx::COUNT],
 }
 
-/// a note's NOTE_END, at frame t of the call
-fn note_end(n: &Note, t: u32, out: &mut Option<&mut OutputEvents>) {
+/// Keep the slot until the host accepts the NOTE_END. A retired token
+/// cannot match an engine callback, expression or release while it waits.
+fn note_end(n: &mut Note, t: u32, out: &mut Option<&mut OutputEvents>) {
 	use clack_plugin::events::event_types::NoteEndEvent;
-	if let Some(out) = out {
-		let _ = out.try_push(NoteEndEvent::new(t, Pckn::from_raw(n.port, n.channel, n.key, n.id)));
+	if let Some(out) = out
+		&& out.try_push(NoteEndEvent::new(t, Pckn::from_raw(n.port, n.channel, n.key, n.id))).is_ok()
+	{
+		*n = FREE;
+	} else {
+		n.held = false;
+		n.token = -1;
 	}
 }
 
 /// What the engine plays into, beside it: the CLAP notes (their NOTE_ENDs) and the master effects
 struct Sound {
 	notes: [Note; NOTES],
+	// Spare slots for rejected Note Ons when every tracking slot is busy.
+	refused: [Note; NOTES],
 	fx: Fx,
 }
 
 impl Sound {
 	/// the engine ended every note (Engine::push, Engine::render): their NOTE_ENDs at frame t
 	fn all_ended(&mut self, t: u32, out: &mut Option<&mut OutputEvents>) {
-		for n in self.notes.iter_mut().filter(|n| n.used) {
+		for n in self.notes.iter_mut().filter(|n| n.used && n.token >= 0) {
 			note_end(n, t, out);
-			*n = FREE;
 		}
 	}
 	/// the audio rendered up to frame `to` of the call, each parameter value applied at its time
@@ -131,7 +138,6 @@ impl Sound {
 			// (the note the component handed back: its NOTE_END at its block's frame)
 			for n in notes.iter_mut().filter(|n| n.used && n.token == id) {
 				note_end(n, from + i as u32, out);
-				*n = FREE;
 			}
 		};
 		let fault = e.render(l, r, &mut self.fx, &s.fx_values(), ended).is_err();
@@ -200,7 +206,6 @@ impl<'a> Audio<'a> {
 	/// queue full: every note ended with it) ends at once, as the component ends a Note On its own
 	/// queue can't take
 	fn note_on(&mut self, c: &mut Call, t: u32, e: &clap_event_note) {
-		use clack_plugin::events::event_types::NoteEndEvent;
 		if !(0..=127).contains(&e.key) {
 			return;
 		}
@@ -215,8 +220,12 @@ impl<'a> Audio<'a> {
 		}
 		let Some(k) = slot.filter(|_| self.push(c, c.start + t as u64, w, token)) else {
 			self.advance(c, t); // (its NOTE_END after every event the audio before it sent: in time order)
-			if let Some(out) = c.out.as_deref_mut() {
-				let _ = out.try_push(NoteEndEvent::new(t, Pckn::from_raw(e.port_index, channel, e.key, e.note_id)));
+			let mut n = Note { used: true, id: e.note_id, port: e.port_index, channel, key: e.key, ..FREE };
+			note_end(&mut n, t, &mut c.out);
+			if n.used
+				&& let Some(k) = free(&self.sound.refused)
+			{
+				self.sound.refused[k] = n;
 			}
 			return;
 		};
@@ -303,7 +312,7 @@ impl<'a> Audio<'a> {
 	/// idle, every released note has had its NOTE_END
 	fn idle(&self) -> bool {
 		let e = &self.live.engine;
-		e.idle() && e.instance().active_voices() == 0 && !self.sound.notes.iter().any(|n| n.used && !n.held)
+		e.idle() && e.instance().active_voices() == 0 && !self.sound.notes.iter().chain(&self.sound.refused).any(|n| n.used && !n.held)
 	}
 	/// a load waiting for the audio thread, applied before the block (the host is told on the main
 	/// thread): true if there was one, or one is being written (the next call takes it)
@@ -343,7 +352,7 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 		let a = Audio {
 			s,
 			live,
-			sound: Sound { notes: [FREE; NOTES], fx },
+			sound: Sound { notes: [FREE; NOTES], refused: [FREE; NOTES], fx },
 			quiet: 0,
 			host_tail: host.shared().get_extension(),
 			host,
@@ -365,6 +374,9 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 			return Err(PluginError::Message("no stereo output"));
 		}
 		let mut c = Call { input: events.input, out: Some(events.output), l, r, n, start: self.live.engine.frame(), done: 0, param: 0 };
+		for note in self.sound.notes.iter_mut().chain(&mut self.sound.refused).filter(|n| n.used && n.token < 0) {
+			note_end(note, 0, &mut c.out);
+		}
 		let mut stirred = self.apply_pending() || !c.input.is_empty();
 		if let Some(o) = c.out.as_deref_mut() {
 			stirred |= self.s.gui_drain(&mut self.live, o);
@@ -410,6 +422,7 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, MainThread<'a>> for Audio<'a> {
 		self.live.engine.reset();
 		self.sound.fx.reset();
 		self.sound.notes = [FREE; NOTES];
+		self.sound.refused = [FREE; NOTES];
 		self.quiet = 0;
 	}
 }
