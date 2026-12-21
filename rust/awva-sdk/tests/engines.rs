@@ -312,3 +312,52 @@ fn every_linked_engine_is_checked() {
 	let linked: Vec<&str> = LINKED.iter().map(|e| e.name).collect();
 	assert_eq!(NAMES, linked, "the engines! list is LINKED");
 }
+
+/// one note held at a rate, a factory preset with parameters set over it: its first channel
+fn held(c: Component, rate: i32, preset: i32, set: &[(&str, f32)], note: f32, seconds: f32) -> Vec<f32> {
+	let mut m = Instance::new(c, rate, 1).expect("a rate the component takes");
+	m.set_preset(preset);
+	for &(n, v) in set {
+		assert!(m.set_param(c.param_named(n).expect("a parameter"), v), "{n} set");
+	}
+	let blocks = (seconds * rate as f32 / BLOCK as f32) as usize;
+	let mut vc = NOTE_AT_REST;
+	let mut buf = [[0.0f32; BLOCK]; 2];
+	let mut out = Vec::with_capacity(blocks * BLOCK);
+	for _ in 0..blocks {
+		let p = (vc.pressure + 0.1).min(0.8);
+		(vc.pitch, vc.pressure_rate, vc.pressure, vc.velocity, vc.gate) = (note, p - vc.pressure, p, 0.7, 1);
+		m.process_voices(&[vc], &INSTRUMENT_AT_REST, &mut buf);
+		out.extend_from_slice(&buf[0]);
+	}
+	out
+}
+
+/// brass's bore holds the low notes' pitch at 96 and 192 kHz in every preset, the mutes too: notes
+/// 28 to 34, each within 10 cents of 48 kHz (low_notes_hold_their_pitch's bound; the final review
+/// read the harmon preset's note 31 at -30.5 cents at 96 kHz). The pitch is read with the mute out:
+/// the mute is a filter on the radiated sound after the bore (audio_body, its coefficients constant
+/// while the timbre holds), so it can't move the period, but the harmon's narrow band (Q 5 at
+/// 1.7 kHz) leaves a low note as its 35th harmonic and the period read through it wanders by up to
+/// 28 cents from one quarter second to the next at every rate, 48 kHz too: that was the -30.5
+#[test]
+fn brass_low_notes_hold_their_pitch_with_every_mute() {
+	let c = embedded(&awva_brass::awva_brass_embedded);
+	for p in presets(c) {
+		for note in [28.0f32, 29.0, 30.0, 31.0, 32.0, 33.0, 34.0] {
+			let nominal = 48000.0 / (440.0 * 2f32.powf((note - 69.0) / 12.0));
+			let at = |rate: i32| {
+				let x = held(c, rate, p, &[("mute", 0.0)], note, 1.0);
+				let k = (rate / 48000) as usize; // (the period at 48 kHz's scale)
+				let x: Vec<f32> = x[x.len() / 2..].chunks(k).map(|s| s.iter().sum::<f32>()).collect();
+				period(&x, (nominal * 0.6) as usize, (nominal * 1.6) as usize)
+			};
+			let p48 = at(48000);
+			assert!((1200.0 * (nominal / p48).log2()).abs() < 10.0, "preset {p}, note {note} at 48 kHz: off its pitch");
+			for rate in [96000, 192000] {
+				let cents = 1200.0 * (p48 / at(rate)).log2();
+				assert!(cents.abs() < 10.0, "preset {p}, note {note} at {rate} Hz: {cents:.1} cents from 48 kHz");
+			}
+		}
+	}
+}
