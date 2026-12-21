@@ -39,7 +39,7 @@ same design is what the plugins show in a DAW, drawn natively (`DESIGN.md`).
   - MPE as the MPE spec has it: the zone from the MPE Configuration Message, each note's pitch bend
     at the bend range the controller sets (RPN 0, 48 semitones by default), channel pressure (or
     poly pressure), CC74. MIDI 2.0: per-note pitch, pressure and timbre. All of it is the engine
-    component's own decoding (awva's `midi_in.h`), as in the plugins. A new engine is given the
+    component's own decoding (awva's `rust/awva-component/src/midi/ump.rs`), as in the plugins. A new engine is given the
     controller's MPE Configuration Message and bend range again.
 - **Audio out:** Windows: WASAPI in shared mode by default (the Windows mixer and volume stay in
   the path), one device period queued; on the default output or the one chosen. Exclusive mode on request

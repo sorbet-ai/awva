@@ -8,7 +8,7 @@ Portable, expressive per-note sound engines for PCs and embedded devices. Each e
 
 Ways to host and play them:
 
-- **On the PC, the SDK** (`sdk/`): one library per engine, MIDI in, the renderer, the shell, MIDI files.
+- **On the PC, the SDK** (`sdk/`): one library per engine, MIDI in, MIDI files, the renderer (`awva_render`) and the checks (awva's programs: `rust/awva-sdk`).
 - **The component** (`component/`): a C ABI that loads each engine from its own library.
 - **In a DAW, the plugins** (`plugins/`): every engine as a CLAP, a VST3 and an Audio Unit, built on the component ([plugins/README.md](plugins/README.md)).
 - **On its own, the app** (`app/`): the engines as an instrument for Windows, macOS and Linux, a UI in Rust on GPUI over its core in Rust ([app/README.md](app/README.md)).
@@ -72,7 +72,7 @@ How the MIDI messages map to the engines' controls: [docs/midi.md](docs/midi.md)
 
 ## Presets
 
-A preset is one JSON file, `awva-preset/1` (`dsp/include/awva/preset.h`): the engine's id and its parameter schema hash, a title, description, tags, the hero parameters, every parameter **by name**, and the modes. The same format is used by the factory presets, the SDK (`awva_sdk/presets.h`: load with a report, save), the component (`load_preset` / `save_preset`) and an embedded host's preset store.
+A preset is one JSON file, `awva-preset/1` (`dsp/include/awva/preset.h`): the engine's id and its parameter schema hash, a title, description, tags, the hero parameters, every parameter **by name**, and the modes. The same format is used by the factory presets, the component (`load_preset` / `save_preset`, `rust/awva-component/src/preset.rs`: load with a report, save), awva's programs (`awva_presets`) and an embedded host's preset store (`preset.h`).
 
 A preset survives an engine's versions by name, with no migration code. A value out of range is clamped, a name the engine no longer has is skipped, and a parameter the preset doesn't name gets its default; each is reported. Another engine's preset is refused.
 
