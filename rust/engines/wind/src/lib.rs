@@ -362,6 +362,9 @@ const PRESETS: [PresetInfo; NUM_PRESETS] = {
 #[derive(Clone, Copy)]
 struct VoiceState {
 	active: i32,
+	/// its delay lines hold zeros (clear_lines): false from silence (reset_voice) until they are
+	/// cleared, a voice a block in the background (Wind::process) or at once when it wakes
+	clean: bool,
 	quiet: i32,
 	widx: u32,
 	rng: u32,
@@ -434,6 +437,7 @@ struct VoiceState {
 
 const VOICE_ZERO: VoiceState = VoiceState {
 	active: 0,
+	clean: false,
 	quiet: 0,
 	widx: 0,
 	rng: 0,
@@ -551,8 +555,10 @@ pub struct Wind {
 	nmix: [f32; BLOCK],
 }
 
-/// a voice from silence (the host's count of its notes kept), its delay lines cleared with clear
-fn reset_voice(s: &mut VoiceState, v: usize, lines: Option<(&mut [f32; MAIN_LEN], &mut [f32; SHORT_LEN])>) {
+/// a voice from silence (the host's count of its notes kept); its delay lines are cleared before it
+/// plays (clear_lines), not here: a switch to the engine (init), a preset of another excitation and
+/// a reset would clear every voice's 12 KB in one block, over a board's block budget
+fn reset_voice(s: &mut VoiceState, v: usize) {
 	let starts = s.starts;
 	*s = VOICE_ZERO;
 	s.rng = 0x9E37_79B9u32.wrapping_mul(v as u32 + 1);
@@ -568,9 +574,14 @@ fn reset_voice(s: &mut VoiceState, v: usize, lines: Option<(&mut [f32; MAIN_LEN]
 	s.lrng = 0x1656_67B1u32.wrapping_mul(v as u32 + 7).wrapping_add(4242);
 	s.d1 = 100.0;
 	s.d2 = 10.0;
-	if let Some((main, tube)) = lines {
+}
+
+/// a voice's delay lines cleared, if they aren't yet (reset_voice leaves them)
+fn clear_lines(s: &mut VoiceState, main: &mut [f32; MAIN_LEN], tube: &mut [f32; SHORT_LEN]) {
+	if !s.clean {
 		main.fill(0.0);
 		tube.fill(0.0);
+		s.clean = true;
 	}
 }
 
@@ -904,6 +915,7 @@ fn process_voice(
 		s.quiet = 0;
 		wake = true;
 	}
+	clear_lines(s, mb, sb); // (a voice from silence: its lines before it plays)
 	// a new note: the host's count of the notes started on the voice moved (NoteControls::starts),
 	// also at the same pitch or while the voice still sounds; a pitch that jumps without it is the
 	// same note slid or bent (wake: the voice starts from silence)
@@ -1163,7 +1175,7 @@ fn process_voice(
 
 	// safety: reset a voice whose state went non-finite or absurd
 	if !(s.lp.abs() + s.x1.abs() + s.pm1.abs() + s.dcy.abs() + peak < 1000.0) {
-		reset_voice(s, v, Some((mb, sb)));
+		reset_voice(s, v);
 		return;
 	}
 	if pres <= 0.0 && peak < 2e-5 {
@@ -1192,14 +1204,10 @@ impl Wind {
 		self.dcx = 0.0;
 		self.mix = [0.0; BLOCK];
 		self.nmix = [0.0; BLOCK];
-		// SAFETY: the host's bulk region, the engine's until the next init
-		let b = unsafe { &mut *self.bulk };
-		for (v, ((c, s), (main, tube))) in
-			self.vc.iter_mut().zip(self.vs.iter_mut()).zip(b.main.iter_mut().zip(b.tube.iter_mut())).enumerate()
-		{
+		for (v, (c, s)) in self.vc.iter_mut().zip(self.vs.iter_mut()).enumerate() {
 			*c = NOTE_AT_REST;
 			s.starts = 0;
-			reset_voice(s, v, Some((main, tube)));
+			reset_voice(s, v);
 		}
 	}
 	/// the instrument of p: its lowest note and tuning; a change of excitation kind silences the voices
@@ -1209,10 +1217,8 @@ impl Wind {
 		self.low_note = INSTRUMENTS[k].low_note;
 		if INSTRUMENTS[k].kind != self.kind {
 			self.kind = INSTRUMENTS[k].kind;
-			// SAFETY: the host's bulk region (init)
-			let b = unsafe { &mut *self.bulk };
-			for (v, (s, (main, tube))) in self.vs.iter_mut().zip(b.main.iter_mut().zip(b.tube.iter_mut())).enumerate() {
-				reset_voice(s, v, Some((main, tube)));
+			for (v, s) in self.vs.iter_mut().enumerate() {
+				reset_voice(s, v);
 			}
 		}
 	}
@@ -1254,8 +1260,9 @@ unsafe impl Engine for Wind {
 		}], // 14.2
 		..Conformance::DEFAULT
 	};
-	// init() writes every byte of its bulk region (reset of every voice)
-	const INIT_WRITES_MEMORY: bool = true;
+	// (init() leaves the delay lines to the blocks after it: a voice's are cleared before it plays,
+	// one silent voice's a block; so the bulk region's bytes after init are what they were, and the
+	// sound is as over zeros)
 	type Stream = ();
 	type Bulk = BulkMemory;
 
@@ -1331,6 +1338,11 @@ unsafe impl Engine for Wind {
 			self.vs[..nv].iter_mut().zip(&self.vc[..nv]).zip(b.main.iter_mut().zip(b.tube.iter_mut())).enumerate()
 		{
 			process_voice(s, c, &ctx, v, main, tube, &mut self.mix, &mut self.nmix);
+		}
+		// one silent voice's lines cleared a block (reset_voice leaves them), so a voice that wakes
+		// finds them clear and no block clears them all
+		if let Some(v) = self.vs[..nv].iter().position(|s| !s.clean) {
+			clear_lines(&mut self.vs[v], &mut b.main[v], &mut b.tube[v]);
 		}
 
 		// shared output stage: radiation highpass, brightness lowpass, formants, breath bus
