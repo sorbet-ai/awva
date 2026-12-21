@@ -40,12 +40,12 @@ use crate::midi::{MidiIn, SLOTS, midi1_to_ump};
 use crate::platform::{builtin_dir, make_dirs, now_ns};
 use crate::settings::Settings;
 use crate::spread::StepSpread;
+use awva_desktop::paths;
 use awva_host::abi::NSC_BLOCK;
 use awva_host::catalog::{Catalog, Entry, Folders, Preset};
 use awva_host::files;
 use awva_host::float::AtomicF32;
 use awva_host::fx;
-use awva_host::paths;
 use awva_host::player::{Engine, Player, RateError};
 use awva_host::safety::{START_DEFAULT_DB, START_MAX_DB, master_db};
 use awva_host::wav::WavWriter;
@@ -66,7 +66,7 @@ pub struct Options {
 	pub builtin_dir: Option<PathBuf>,
 	/// the folder the core keeps the user's files in: its settings (settings.json) and audio log
 	/// (audio.log), held by this process alone while it runs (awva.lock). The app's own runs give the
-	/// user's (awva_host::paths::data_dir()); None: nothing kept (tests, the CLI, smoke runs: no file
+	/// user's (awva_desktop::paths::data_dir()); None: nothing kept (tests, the CLI, smoke runs: no file
 	/// of the user's written, with images_dir one of their own)
 	pub data_dir: Option<PathBuf>,
 	/// every output sample as it goes to the device (after the safety chain and, in exclusive mode,

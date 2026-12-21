@@ -30,10 +30,10 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use awva_core::{Core, builtin_dir, output_devices, output_offer};
+use awva_desktop::paths::{self, cache_dir};
 use awva_host::abi::NSC_ABI;
 use awva_host::load::AWVA_COMMIT;
 use awva_host::offline::mpe_controller_performance;
-use awva_host::paths::{self, cache_dir};
 use awva_host::safety::CEILING;
 use awva_host::wav::write_wav;
 use awva_host::{Catalog, Folders, Offline, Render};

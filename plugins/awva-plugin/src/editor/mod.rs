@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //! The plugins' editor (app/DESIGN.md, "The plugin editor"): the standalone app's screen, drawn to
-//! the same design and tokens (tokens.rs, generated from app/design/tokens.json). This part is the
+//! the same design and tokens (awva-desktop's design, generated from app/design/tokens.json). This part is the
 //! same on every OS: the layout, the painting (through Canvas) and the input. canvas.rs paints it
 //! with tiny-skia (on the CPU, the font and the logo in the binary), window.rs puts it in the host's
 //! window (baseview) and onto the screen (softbuffer).
@@ -18,9 +18,9 @@ pub mod window;
 
 use std::f32::consts::PI;
 
+use awva_desktop::design::tokens::{self as t, Colors, TypeToken};
 use awva_host::abi::NSC_PARAM_TOGGLE;
 use awva_host::abi::{NSC_PARAM_CONTINUOUS, NscParam};
-use awva_host::design::tokens::{self as t, Colors, TypeToken};
 use awva_host::param::{self, label};
 use awva_host::{Component, text};
 

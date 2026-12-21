@@ -20,7 +20,7 @@
   with tiny-skia, its type set from DM Sans by rustybuzz, the same pixels on every OS. Its changes
   reach the host as CLAP gestures and values (so a DAW records them as automation), through the
   VST3's and the AU's views as well (clap-wrapper). The design tokens and the parameters' icons are
-  the app's, from one source (awva-host's `design`, generated from `../app/design/tokens.json`, and
+  the app's, from one source (awva-desktop's `design`, `../app/desktop`, generated from `../app/design/tokens.json`, and
   awva-icons, `../app/icons`, from `../assets/icons`), and so are the hero knobs, the values' text and the ribbons; the font
   (DM Sans, OFL) and the logo are in the binary, and nothing is installed. The theme follows the OS unless chosen in the editor (on Linux the
   OS's is taken as light), for every awva plugin (`plugin-editor.json` in awva's folder, the app's:

@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 Sorbet AI
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "awva-desktop"
+description = "what awva's two desktop hosts, the app and the plugins, share above awva-host: their look (the design tokens) and awva's folders of the user's"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true

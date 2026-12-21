@@ -17,12 +17,14 @@
 #   app/core               awva-core: awva-host's sound on the devices: MIDI in, audio out, the
 #                          threads, the settings; awva_app_cli (app/README.md)
 #   app/core/ioquay-sys    ioquay (C: the audio and MIDI) built and declared
+#   app/desktop            awva-desktop: what the app and the plugins share above awva-host: their
+#                          look (the design tokens) and awva's folders of the user's
 #   app/icons              awva-icons: the parameters' icons (assets/icons) as shapes, drawn the same by
 #                          every host (the app, the editor, other products on awva); a GPUI pen
 #   app/awva-gen           the design tokens and the parameters' icons, generated from their one source
 [workspace]
 resolver = "3"
-members = ["host", "plugins/awva-plugin", "app/awva-app", "app/icons", "app/awva-gen", "app/core", "app/core/ioquay-sys"]
+members = ["host", "plugins/awva-plugin", "app/awva-app", "app/desktop", "app/icons", "app/awva-gen", "app/core", "app/core/ioquay-sys"]
 exclude = ["rust"]
 
 [workspace.package]
@@ -36,6 +38,7 @@ awva-component = { path = "rust/awva-component" }
 awva-package = { path = "rust/awva-package" }
 awva-fx = { path = "rust/awva-fx" }
 awva-host = { path = "host" }
+awva-desktop = { path = "app/desktop" }
 awva-icons = { path = "app/icons" }
 clap-sys = "=0.5.0"
 # GPUI, pinned to one commit of its repository (main, 2026-12-18): 0.3.0 wakes an idle window on

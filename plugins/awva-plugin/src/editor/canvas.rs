@@ -14,7 +14,7 @@ use tiny_skia::{
 };
 
 use super::{Align, Canvas, Rect};
-use awva_host::design::tokens::TypeToken;
+use awva_desktop::design::tokens::TypeToken;
 
 /// DM Sans (OFL; app/assets/fonts), the variable font: its weight axis takes each type's weight
 static FONT: &[u8] = include_bytes!("../../../../app/assets/fonts/DMSans.ttf");

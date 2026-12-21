@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // One source for the app's look and the plugins' editor's, so the two never drift:
-//   the design tokens (app/design/tokens.json)  -> host/src/design/tokens.rs (awva-host's design) and
+//   the design tokens (app/design/tokens.json)  -> app/desktop/src/design/tokens.rs (awva-desktop's design) and
 //                                                  plugins/tests/design_tokens.h (the test hosts')
 //   the parameters' icons (assets/icons/*.svg)  -> app/icons/src/shapes.rs (awva-icons: the SVGs
 //                                                  flattened by its svg.rs)
@@ -23,7 +23,7 @@ pub fn outputs() -> Vec<(&'static str, String)> {
 	let t = tokens::read(&root().join("app/design/tokens.json"));
 	let i = awva_icons::svg::read(&root().join("assets/icons"));
 	vec![
-		("host/src/design/tokens.rs", tokens::rust(&t)),
+		("app/desktop/src/design/tokens.rs", tokens::rust(&t)),
 		("plugins/tests/design_tokens.h", tokens::cpp(&t)),
 		("app/icons/src/shapes.rs", awva_icons::svg::rust(&i)),
 	]

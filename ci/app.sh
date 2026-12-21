@@ -61,7 +61,7 @@ echo "::endgroup::"
 rustup toolchain install # (the pinned one, rust-toolchain.toml)
 cargo --version
 export AWVA_BUILTIN="$root/plugins/build/app/engines"
-app=(-p awva-app -p awva-core -p ioquay-sys -p awva-icons -p awva-gen)
+app=(-p awva-app -p awva-core -p ioquay-sys -p awva-desktop -p awva-icons -p awva-gen)
 echo "::group::rustfmt, clippy"
 cargo fmt --all --check
 cargo clippy "${app[@]}" --all-targets --locked -j "$jobs" -- -D warnings

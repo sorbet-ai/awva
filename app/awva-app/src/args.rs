@@ -15,7 +15,7 @@
 // audio log untouched); a run with neither keeps them in the user's data folder.
 use std::path::PathBuf;
 
-use awva_core::awva_host::paths;
+use awva_desktop::paths;
 
 use crate::core::Options;
 

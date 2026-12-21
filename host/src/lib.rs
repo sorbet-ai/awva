@@ -25,15 +25,12 @@
 //!                  controller's performance
 //!   param.rs       a parameter as people see it: its label, its value as text, where its ribbon starts
 //!   ring.rs        a single-producer single-consumer ring between two threads (its two ends), nothing allocated
-//!   paths.rs       awva's folders of the user's (the app's settings and packages, the editor's theme)
 //!   files.rs       a file read up to a limit, written whole and durably
 //!   float.rs       floats compared as C++ compares them (std::min, max, clamp); an f32 in an atomic
 //!   wav.rs         the WAV writer (stereo float: the samples exact)
-//!   design/        the hosts' look: the design tokens (generated; the icons are awva-icons')
 pub mod blocks;
 pub mod catalog;
 pub mod component;
-pub mod design;
 pub mod files;
 pub mod float;
 pub mod fx;
@@ -42,7 +39,6 @@ pub mod library;
 pub mod load;
 pub mod offline;
 pub mod param;
-pub mod paths;
 pub mod player;
 pub mod ring;
 pub mod safety;

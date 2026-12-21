@@ -560,6 +560,7 @@ name = "awva-app"
 version = "0.2.0"
 dependencies = [
  "awva-core",
+ "awva-desktop",
  "awva-icons",
  "gpui",
  "gpui_platform",
@@ -602,6 +603,7 @@ name = "awva-core"
 version = "0.2.0"
 dependencies = [
  "awva-core",
+ "awva-desktop",
  "awva-host",
  "awva-package",
  "awva-va",
@@ -610,6 +612,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "awva-desktop"
+version = "0.2.0"
 
 [[package]]
 name = "awva-dsp"
@@ -680,6 +686,7 @@ dependencies = [
  "awva-brass",
  "awva-clarinet",
  "awva-component",
+ "awva-desktop",
  "awva-ep",
  "awva-host",
  "awva-icons",

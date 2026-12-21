@@ -21,6 +21,7 @@ gpui_platform.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 awva-core = { path = "../core" }
+awva-desktop.workspace = true
 awva-icons = { workspace = true, features = ["gpui"] }
 image.workspace = true
 

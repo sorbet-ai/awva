@@ -12,9 +12,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use awva_core::awva_host::fx;
 use awva_core::awva_host::load::LIBRARY_SUFFIX;
-use awva_core::awva_host::{fx, paths};
 use awva_core::{Core, Options, Theme};
+use awva_desktop::paths;
 
 fn files_under(d: &Path, out: &mut Vec<PathBuf>) {
 	for e in std::fs::read_dir(d).into_iter().flatten().flatten() {

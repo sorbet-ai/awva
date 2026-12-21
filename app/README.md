@@ -15,11 +15,13 @@ same design is what the plugins show in a DAW, drawn natively (`DESIGN.md`).
 - **`awva-app/`**: the UI, in Rust on [GPUI](https://github.com/zed-industries/gpui) (pinned by
   commit in the hosts' workspace, `../Cargo.toml`, with the plugins: one version, one lock). It calls the core directly and holds no logic: what it shows comes from
   the core, and what the user does goes to the core.
+- **`desktop/`**: `awva-desktop`, what the app and the plugins share above awva-host: their look
+  (`design`: the design tokens, generated) and awva's folders of the user's (`paths`).
 - **`icons/`**: `awva-icons`, the parameters' icons (`../assets/icons`) as shapes, drawn the same by
   the app, the plugins' editor and any other product on awva (a git dependency on this crate): a
   `Draw` for any renderer; feature `gpui`, the pen the app paints with and an icon as an element;
   feature `svg`, the SVGs flattened (the generator's). Its docs (`src/lib.rs`) are the API.
-- **`awva-gen/`**: the design tokens (`design/tokens.json`) as awva-host's `design` (the app's and
+- **`awva-gen/`**: the design tokens (`design/tokens.json`) as awva-desktop's `design` (the app's and
   the plugins' editor's) and the plugins' test hosts' C++, and the parameters' icons as awva-icons'
   `src/shapes.rs`, from their one source.
 
@@ -184,7 +186,7 @@ built-in engines from `plugins/build/app/engines` (`AWVA_BUILTIN` another folder
 
 ```
 # (in the repository's root: the hosts' workspace)
-cargo test -p awva-app -p awva-core -p awva-gen -p awva-icons --release   # the core's checks, the generated files, the icons, the screen
+cargo test -p awva-app -p awva-core -p awva-desktop -p awva-gen -p awva-icons --release   # the core's checks, the generated files, the icons, the screen
 cargo build --release -p awva-app -p awva-core   # target/release/awva and awva_app_cli (put engines/ beside them)
 tools/notices.sh app                   # app/build/THIRD-PARTY-NOTICES.txt (the bundle's; below)
 app/tools/package.sh windows-x64       # app/build/awva/, dist/awva-app-<version>-windows-x64.zip and .msi

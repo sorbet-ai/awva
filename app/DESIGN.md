@@ -195,7 +195,7 @@ same pixels on every OS. Each window has its own class, so any number of awva pl
 safely.
 
 The tokens of section 2 have one source, `design/tokens.json`: `cargo run -p awva-gen` writes
-awva-host's `host/src/design/tokens.rs` from it, which the app and the editor both take (and the
+awva-desktop's `app/desktop/src/design/tokens.rs` from it, which the app and the editor both take (and the
 plugins' test hosts' `plugins/tests/design_tokens.h`), and a test fails if either is stale. The editor embeds DM Sans and the logo, so it looks
 the same in every host and installs nothing.
 

@@ -405,7 +405,7 @@ impl<'a> MainThread<'a> {
 			scratch: RefCell::new(None),
 			gui: RefCell::new(None),
 			gui_scale: Cell::new(1.0),
-			gui_size: Cell::new((awva_host::design::tokens::EDITOR_WIDTH as f32, awva_host::design::tokens::EDITOR_HEIGHT as f32)),
+			gui_size: Cell::new((awva_desktop::design::tokens::EDITOR_WIDTH as f32, awva_desktop::design::tokens::EDITOR_HEIGHT as f32)),
 		}
 	}
 	pub fn rescan_values(&self) {

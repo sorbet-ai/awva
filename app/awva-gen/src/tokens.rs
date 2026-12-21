@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //
-// The design tokens (design/tokens.json) as Rust (awva-host's, for the app and the plugins' editor)
+// The design tokens (design/tokens.json) as Rust (awva-desktop's, for the app and the plugins' editor)
 // and as the plugins' test hosts' C++.
 use std::fmt::Write as _;
 use std::path::Path;
@@ -47,7 +47,7 @@ fn upper_first(s: &str) -> String {
 	c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
-/// the tokens as Rust (host/src/design/tokens.rs): the app's screen and the plugins' editor take
+/// the tokens as Rust (app/desktop/src/design/tokens.rs): the app's screen and the plugins' editor take
 /// them from awva-host, so their look has one source
 pub fn rust(t: &Tokens) -> String {
 	let colors = obj(&t["colors"], "colors");
@@ -125,7 +125,7 @@ pub fn cpp(t: &Tokens) -> String {
 	b += "// SPDX-License-Identifier: Apache-2.0\n";
 	b += "//\n";
 	b += "// The awva design tokens (app/DESIGN.md) for the plugins' test hosts (tests/editor_host_test.cpp: the\n";
-	b += "// editor's size and layout); the editor (awva-plugin/src/editor/tokens.rs) and the app have the same.\n";
+	b += "// editor's size and layout); the editor and the app have the same (awva-desktop's design).\n";
 	b += "#pragma once\n\n#include <cstdint>\n\nnamespace awva_tokens {\n\n";
 	b += "struct Colors { // 0xAARRGGBB\n";
 	writeln!(b, "\tuint32_t {};", colors.keys().cloned().collect::<Vec<_>>().join(", ")).unwrap();

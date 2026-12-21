@@ -29,6 +29,8 @@ testing = ["ioquay-sys/testing"]
 
 [dependencies]
 awva-host.workspace = true
+# (paths: awva's folders of the user's)
+awva-desktop.workspace = true
 ioquay-sys = { path = "ioquay-sys" }
 serde.workspace = true
 serde_json.workspace = true

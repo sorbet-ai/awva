@@ -26,8 +26,8 @@ Ways to host and play them:
 | `tools/goldens/` | the golden renders' MIDI phrases (`make_phrases.py`) and their update (`update.sh`) |
 | `third_party/doctest` | the test framework |
 | `plugins/` | the CLAP, VST3 and AU plugins: their source, proofs, validators and dependency scripts ([plugins/README.md](plugins/README.md)) |
-| `app/` | the standalone app, in Rust: its core (`app/core/`) and its UI (`app/awva-app/`) ([app/README.md](app/README.md), [app/DESIGN.md](app/DESIGN.md)) |
-| `host/` | awva-host: a component as its hosts have it, with no device (loaded from its library or a package, the catalog of engines, an instance played in 32-frame blocks: the one block driver, the master effects and the safety chain, offline renders, the parameters as people see them, the look), which the plugins, the app and awva's programs (`rust/awva-sdk`) are all built on; the app's core adds only the audio and MIDI devices |
+| `app/` | the standalone app, in Rust: its core (`app/core/`), its UI (`app/awva-app/`) and what it shares with the plugins (`app/desktop/`: the look, awva's folders of the user's) ([app/README.md](app/README.md), [app/DESIGN.md](app/DESIGN.md)) |
+| `host/` | awva-host: a component as its hosts have it, with no device (loaded from its library or a package, the catalog of engines, an instance played in 32-frame blocks: the one block driver, the master effects and the safety chain, offline renders, the parameters as people see them), which the plugins, the app and awva's programs (`rust/awva-sdk`) are all built on; the app's core adds only the audio and MIDI devices |
 | `Cargo.toml` | the hosts' Rust workspace (`host/`, the plugins, the app): awva's one version (the release tag's), one lock, one toolchain (`rust-toolchain.toml`) |
 | `ci/` | the CI jobs, one script each, as GitHub runs them and as `ci/local.sh` runs them on a PC (below) |
 

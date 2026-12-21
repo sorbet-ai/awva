@@ -16,7 +16,7 @@ use awva_host::param::settle;
 
 use crate::editor::window::{EditorWindow, PIXELS, Scale};
 use crate::plugin::{MONO_ID, MainThread, Shared};
-use awva_host::design::tokens as t;
+use awva_desktop::design::tokens as t;
 
 #[cfg(target_os = "windows")]
 const API: GuiApiType<'static> = GuiApiType::WIN32;
@@ -26,9 +26,9 @@ const API: GuiApiType<'static> = GuiApiType::COCOA;
 const API: GuiApiType<'static> = GuiApiType::X11;
 
 /// the editor's theme choice ("system", "light", "dark"), the user's for every awva plugin:
-/// <awva's folder>/plugin-editor.json (awva-host's data_dir, the app's too)
+/// <awva's folder>/plugin-editor.json (awva-desktop's data_dir, the app's too)
 fn theme_file() -> std::path::PathBuf {
-	awva_host::paths::data_dir().join("plugin-editor.json")
+	awva_desktop::paths::data_dir().join("plugin-editor.json")
 }
 fn read_theme() -> String {
 	let v: Option<serde_json::Value> = std::fs::read(theme_file()).ok().and_then(|t| serde_json::from_slice(&t).ok());
