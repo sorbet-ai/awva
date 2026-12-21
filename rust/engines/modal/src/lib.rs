@@ -315,7 +315,8 @@ struct VoiceState {
 	nact: i32,
 	/// slots active in the last block
 	on_mask: u32,
-	note_prev: f32,
+	/// the host's count of notes started on the voice, as of the last block (NoteControls::starts)
+	starts: u32,
 	/// strike strength already delivered in the current strike
 	sdone: f32,
 	/// pressure before the current rise
@@ -509,16 +510,18 @@ fn process_voice(
 
 	if s.active == 0 {
 		if !held && starget <= STRIKE_REARM {
-			s.note_prev = c.pitch;
+			s.starts = c.starts; // (a silent voice takes the host's count: no new note)
 			s.sdone = 0.0;
 			s.pbase = pres;
 			return;
 		}
 		reset_voice(s);
 		s.active = 1;
-	} else if s.fade != 0 || (c.pitch - s.note_prev).abs() >= 1.0 {
-		// new note (or preset) on a sounding voice: fade the old one out over this block with its
-		// old partials (about -45 dB), then start fresh next block (a pending strike comes then)
+	} else if s.fade != 0 || c.starts != s.starts {
+		// a new note (the host's count moved on: NoteControls::starts; also at the same pitch, while a
+		// pitch moving with the same count is the note bent or slid) or preset on a sounding voice:
+		// fade the old one out over this block with its old partials (about -45 dB), then start fresh
+		// next block (a pending strike comes then)
 		let nact = s.nact.clamp(0, NSLOT as i32) as usize;
 		for (lc, ls) in s.lc[..nact].iter_mut().zip(&mut s.ls[..nact]) {
 			*lc *= 0.85;
@@ -529,11 +532,11 @@ fn process_voice(
 			*m += *o;
 		}
 		reset_voice(s);
-		s.note_prev = c.pitch;
+		s.starts = c.starts;
 		s.pbase = 0.0; // a new note may strike even when the voice was taken from a held key
 		return;
 	}
-	s.note_prev = c.pitch;
+	s.starts = c.starts;
 
 	let f0 = 440.0 * math::exp2((c.pitch - 69.0) * (1.0 / 12.0));
 	// decay over the keyboard: T60 ~ (f0 / f_C4)^-alpha
@@ -744,7 +747,7 @@ impl Modal {
 		for (v, (c, s)) in self.vc.iter_mut().zip(self.vs.iter_mut()).enumerate() {
 			*c = NOTE_AT_REST;
 			reset_voice(s);
-			s.note_prev = 69.0;
+			s.starts = 0;
 			s.pbase = 0.0;
 			s.rng = 0x9e37_79b9u32.wrapping_mul(v as u32 + 1);
 			s.active = 0;
@@ -1032,6 +1035,72 @@ mod tests {
 		for rate in [11025, 22050, 44100, 96000, 192000] {
 			let t = tau(rate);
 			assert!((t / t48 - 1.0).abs() < 0.02, "{rate} Hz: {t} s against {t48} s");
+		}
+	}
+
+	/// a voice at 48 kHz
+	fn modal() -> std::boxed::Box<Modal> {
+		// SAFETY: plain data, zeroed is a value (the Engine contract)
+		let mut e: std::boxed::Box<Modal> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		e.init(core::ptr::null_mut(), core::ptr::null_mut(), 48000, 1);
+		e
+	}
+
+	/// a key struck at block 0 and held (pressure 0.6)
+	fn key(b: usize) -> NoteControls {
+		NoteControls {
+			pitch: 60.0,
+			pressure: 0.6,
+			pressure_rate: if b == 0 { 0.8 } else { 0.0 },
+			velocity: 0.7,
+			gate: 1,
+			starts: 1,
+			..NOTE_AT_REST
+		}
+	}
+
+	/// the voice's modes ring (none faded out and cleared for a new note)
+	fn rings(s: &VoiceState) -> bool {
+		s.nact > 0 && s.re.iter().chain(&s.im).any(|&x| x != 0.0)
+	}
+
+	/// a fast bend (3 semitones a block, an octave) of a held note is the same note: its modes ring
+	/// on, never faded out for a new note
+	#[test]
+	fn a_fast_bend_is_one_note() {
+		let mut e = modal();
+		let mut out = [0.0f32; BLOCK];
+		for b in 0..40 {
+			let mut c = key(b);
+			c.pitch += 3.0 * (b as f32 - 19.0).clamp(0.0, 4.0);
+			e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+			assert!(rings(&e.vs[0]), "block {b}, pitch {}", c.pitch);
+		}
+	}
+
+	/// a new note (the count moved on) on a voice still ringing, at the same pitch or within a
+	/// semitone, fades the old note out (its block) and starts afresh
+	#[test]
+	fn a_new_note_near_the_old_fades_it_out() {
+		for step in [0.0f32, 0.5] {
+			let (mut new, mut same) = (modal(), modal());
+			let mut out = [0.0f32; BLOCK];
+			for b in 0..25 {
+				// held, let go at block 20 (ringing), pressed again at block 24, a little higher
+				let mut c = key(b);
+				if (20..24).contains(&b) {
+					(c.pressure, c.pressure_rate, c.gate) = (0.0, if b == 20 { -0.5 } else { 0.0 }, 0);
+				} else if b == 24 {
+					assert!(rings(&new.vs[0]), "the voice still rings");
+					(c.pitch, c.pressure_rate) = (60.0 + step, 0.8);
+				}
+				let mut d = c;
+				d.starts += (b >= 24) as u32;
+				new.process(&[d], &INSTRUMENT_AT_REST, &mut out);
+				same.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+			}
+			assert!(!rings(&new.vs[0]), "+{step}: faded out and cleared for the new note");
+			assert!(rings(&same.vs[0]), "+{step}: the same note struck again rings on");
 		}
 	}
 }
