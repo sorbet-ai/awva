@@ -344,7 +344,11 @@ struct VoiceState {
 	vneg: f32,
 	/// the fingering: a slur's step of the note over GLIDE_S
 	glide: NoteGlide,
-	note_prev: f32,
+	/// the host's count of the notes started on this voice (NoteControls::starts) as last seen: a
+	/// new value is a new note
+	starts: u32,
+	/// the note the bore was solved for in the last block (its solver's reach: bore_retune)
+	bore_note: f32,
 	/// smoothed peak (activity)
 	level: f32,
 	// the player's ear: the mouthpiece pressure's period from its zero crossings, the bore trimmed
@@ -403,7 +407,8 @@ const VOICE_ZERO: VoiceState = VoiceState {
 	gth: 0.0,
 	vneg: 0.0,
 	glide: NoteGlide { note: 0.0, goal: 0.0, left: 0, held: false },
-	note_prev: 0.0,
+	starts: 0,
+	bore_note: 0.0,
 	level: 0.0,
 	xlp: 0.0,
 	xhp: 0.0,
@@ -784,7 +789,8 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 	let mut start = false;
 	if s.active == 0 {
 		if !held && vplev <= 0.0 {
-			s.note_prev = note;
+			s.starts = cc.starts; // (silent: the host's count adopted, no new note)
+			s.bore_note = note;
 			s.held_prev = 0;
 			return;
 		}
@@ -795,14 +801,21 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 	s.held_prev = held as i32;
 
 	// ---- block rate: the fingering, the reed, the bore for this note ---------------------------
-	let jump = start || (note - s.note_prev).abs() >= 1.0;
-	if jump && !start && held && !onset {
+	// a new note (NoteControls::starts): the pitch moving, however far, is the same note bent
+	let new_note = start || cc.starts != s.starts;
+	s.starts = cc.starts;
+	// the bore solved afresh (its first guess, four Newton steps, section B's split made again and
+	// its delay not ramped): for a new note, and for a move of a semitone or more in a block. That
+	// is the solver's reach, not a new note: one step a block, each at most a tenth of the
+	// fingering, follows a slower move from where the bore was
+	let bore_retune = new_note || (note - s.bore_note).abs() >= 1.0;
+	s.bore_note = note;
+	if new_note && !start && held && !onset {
 		s.acc = rmax(s.acc, pp[SLUR]); // legato change: a small articulation
 	}
-	if jump {
+	if new_note {
 		s.vneg = 0.0;
 	}
-	s.note_prev = note;
 	if start {
 		s.x1 = 0.0;
 		s.x2 = 0.0;
@@ -848,13 +861,13 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 	let wob = 1.0 + clampr(pp[WANDER], 0.0, 0.2) * (0.4 * s.jn + 0.8 * s.dr);
 
 	// the fingering: register by the note re the lowest (the register is kept through bends)
-	if jump {
+	if new_note {
 		let rel = note - low;
 		// above the clarion's top a short quarter-wave tube (the altissimo's vented fingerings leave
 		// one strong resonance at the note)
 		s.mode = if rel < 18.5 || rel >= clampr(pp[ALT_REL], 19.0, 40.0) { 1 } else { 3 };
 	}
-	if jump {
+	if new_note {
 		s.trim = 0.0;
 		s.tlast = -1e4;
 	}
@@ -908,7 +921,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 		let rend = cx(-g0 * rend.re, -g0 * rend.im);
 		// register hole: open in the clarion and above
 		s.hole_t = if s.mode > 1 { 1.0 } else { 0.0 };
-		if jump {
+		if new_note {
 			s.hole = s.hole_t;
 		}
 		let tau = clampr(pp[REG_TAU], 0.05, 20.0) * 0.001;
@@ -919,7 +932,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 		let mut b = Bore { rend, yh, w0, da2: 0.0 };
 		// the fingering's round trip less the end's phase delay
 		let deff = dfing + atan2s(-b.rend.im, -b.rend.re) / w0; // (arg of the positive reflection)
-		if jump {
+		if bore_retune {
 			s.da = clampr(pp[REG_POS] / C0 * e.sr + 0.5, 2.0, (ALEN - 2) as f32) as i32;
 			// a short fingering: section A as long as it can be (the hole's place matters only open)
 			let amax = (0.5 * (deff - 4.0)) as i32;
@@ -933,10 +946,10 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 		let gm = clampr(if s.gam > 0.05 { s.gam } else { s.gth }, 0.05, 1.5);
 		let yri = zeta * math::sqrt(gm) * hr.im;
 		let (lim_lo, lim_hi) = (3.0f32, (BLEN - 4) as f32);
-		if jump {
+		if bore_retune {
 			s.db = clampr(deff - b.da2, lim_lo, 2.0 * lim_hi); // the first guess
 		}
-		let iters = if jump { 4 } else { 1 };
+		let iters = if bore_retune { 4 } else { 1 };
 		let mut db = s.db;
 		let solve = |b: &Bore, db: &mut f32, n: i32| -> Cx {
 			let mut gin = gamma_in(b, *db);
@@ -964,14 +977,14 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 			s.da -= 1;
 			b.da2 = 2.0 * s.da as f32;
 			db += 2.0;
-			if !jump {
+			if !bore_retune {
 				s.dbp += 2.0; // (the block's ramp starts where the bore was)
 			}
 			gin = solve(&b, &mut db, 2);
 			g += 1;
 		}
 		s.db = db;
-		if jump {
+		if bore_retune {
 			s.dbp = db;
 			s.nbu = (0.5 * db) as i32;
 		}
@@ -1232,7 +1245,7 @@ impl Clarinet {
 			reset_voice(s, lines(b, v));
 			s.nrng = 0x85EB_CA6Bu32.wrapping_mul(v as u32 + 3).wrapping_add(999);
 			s.rng = 0x9E37_79B9u32.wrapping_mul(v as u32 + 1).wrapping_add(12345);
-			s.note_prev = 69.0;
+			s.bore_note = 69.0;
 			s.active = 0;
 		}
 		let nv = self.nvoices;
@@ -1515,5 +1528,44 @@ mod tests {
 			let t = tau(rate);
 			assert!((t / t48 - 1.0).abs() < 0.02, "{rate} Hz: {t} s against {t48} s");
 		}
+	}
+
+	/// a new note is the host's count (NoteControls::starts), never the pitch: a held note slid
+	/// several semitones a block keeps its register, its ear's trim and gets no slur articulation,
+	/// and a new note a quarter tone from a ringing one starts afresh (its ear's trim from 0)
+	#[test]
+	fn a_new_note_is_the_hosts_count_not_the_pitch() {
+		// SAFETY: plain data, zeroed is a value (the Engine contract); the bulk region
+		let mut e: std::boxed::Box<Clarinet> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		e.init(core::ptr::null_mut(), &mut *bulk, 48000, 1);
+		let mut out = [0.0f32; BLOCK];
+		// a clarion note, held until the ear has trimmed the bore
+		let mut c = NoteControls { pitch: 70.0, pressure: 0.6, starts: 1, ..NOTE_AT_REST };
+		for _ in 0..300 {
+			e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+		}
+		let (mode, trim) = (e.vs[0].mode, e.vs[0].trim);
+		assert!(mode == 3 && trim != 0.0, "{mode} {trim}");
+		// a fast slide down past the break: 3 semitones a block, the same note
+		for k in 1..=10 {
+			let acc = e.vs[0].acc;
+			c.pitch = 70.0 - 3.0 * k as f32;
+			e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+			let s = &e.vs[0];
+			assert!(s.mode == mode && s.trim != 0.0 && s.acc <= acc, "block {k} of the slide: {} {} {}", s.mode, s.trim, s.acc);
+		}
+		// back up; released, still ringing: a new note a quarter tone up
+		c.pitch = 70.0;
+		for _ in 0..100 {
+			e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+		}
+		assert!(e.vs[0].trim != 0.0);
+		c.pressure = 0.0;
+		e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+		assert_eq!(e.vs[0].active, 1);
+		c = NoteControls { pitch: 70.5, pressure: 0.6, starts: 2, ..NOTE_AT_REST };
+		e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+		assert_eq!(e.vs[0].trim, 0.0, "the new note's ear starts afresh");
 	}
 }
