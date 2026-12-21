@@ -11,6 +11,8 @@ publish.workspace = true
 # (the hosts' crate: the instance, its blocks, the master effects, the component libraries)
 awva-host = { path = "../../host" }
 awva-component = { path = "../awva-component", features = ["pc"] }
+# (its JSON writer: awva's one rule for a JSON string)
+awva-package = { path = "../awva-package" }
 awva-accordion = { path = "../engines/accordion", features = ["pc"] }
 awva-bowed = { path = "../engines/bowed", features = ["pc"] }
 awva-brass = { path = "../engines/brass", features = ["pc"] }

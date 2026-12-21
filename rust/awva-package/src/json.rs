@@ -93,7 +93,15 @@ impl Value {
 	}
 }
 
-/// a string as JSON: ASCII only (anything else as \u escapes)
+/// a string as JSON, awva's one rule for the JSON its tools write (the packager's manifests, the
+/// programs' (awva-sdk): a component's manifest, a render's): ASCII only, anything else as \u
+/// escapes (a component's own preset files are its reader's: awva-component's preset::write)
+pub fn string(s: &str) -> String {
+	let mut o = String::new();
+	quote(&mut o, s);
+	o
+}
+
 fn quote(o: &mut String, s: &str) {
 	o.push('"');
 	for c in s.chars() {

@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
-//! Text as the programs write it (a render's manifest, a component's, the docs): JSON strings, and
-//! numbers as printf's %g, so a file reads the same as one the C++ tools wrote.
+//! Text as the programs write it (a render's manifest, a component's, the docs): JSON strings by the
+//! packager's rule (awva-package's, the one for awva's JSON), and numbers as printf's %g, so a file
+//! reads the same as one the C++ tools wrote.
+
+pub use awva_package::json::string;
 
 /// printf's %.<p>g: p significant digits, trailing zeros dropped
 pub fn g(x: f64, p: usize) -> String {
@@ -20,22 +23,6 @@ pub fn g(x: f64, p: usize) -> String {
 	} else {
 		trim(format!("{:.*}", (p as i32 - 1 - ex).max(0) as usize, x))
 	}
-}
-
-/// a JSON string
-pub fn string(s: &str) -> String {
-	let mut o = String::from("\"");
-	for ch in s.chars() {
-		match ch {
-			'"' | '\\' => {
-				o.push('\\');
-				o.push(ch);
-			}
-			c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
-			c => o.push(c),
-		}
-	}
-	o + "\""
 }
 
 /// a JSON number (%.9g), null when not finite
@@ -61,7 +48,7 @@ mod tests {
 	}
 
 	#[test]
-	fn strings_escaped() {
-		assert_eq!(string("a\"b\\c\n"), "\"a\\\"b\\\\c\\u000a\"");
+	fn strings_escaped_as_the_packagers() {
+		assert_eq!(string("a\"b\\c\n\u{1}é"), "\"a\\\"b\\\\c\\n\\u0001\\u00e9\"");
 	}
 }
