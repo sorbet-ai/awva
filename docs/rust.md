@@ -42,13 +42,13 @@ The crates have no dependencies outside the workspace and allocate nothing. The 
 2. **Measure a change** against the build before it.
    - **How far a render moved.** `awva_render --out before.f32` on the build before, then the same render with `--compare before.f32` on this one: the samples that differ and the largest difference in dB re full scale. `--listen` measures its loudness and true peak.
    - **Instructions.** On the board's side, the firmware's `tools/target_render/profile.sh --modules` gives each module's instructions per block on QEMU, its image size and its stack.
-   - The goldens change only if the sound does (`tools/goldens/update.sh`; say by how much in the commit).
+   - The goldens change only if the sound does (`tools/goldens/update.sh`; say by how much in the commit). Their levels never rise unnoticed: a render's true peak more than 0.1 dB over its baseline, or its RMS more than 0.5 dB from it, fails until `update.sh --reason "<why>"` accepts it in `sdk/tests/goldens/levels.txt`.
 
 ## Measured, engine by engine
 
 Each Rust engine against the C++ engine it replaced (the port, finished on 2026-12-19, moved each from `dsp/include/awva/voice_<name>.h` with the same arithmetic):
 - **On the board:** the module as the firmware builds it, counted on QEMU by `profile.sh --modules` (10 voices, the default performance; for an engine with presets, its worst). The C++ module is built by gcc 14.2.1 with the synth DSP's flags, which contract multiply-adds; the Rust module by rustc 1.100.1.
-- **On the PC:** the level gate of the port (`awva_level_gate`, deleted once every engine was ported): each engine's C++ component against its Rust one, every preset on every scripted performance and MIDI phrase, every block and 500 Hz, polyphonic and mono; true peak within +0.1 dB and RMS within ±0.5 dB, else a stop. 80 renders for an engine without presets.
+- **On the PC:** the level gate of the port (`awva_level_gate`, deleted once every engine was ported; the goldens' levels, `sdk/tests/goldens/levels.txt`, hold the same tolerances since): each engine's C++ component against its Rust one, every preset on every scripted performance and MIDI phrase, every block and 500 Hz, polyphonic and mono; true peak within +0.1 dB and RMS within ±0.5 dB, else a stop. 80 renders for an engine without presets.
 
 | engine | level gate | instructions a block, C++ → Rust | image, C++ → Rust | stack, C++ → Rust | board render (= the PC golden) |
 |---|---|---:|---:|---:|---|

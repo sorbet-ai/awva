@@ -23,6 +23,7 @@
 #          awva_render.*      the renderer's log names its engine, preset and input; bad inputs fail;
 #                               the measuring options (--params, the controls round trip)
 #          golden.*           every engine's renders against their hashes (tests/goldens/renders.txt)
+#                               and levels (tests/goldens/levels.txt)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   cmake_minimum_required(VERSION 3.25)
   project(awva_sdk DESCRIPTION "awva sound engine SDK" LANGUAGES CXX)
@@ -214,8 +215,11 @@ endif()
 # The golden renders (sdk/tests/goldens/renders.txt): every engine and preset on the scripted
 # performances and on the MIDI phrases (MPE, MIDI 2.0, a controller's own sensors), and every
 # engine on the phrases in mono too, at the default control rate and at 500 Hz, each checked against its FNV-1a 64 hash: a change of any engine's output or of the
-# MIDI mapping fails here. Only a build of the SDK itself (a project that includes it may add engines
-# of its own). After an intended change: tools/goldens/update.sh <build dir> (and say so).
+# MIDI mapping fails here. Each is held to its levels too (tests/goldens/levels.txt, never louder:
+# its true peak at most 0.1 dB over its baseline's, its RMS within 0.5 dB of it; the baselines a log
+# of sections, each with the reason it was accepted). Only a build of the SDK itself (a project that
+# includes it may add engines of its own). After an intended change: tools/goldens/update.sh <build
+# dir>, with --reason "<why>" when a render's levels moved past those (and say so in the commit).
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   set(_golden_dir "${CMAKE_CURRENT_SOURCE_DIR}/tests/goldens")
   set(_golden_file "${_golden_dir}/renders.txt")
@@ -236,7 +240,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     else()
       set(h missing)
     endif()
-    add_test(NAME ${name} COMMAND "${AWVA_RENDER}" --nv 10 --check --golden-name ${name} --expect ${h} ${ARGN})
+    add_test(NAME ${name} COMMAND "${AWVA_RENDER}" --nv 10 --check --golden-name ${name} --expect ${h}
+      --levels "${_golden_dir}/levels.txt" ${ARGN})
     set_tests_properties(${name} PROPERTIES LABELS golden)
   endfunction()
   foreach(v IN LISTS AWVA_ENGINES)

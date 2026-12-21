@@ -53,12 +53,18 @@
 //!                     or voices still active
 //!   --expect HASH     fail unless the render's hash (FNV-1a 64 of the float bits) is HASH
 //!   --golden-name N   with AWVA_GOLDEN_OUT=<dir>: write the hash to <dir>/N.hash instead
+//!   --levels FILE     (with --golden-name N) fail unless the render's levels are within N's
+//!                     baseline in FILE (sdk/tests/goldens/levels.txt; awva_sdk::levels: the true
+//!                     peak at most 0.1 dB up, the RMS within 0.5 dB); with AWVA_GOLDEN_OUT, write
+//!                     them to <dir>/N.levels instead when they moved past those either way or N has
+//!                     none (a baseline to accept: tools/goldens/update.sh --reason). A FILE that
+//!                     can't be read or parsed fails either way
 //!   --compare FILE.f32  how far the render is from another (an --out of an earlier build): the
 //!                     samples that differ and the largest difference, absolute and in dB re 1.0
 //!   --list            the engines linked in and their presets, and exit
 //! stdout: "hash <hex>". Exit 2: bad arguments or an input that can't be read; exit 1: --check,
-//! --expect or --listen failed. Renders are deterministic: the same input and settings give the
-//! same hash on every run.
+//! --expect, --levels or --listen failed. Renders are deterministic: the same input and settings
+//! give the same hash on every run.
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -69,6 +75,7 @@ use awva_sdk::engines::{LINKED, engine, find_preset};
 use awva_sdk::files::{hash_samples, identity, read_f32, write_f32, write_wav16, write_wav24};
 use awva_sdk::input::{CTL_WIDTH, Controls, Input, Source, at_rest};
 use awva_sdk::json::{self, g};
+use awva_sdk::levels::{self, Levels};
 use awva_sdk::loudness::{loudness, true_peak_db};
 use awva_sdk::render::{Config, Render};
 
@@ -114,6 +121,7 @@ struct Args {
 	manifest: Option<PathBuf>,
 	expect: Option<String>,
 	golden_name: Option<String>,
+	levels: Option<PathBuf>,
 	seconds: Option<f64>,
 	silent_after: Option<f64>,
 	tail: f64,
@@ -181,6 +189,7 @@ fn parse_args() -> Args {
 			"--silent-after" => a.silent_after = Some(num(next())),
 			"--expect" => a.expect = Some(next()),
 			"--golden-name" => a.golden_name = Some(next()),
+			"--levels" => a.levels = Some(next().into()),
 			"--list" => {
 				list();
 				std::process::exit(0);
@@ -530,14 +539,40 @@ fn main() -> ExitCode {
 		}
 	}
 	let mut expect = a.expect.clone();
-	if let (Some(n), Some(dir)) = (&a.golden_name, std::env::var_os("AWVA_GOLDEN_OUT").filter(|d| !d.is_empty())) {
-		let p = Path::new(&dir).join(format!("{n}.hash"));
+	let golden_out = std::env::var_os("AWVA_GOLDEN_OUT").filter(|d| !d.is_empty());
+	if let (Some(n), Some(dir)) = (&a.golden_name, &golden_out) {
+		let p = Path::new(dir).join(format!("{n}.hash"));
 		std::fs::write(&p, format!("{n} {h}\n")).unwrap_or_else(|_| fail(format!("cannot write {}", p.display())));
 		expect = None;
 	}
 	if let Some(e) = expect.filter(|e| *e != h) {
 		eprintln!("!! render hash {h}, expected {e} (golden render changed)");
 		failed = true;
+	}
+	if let Some(file) = &a.levels {
+		let n = a.golden_name.as_deref().unwrap_or_else(|| fail("--levels needs --golden-name: the render's name in the file"));
+		let text = std::fs::read_to_string(file).unwrap_or_else(|_| fail(format!("--levels: cannot read {}", file.display())));
+		let baselines = levels::parse(&text).unwrap_or_else(|e| {
+			eprintln!("!! --levels {}: {e}", file.display());
+			std::process::exit(1)
+		});
+		let (then, now) = (baselines.get(n).copied(), Levels::measure(&out, channels));
+		let was = then.map_or("none".into(), |b| b.to_string());
+		eprintln!("awva_render: levels {now} (true peak dBTP, RMS dBFS), baseline {was}");
+		match &golden_out {
+			Some(dir) if levels::moved(then, now) => {
+				let p = Path::new(dir).join(format!("{n}.levels"));
+				std::fs::write(&p, format!("# {n} was {was}, now {now}\n{n} {now}\n"))
+					.unwrap_or_else(|_| fail(format!("cannot write {}", p.display())));
+			}
+			Some(_) => {}
+			None => {
+				if let Err(e) = levels::check(then, now) {
+					eprintln!("!! levels of {n}: {e}");
+					failed = true;
+				}
+			}
+		}
 	}
 	if failed { ExitCode::from(1) } else { ExitCode::SUCCESS }
 }

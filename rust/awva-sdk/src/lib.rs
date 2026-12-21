@@ -10,6 +10,7 @@
 //!   files.rs      a file's identity for a log, a render's hash, float32 and WAV files, numbers
 //!                 as printf writes them
 //!   loudness.rs   a render measured for ears (BS.1770-4): integrated loudness, true peak
+//!   levels.rs     the golden renders' levels against their baselines (levels.txt): never louder
 //!   presets.rs    the factory presets as files (presets/), as the engines' components save them
 //!   contract/     the engine contract suite: every check on one engine (docs/conformance.md)
 //!   conformance/  the component ABI's conformance checks, on any component
@@ -27,6 +28,7 @@ pub mod engines;
 pub mod files;
 pub mod input;
 pub mod json;
+pub mod levels;
 pub mod loudness;
 pub mod presets;
 pub mod regions;
