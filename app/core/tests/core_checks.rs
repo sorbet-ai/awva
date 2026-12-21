@@ -789,8 +789,11 @@ fn stalled_audio_checks(builtin: &Path, scratch: &Path) {
 		assert!(t.elapsed() < Duration::from_secs(15), "the audio thread took no command at its wake-up");
 		std::thread::sleep(Duration::from_millis(5));
 	}
-	for _ in 0..1024 {
-		let _ = core.set_param(0, 0.5);
+	// the command ring filled until it refuses (the audio thread may still be draining it right
+	// after the wake-up seen above: a fixed count raced it on a loaded machine)
+	let t = std::time::Instant::now();
+	while core.set_param(0, 0.5).is_ok() {
+		assert!(t.elapsed() < Duration::from_secs(5), "the command ring never filled");
 	}
 	let r = core.select_engine("builtin:va");
 	let s = core.sound().expect("a sound");
