@@ -317,7 +317,8 @@ struct VoiceState {
 	/// LFO phases [0, 1)
 	vib_ph: f32,
 	pwm_ph: f32,
-	note_prev: f32,
+	/// the host's count of notes started on the voice, as of the last block (NoteControls::starts)
+	starts: u32,
 	/// release speed latch (largest negative pressure_rate while releasing)
 	vneg: f32,
 	// life: per note (start pitch offset, decaying; cutoff offset; accent, accent decay factors)
@@ -359,7 +360,7 @@ const VOICE_ZERO: VoiceState = VoiceState {
 	rng: 0,
 	vib_ph: 0.0,
 	pwm_ph: 0.0,
-	note_prev: 0.0,
+	starts: 0,
 	vneg: 0.0,
 	lpo: 0.0,
 	lco: 0.0,
@@ -511,7 +512,7 @@ fn process_voice(s: &mut VoiceState, c: &NoteControls, e: &Ctx, b: &mut Bufs) {
 	let mut start = false;
 	if s.active == 0 {
 		if !held && vplev <= 0.0 {
-			s.note_prev = note;
+			s.starts = c.starts; // (a silent voice takes the host's count: no new note)
 			return;
 		}
 		s.active = 1;
@@ -519,10 +520,12 @@ fn process_voice(s: &mut VoiceState, c: &NoteControls, e: &Ctx, b: &mut Bufs) {
 	}
 
 	// ---- block rate -------------------------------------------------------------------------
-	let jump = (note - s.note_prev).abs() >= 1.0; // reassigned to a new key: new note
-	s.note_prev = note;
+	// a new note (the host's count moved on: NoteControls::starts), also at the same pitch or on a
+	// voice still sounding; a pitch moving with the same count is the note bent or slid, however far
+	let new_note = c.starts != s.starts;
+	s.starts = c.starts;
 	let by = fmin(fmax(c.timbre, -1.0), 1.0);
-	if jump {
+	if new_note {
 		s.ty1 = 0.0;
 		s.ty2 = by;
 		s.vneg = 0.0;
@@ -543,7 +546,7 @@ fn process_voice(s: &mut VoiceState, c: &NoteControls, e: &Ctx, b: &mut Bufs) {
 			r = lcg(r);
 			unit(r)
 		};
-		if jump || start {
+		if new_note || start {
 			s.lpo = 3.0 * rnd();
 			s.lco = 1.0 * rnd();
 			s.lac = 1.0 + 0.2 * rnd();
@@ -612,7 +615,7 @@ fn process_voice(s: &mut VoiceState, c: &NoteControls, e: &Ctx, b: &mut Bufs) {
 	let i_a1 = (f_a * e.ph_scale) as u32 | 1;
 	let i_b1 = (f_b * e.ph_scale) as u32 | 1;
 	let i_c1 = (f_c * e.ph_scale) as u32 | 1;
-	if jump || s.inc_a == 0 {
+	if new_note || s.inc_a == 0 {
 		s.inc_a = i_a1;
 		s.inc_b = i_b1;
 		s.inc_c = i_c1;
@@ -861,7 +864,6 @@ impl Va {
 			s.vib_ph -= s.vib_ph as i32 as f32;
 			s.pwm_ph = 0.29 * v as f32;
 			s.pwm_ph -= s.pwm_ph as i32 as f32;
-			s.note_prev = 69.0;
 			s.active = 0;
 		}
 		let nv = self.nvoices;
@@ -1115,6 +1117,7 @@ mod tests {
 		let mut c = NOTE_AT_REST;
 		c.pitch = 0.0;
 		c.velocity = 0.8;
+		c.starts = 1; // (a new note)
 		let (mut out, mut last) = ([0.0f32; BLOCK], 0usize);
 		for b in 0..held + ((Va::INFO.tail_seconds + 1.0) * bps) as usize {
 			c.pressure_rate = if b == 0 {
@@ -1133,5 +1136,75 @@ mod tests {
 		}
 		let after = (last - held) as f32 / bps;
 		assert!(after <= Va::INFO.tail_seconds, "silent {after} s after the release, the tail is {} s", Va::INFO.tail_seconds);
+	}
+
+	/// a voice at 48 kHz with life on (its per-note draws show a new note), after 0.1 s of silence
+	fn lively() -> std::boxed::Box<Va> {
+		// SAFETY: plain data, zeroed is a value (the Engine contract)
+		let mut e: std::boxed::Box<Va> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		e.init(core::ptr::null_mut(), core::ptr::null_mut(), 48000, 1);
+		assert!(e.set_param(LIFE, 1.0));
+		let mut out = [0.0f32; BLOCK];
+		for _ in 0..150 {
+			e.process(&[NOTE_AT_REST], &INSTRUMENT_AT_REST, &mut out);
+		}
+		e
+	}
+
+	/// what a new note sets afresh: its life draws (and the noise's state), the timbre smoother
+	fn per_note(s: &VoiceState) -> [u32; 7] {
+		[s.lrng, s.lpo.to_bits(), s.lco.to_bits(), s.lac.to_bits(), s.lat.to_bits(), s.ty1.to_bits(), s.ty2.to_bits()]
+	}
+
+	/// a fast slide (3 semitones a block, an octave) on one held note is the same note: nothing a new
+	/// note sets afresh moves, as on a note held still; the pitch alone says nothing of a new note
+	#[test]
+	fn a_fast_slide_is_one_note() {
+		let (mut slid, mut still) = (lively(), lively());
+		let mut c = NoteControls { pitch: 60.0, pressure: 0.6, timbre: 0.5, velocity: 0.7, gate: 1, starts: 1, ..NOTE_AT_REST };
+		let mut out = [0.0f32; BLOCK];
+		for b in 0..40 {
+			c.pressure_rate = if b == 0 { 0.8 } else { 0.0 };
+			let mut d = c;
+			d.pitch = 60.0 + 3.0 * (b as f32 - 19.0).clamp(0.0, 4.0);
+			slid.process(&[d], &INSTRUMENT_AT_REST, &mut out);
+			still.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+			assert_eq!(per_note(&slid.vs[0]), per_note(&still.vs[0]), "block {b}, pitch {}", d.pitch);
+		}
+		assert_eq!(slid.vs[0].active, 1);
+	}
+
+	/// a new note (the count moved on) on a voice still sounding is a new note at the same pitch or
+	/// within a semitone: its life drawn afresh, the timbre smoother set to the new note's timbre
+	#[test]
+	fn a_new_note_near_the_old_is_new() {
+		for step in [0.0f32, 0.5] {
+			let (mut new, mut same) = (lively(), lively());
+			let mut c = NoteControls { pitch: 60.0, pressure: 0.6, timbre: -0.5, velocity: 0.7, gate: 1, starts: 1, ..NOTE_AT_REST };
+			let mut out = [0.0f32; BLOCK];
+			for b in 0..30 {
+				// held, let go at block 20 (ringing), pressed again at block 24, a little higher
+				(c.pressure, c.pressure_rate, c.gate) = match b {
+					0 | 24 => (0.6, 0.8, 1),
+					20..24 => (0.0, if b == 20 { -0.5 } else { 0.0 }, 0),
+					_ => (0.6, 0.0, 1),
+				};
+				if b == 24 {
+					assert_eq!(new.vs[0].active, 1, "the voice still sounds");
+					c.pitch += step;
+					c.timbre = 0.5;
+				}
+				let mut d = c;
+				d.starts += (b >= 24) as u32;
+				new.process(&[d], &INSTRUMENT_AT_REST, &mut out);
+				same.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+				if b == 24 {
+					let (n, s) = (&new.vs[0], &same.vs[0]);
+					assert_ne!(n.lrng, s.lrng, "+{step}: the life drawn afresh");
+					assert_ne!(n.lpo, s.lpo, "+{step}");
+					assert_ne!(n.ty2, s.ty2, "+{step}: the timbre smoother set to the new note's");
+				}
+			}
+		}
 	}
 }
