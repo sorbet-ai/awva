@@ -52,14 +52,17 @@ echo "::group::dependencies"
 ./fetch_deps.sh --validators
 echo "::endgroup::"
 
-echo "::group::the plugin in Rust (rustfmt, clippy, its tests and awva-host's)"
+echo "::group::the plugin in Rust (rustfmt, clippy, its tests and awva-host's and awva-param's)"
 (
   cd plugins # (its .cargo/config.toml: the static C runtime on Windows, as CMakeLists.txt builds it)
   rustup toolchain install # (the pinned one, rust-toolchain.toml)
   cargo --version
   cargo fmt --all --check
-  cargo clippy -p awva-host -p awva-plugin --all-targets --locked -j "$jobs" -- -D warnings
-  cargo test -p awva-host -p awva-plugin --locked -j "$jobs"
+  cargo clippy -p awva-param -p awva-host -p awva-plugin --all-targets --locked -j "$jobs" -- -D warnings
+  cargo test -p awva-param -p awva-host -p awva-plugin --locked -j "$jobs"
+  # awva-param stands alone (a host that only shows parameters builds nothing else)
+  deps="$(cargo tree -p awva-param -e normal --locked --prefix none)"
+  [ "$(grep -c . <<< "$deps")" = 1 ] || { echo "awva-param has dependencies: $deps" >&2; exit 1; }
   # awva-host's examples, run as a stranger runs them (only the public API): a note to a WAV file;
   # the effects, the reverb's tail louder with more of its mix
   wav="$(mktemp -d)/note.wav"

@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 Sorbet AI
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "awva-param"
+description = "a parameter as people see it, the same in every host (the app, the plugins' editor, a DAW through CLAP, Striso Live): its label, its value as text and back, where its ribbon starts; no dependencies"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true

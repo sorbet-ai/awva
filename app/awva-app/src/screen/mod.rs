@@ -12,7 +12,7 @@ mod header;
 mod menu;
 mod settings;
 
-use awva_core::awva_host::param;
+use awva_param as param;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;

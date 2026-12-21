@@ -17,7 +17,8 @@ use clack_plugin::utils::Cookie;
 use clap_sys::ext::tail::{CLAP_EXT_TAIL, clap_plugin_tail};
 
 use awva_host::abi::{NSC_PARAM_CONTINUOUS, NSC_PARAM_TOGGLE, NscParam};
-use awva_host::{fx, param, text};
+use awva_host::{fx, text};
+use awva_param as param;
 
 use crate::AwvaPlugin;
 use crate::plugin::{MONO_ID, MainThread};

@@ -23,6 +23,7 @@ serde_json.workspace = true
 awva-core = { path = "../core" }
 awva-desktop.workspace = true
 awva-icons = { workspace = true, features = ["gpui"] }
+awva-param.workspace = true
 image.workspace = true
 
 # macOS: the shaders compiled when the renderer starts (no Xcode needed to build, only its command

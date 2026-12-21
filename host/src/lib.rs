@@ -38,7 +38,6 @@ pub mod instance;
 pub mod library;
 pub mod load;
 pub mod offline;
-pub mod param;
 pub mod player;
 pub mod ring;
 pub mod safety;

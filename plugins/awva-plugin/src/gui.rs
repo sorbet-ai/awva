@@ -12,7 +12,7 @@ use clack_plugin::prelude::*;
 use clap_sys::events::{CLAP_EVENT_PARAM_GESTURE_BEGIN, CLAP_EVENT_PARAM_GESTURE_END, CLAP_EVENT_PARAM_VALUE};
 
 use awva_host::Component;
-use awva_host::param::settle;
+use awva_param::settle;
 
 use crate::editor::window::{EditorWindow, PIXELS, Scale};
 use crate::plugin::{MONO_ID, MainThread, Shared};

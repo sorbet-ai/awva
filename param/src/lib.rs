@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A parameter as people see it, in the app's screen and the plugins' editor alike (app/DESIGN.md):
 //! its name as a label, its value as text, where its ribbon starts and how far it goes.
-use awva_component::abi::{NSC_PARAM_CONTINUOUS, NSC_PARAM_TOGGLE};
+//! A crate of its own with no dependencies: a host that shows parameters needs no component host
+//! (awva-host, its build) for it.
+
+/// A parameter's kinds, nsc.h's `nsc_param_kind` (awva-host's tests hold them to the ABI's).
+pub const NSC_PARAM_CONTINUOUS: i32 = 0;
+pub const NSC_PARAM_STEPS: i32 = 1;
+pub const NSC_PARAM_TOGGLE: i32 = 2;
 
 /// a parameter's name as it is shown: `_` as a space
 pub fn label(name: &str) -> String {
@@ -73,7 +79,7 @@ mod tests {
 
 	#[test]
 	fn values_as_text() {
-		let (c, steps, toggle) = (NSC_PARAM_CONTINUOUS, awva_component::abi::NSC_PARAM_STEPS, NSC_PARAM_TOGGLE);
+		let (c, steps, toggle) = (NSC_PARAM_CONTINUOUS, NSC_PARAM_STEPS, NSC_PARAM_TOGGLE);
 		for (v, min, max, kind, text) in [
 			// a continuous one: the precision its range needs
 			(440.4, 20.0, 20000.0, c, "440"),

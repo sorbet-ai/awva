@@ -14,6 +14,7 @@ test = true
 [dependencies]
 awva-component.workspace = true
 awva-host.workspace = true
+awva-param.workspace = true
 awva-desktop.workspace = true
 awva-icons.workspace = true
 clack-plugin = "=0.2.0"

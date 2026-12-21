@@ -562,6 +562,7 @@ dependencies = [
  "awva-core",
  "awva-desktop",
  "awva-icons",
+ "awva-param",
  "gpui",
  "gpui_platform",
  "image",
@@ -651,6 +652,7 @@ dependencies = [
  "awva-component",
  "awva-fx",
  "awva-package",
+ "awva-param",
  "awva-va",
  "serde_json",
 ]
@@ -678,6 +680,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "awva-param"
+version = "0.2.0"
+
+[[package]]
 name = "awva-plugin"
 version = "0.2.0"
 dependencies = [
@@ -691,6 +697,7 @@ dependencies = [
  "awva-host",
  "awva-icons",
  "awva-modal",
+ "awva-param",
  "awva-reed",
  "awva-sine",
  "awva-va",

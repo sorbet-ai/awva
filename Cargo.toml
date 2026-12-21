@@ -24,7 +24,7 @@
 #   app/awva-gen           the design tokens and the parameters' icons, generated from their one source
 [workspace]
 resolver = "3"
-members = ["host", "plugins/awva-plugin", "app/awva-app", "app/desktop", "app/icons", "app/awva-gen", "app/core", "app/core/ioquay-sys"]
+members = ["host", "param", "plugins/awva-plugin", "app/awva-app", "app/desktop", "app/icons", "app/awva-gen", "app/core", "app/core/ioquay-sys"]
 exclude = ["rust"]
 
 [workspace.package]
@@ -38,6 +38,7 @@ awva-component = { path = "rust/awva-component" }
 awva-package = { path = "rust/awva-package" }
 awva-fx = { path = "rust/awva-fx" }
 awva-host = { path = "host" }
+awva-param = { path = "param" }
 awva-desktop = { path = "app/desktop" }
 awva-icons = { path = "app/icons" }
 clap-sys = "=0.5.0"

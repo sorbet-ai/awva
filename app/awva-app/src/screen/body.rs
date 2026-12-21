@@ -6,8 +6,8 @@
 // the effects (the master effects after the engine, the board's): their heroes (the reverb's and
 // the delay's levels) and "Every effect", their grouped slider rows.
 use awva_core::awva_host::abi::NSC_PARAM_TOGGLE;
-use awva_core::awva_host::param;
 use awva_icons::pen;
+use awva_param as param;
 use gpui::prelude::*;
 use gpui::{AnyElement, ElementId, SharedString, Window, div, px};
 

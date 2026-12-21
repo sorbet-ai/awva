@@ -6,8 +6,8 @@
 // parameter's ribbon and the level. Every control is in the Tab order (the order they are drawn
 // in): Enter or Space presses it, the arrow keys turn it (Shift: fine), Home and End go to the
 // ends, Delete to the default. The control with the focus wears a 1.5 px sage ring 2 px outside it.
-use awva_core::awva_host::param;
 use awva_icons::pen::{self, Pen};
+use awva_param as param;
 use gpui::prelude::*;
 use gpui::{
 	AnyElement, App, Bounds, CursorStyle, DispatchPhase, Div, ElementId, HitboxBehavior, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,

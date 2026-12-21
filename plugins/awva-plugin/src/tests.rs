@@ -414,7 +414,7 @@ pub fn param(name: &str) -> (usize, u32) {
 #[test]
 fn values_as_text_are_the_hosts() {
 	use awva_host::abi::NSC_PARAM_TOGGLE;
-	use awva_host::param::format_value;
+	use awva_param::format_value;
 	let p = Plug::new();
 	let mono = crate::plugin::MONO_ID;
 	assert_eq!((p.text(mono, 1.0).as_deref(), p.text(mono, 0.0).as_deref()), (Some("on"), Some("off")));

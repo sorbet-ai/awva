@@ -21,8 +21,8 @@ use std::f32::consts::PI;
 use awva_desktop::design::tokens::{self as t, Colors, TypeToken};
 use awva_host::abi::NSC_PARAM_TOGGLE;
 use awva_host::abi::{NSC_PARAM_CONTINUOUS, NscParam};
-use awva_host::param::{self, label};
 use awva_host::{Component, text};
+use awva_param::{self as param, label};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
