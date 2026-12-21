@@ -22,17 +22,23 @@ using real = AWVA_REAL;
 using real = float;
 #endif
 
-// 2^p, for p >= 0 (and small negative p): the exponent bits of a float built directly, with a
-// rational correction of the fraction. The formula and its constants are Paul Mineiro's
-// "fastpow2" (fastapprox, BSD-3-Clause):
+// 2^p for any p, within 7.2e-5 (relative) on [-126, 127] (clamped there; a NaN gives -126): the
+// exponent bits of a float built directly, with a rational correction of the fraction. The formula
+// and its constants are Paul Mineiro's "fastpow2" (fastapprox, BSD-3-Clause), with his floor for
+// p < 0 (his `offset`): the fraction is p - floor(p), in [0, 1). (Before, it was p - trunc(p),
+// wrong for p < 0: +328 cents at -0.5, a jump at -1.) Bit for bit awva-dsp's math.rs fastpow2;
+// for p >= 0 the same as the truncating one.
 //   Copyright (C) 2012 Paul Mineiro. Redistribution and use in source and binary forms, with or
 //   without modification, are permitted provided that the conditions of the BSD 3-Clause licence
 //   are met (the copyright notice, this list of conditions and the disclaimer are retained; the
 //   name of the author is not used to endorse derived products). THE SOFTWARE IS PROVIDED "AS
 //   IS", WITHOUT WARRANTY OF ANY KIND. (PROVENANCE.md has the licence text.)
 [[nodiscard]] static inline float fastpow2(float p) {
-	int whole = p;
-	float frac = p - whole;
+	// p clamped (a NaN to -126), and its floor: the cast goes toward zero
+	p = p >= -126.0f ? (p <= 127.0f ? p : 127.0f) : -126.0f;
+	int whole = static_cast<int>(p);
+	if (static_cast<float>(whole) > p) whole -= 1;
+	const float frac = p - static_cast<float>(whole);
 	union {
 		uint32_t bits;
 		float value;
