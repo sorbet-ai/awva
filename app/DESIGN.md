@@ -84,6 +84,10 @@ draws those two without it.
 - **Slider row** (in "Every parameter"): the parameter's icon (16 px) and name (180 px together), a
   4 px ribbon, the value (64 px, right). Click or drag anywhere on the ribbon; double click for the
   default.
+- **A value as text** (knobs, rows, the editor, a DAW's automation lane: awva-host's
+  `param::format_value`, the only one): a toggle "on" or "off", steps whole, a continuous value to
+  the precision its range needs (a range of 100 or more whole, of 10 one decimal, of 1 two, a
+  smaller one three; whole from 1000 on), never "-0".
 - **Parameter icon**: every parameter leads its name with its icon, the engine's (awva
   `assets/icons`, `docs/icons.md`: a concept, or a concept with a modifier mark over a knockout of the
   background): 14 px under a knob, 16 px in a row, in the name's colour (text2), 1.5 lines on the

@@ -16,8 +16,8 @@ use clack_plugin::prelude::*;
 use clack_plugin::utils::Cookie;
 use clap_sys::ext::tail::{CLAP_EXT_TAIL, clap_plugin_tail};
 
-use awva_host::abi::{NSC_PARAM_CONTINUOUS, NscGlobals, NscVoice};
-use awva_host::{fx, text};
+use awva_host::abi::{NSC_PARAM_CONTINUOUS, NSC_PARAM_TOGGLE, NscGlobals, NscParam, NscVoice};
+use awva_host::{fx, param, text};
 
 use crate::AwvaPlugin;
 use crate::plugin::{MONO_ID, MainThread};
@@ -58,31 +58,20 @@ impl PluginNotePortsImpl for MainThread<'_> {
 	}
 }
 
-/// C's "%.<prec>g"
-fn gfmt(v: f64, prec: usize) -> String {
-	if v == 0.0 || !v.is_finite() {
-		return if v == 0.0 { if v.is_sign_negative() { "-0".into() } else { "0".into() } } else { format!("{v}") };
+impl MainThread<'_> {
+	/// a parameter's range and kind by its id (mono a toggle, then the master effects' and the
+	/// component's); None for an unknown id
+	fn range(&self, id: ClapId) -> Option<(f64, f64, i32)> {
+		let s = self.shared;
+		let of = |p: &NscParam| (p.min as f64, p.max as f64, p.kind);
+		if id.get() == MONO_ID {
+			return Some((0.0, 1.0, NSC_PARAM_TOGGLE));
+		}
+		match fx::index_of(id.get()) {
+			Some(k) => Some(of(&fx::params()[k])),
+			None => Some(of(&s.c().params()[s.index_of(id.get())?])),
+		}
 	}
-	let p = prec.max(1);
-	let e = format!("{v:.*e}", p - 1); // the significant digits, rounded, and their exponent
-	let (m, x) = e.split_once('e').unwrap_or((&e, "0"));
-	let x: i32 = x.parse().unwrap_or(0);
-	let strip = |s: String| if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s };
-	if x >= -4 && x < p as i32 {
-		strip(format!("{v:.*}", (p as i32 - 1 - x) as usize))
-	} else {
-		format!("{}e{}{:02}", strip(m.to_string()), if x < 0 { '-' } else { '+' }, x.abs())
-	}
-}
-/// C's "%.4g": a value as a host shows it (four digits: an automation lane's text reads back close)
-fn g4(v: f64) -> String {
-	gfmt(v, 4)
-}
-
-/// C's strtod on a parameter's text: the longest start that is a number
-fn strtod(t: &str) -> Option<f64> {
-	let t = t.trim_start();
-	(1..=t.len()).rev().filter(|&n| t.is_char_boundary(n)).find_map(|n| t[..n].parse::<f64>().ok().filter(|v| v.is_finite()))
 }
 
 impl PluginMainThreadParams for MainThread<'_> {
@@ -147,26 +136,12 @@ impl PluginMainThreadParams for MainThread<'_> {
 	}
 	fn value_to_text(&self, id: ClapId, v: f64, w: &mut ParamDisplayWriter) -> std::fmt::Result {
 		use std::fmt::Write;
-		let s = self.shared;
-		if id.get() == MONO_ID {
-			return w.write_str(if v >= 0.5 { "on" } else { "off" });
-		}
-		let kind = match fx::index_of(id.get()) {
-			Some(k) => fx::params()[k].kind,
-			None => s.c().params()[s.index_of(id.get()).ok_or(std::fmt::Error)?].kind,
-		};
-		if kind != NSC_PARAM_CONTINUOUS { write!(w, "{}", v.round() as i64) } else { w.write_str(&g4(v)) }
+		let (min, max, kind) = self.range(id).ok_or(std::fmt::Error)?;
+		w.write_str(&param::format_value(v, min, max, kind))
 	}
 	fn text_to_value(&self, id: ClapId, t: &CStr) -> Option<f64> {
-		let t = t.to_str().ok()?;
-		if id.get() == MONO_ID {
-			if t == "on" || t == "off" {
-				return Some(if t == "on" { 1.0 } else { 0.0 });
-			}
-		} else if self.shared.index_of(id.get()).is_none() && fx::index_of(id.get()).is_none() {
-			return None;
-		}
-		strtod(t)
+		let (_, _, kind) = self.range(id)?;
+		param::parse_value(t.to_str().ok()?, kind)
 	}
 	fn flush(&self, input: &InputEvents, output: &mut OutputEvents) {
 		// (inactive: the main thread, which has what plays)
@@ -298,30 +273,4 @@ struct VoiceSourceRaw {
 // SAFETY: the C struct of the extension, its function this module's
 unsafe impl ExtensionImplementation<AwvaPlugin> for VoiceControls {
 	const IMPLEMENTATION: RawExtensionImplementation = RawExtensionImplementation::new(&VoiceControlsRaw { set_source: Some(set_source) });
-}
-
-#[cfg(test)]
-mod tests {
-	use super::g4;
-
-	#[test]
-	fn g4_is_cs_percent_point_4g() {
-		for (v, s) in [
-			(0.0, "0"),
-			(1.0, "1"),
-			(0.5, "0.5"),
-			(0.123456, "0.1235"),
-			(12.5, "12.5"),
-			(1234.5, "1234"),
-			(12345.0, "1.234e+04"),
-			(99999.0, "1e+05"),
-			(0.0001, "0.0001"),
-			(0.00001234, "1.234e-05"),
-			(-2.5, "-2.5"),
-			(9.99995, "10"),
-			(120.0, "120"),
-		] {
-			assert_eq!(g4(v), s, "{v}");
-		}
-	}
 }

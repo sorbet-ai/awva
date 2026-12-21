@@ -323,6 +323,23 @@ impl Plug {
 		assert!(unsafe { (params.get_value.expect("get_value"))(self.p, id, &mut v) }, "a value for {id}");
 		v
 	}
+	/// a value as the plugin writes it for the host (value_to_text); None: refused
+	pub fn text(&self, id: u32, v: f64) -> Option<String> {
+		let params: &clap_plugin_params = self.ext(CLAP_EXT_PARAMS);
+		let mut buf = [0 as c_char; 64];
+		// SAFETY: the extension's call, into a buffer of its size
+		let ok = unsafe { (params.value_to_text.expect("value_to_text"))(self.p, id, v, buf.as_mut_ptr(), buf.len() as u32) };
+		// SAFETY: the plugin wrote a C string into it
+		ok.then(|| unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().expect("UTF-8").to_string())
+	}
+	/// a value from its text (text_to_value); None: refused
+	pub fn value_of(&self, id: u32, t: &str) -> Option<f64> {
+		let params: &clap_plugin_params = self.ext(CLAP_EXT_PARAMS);
+		let t = std::ffi::CString::new(t).expect("a C string");
+		let mut v = f64::NAN;
+		// SAFETY: the extension's call
+		unsafe { (params.text_to_value.expect("text_to_value"))(self.p, id, t.as_ptr(), &mut v) }.then_some(v)
+	}
 	pub fn save(&self) -> Vec<u8> {
 		let st: &clap_plugin_state = self.ext(CLAP_EXT_STATE);
 		let mut bytes: Vec<u8> = Vec::new();
@@ -391,6 +408,29 @@ pub fn param(name: &str) -> (usize, u32) {
 	let c = va();
 	let k = c.param_named(name).expect("a va parameter");
 	(k, c.params()[k].id)
+}
+
+/// a host's text for a value is awva-host's (param::format_value), and reads back
+#[test]
+fn values_as_text_are_the_hosts() {
+	use awva_host::abi::NSC_PARAM_TOGGLE;
+	use awva_host::param::format_value;
+	let p = Plug::new();
+	let mono = crate::plugin::MONO_ID;
+	assert_eq!((p.text(mono, 1.0).as_deref(), p.text(mono, 0.0).as_deref()), (Some("on"), Some("off")));
+	assert_eq!((p.value_of(mono, "on"), p.value_of(mono, "off")), (Some(1.0), Some(0.0)));
+	let fx = awva_host::fx::params().iter().enumerate().map(|(k, q)| (awva_host::fx::id(k), q));
+	for (id, q) in va().params().iter().map(|q| (q.id, q)).chain(fx) {
+		let (min, max) = (q.min as f64, q.max as f64);
+		for v in [min, q.def as f64, max, -0.0001] {
+			let t = p.text(id, v).expect("a text");
+			assert_eq!(t, format_value(v, min, max, q.kind), "parameter {id} at {v}");
+			let back = p.value_of(id, &t).expect("read back");
+			assert_eq!(format_value(back, min, max, q.kind), t, "parameter {id}: {t} reads back as {back}");
+			assert!(q.kind != NSC_PARAM_TOGGLE || t == "on" || t == "off");
+		}
+	}
+	assert_eq!((p.text(999_999, 0.5), p.value_of(999_999, "0.5")), (None, None), "no such parameter");
 }
 
 #[test]
