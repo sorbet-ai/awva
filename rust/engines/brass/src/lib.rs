@@ -76,8 +76,8 @@
 
 use awva_component::conformance::{Conformance, RateTolerance};
 use awva_component::dsp::{
-	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoiseStep, NoteControls, ParamDesc, ParamKind, ParamText,
-	SvfCoef, delay_len, delay_max, input,
+	BLOCK, DELAY_RATE, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoiseStep, NoteControls, ParamDesc, ParamKind,
+	ParamText, SvfCoef, delay_len, input,
 	math::{self, fmax, fmin},
 	max_hz, r48, step48, svf_from_g, svf_pade, svf_tick,
 };
@@ -99,9 +99,21 @@ const NCTRL: usize = BLOCK / CTRL;
 const NCV: usize = 10;
 const _: () = assert!(BLOCK.is_multiple_of(CTRL), "CTRL must divide BLOCK");
 /// each half of the bore loop as made at 48 kHz (period <= ~2040 samples, MIDI >= 19.5); its
-/// memory (delay_len), and the longest half at a rate (delay_max: the same time, within it)
+/// memory, and the longest half at a rate (bore_max: the same time, within it)
 const BLEN48: usize = 1024;
-const BLEN: usize = delay_len(BLEN48);
+/// The highest rate the bore holds its longest half at: 192 kHz on a PC (every note at every
+/// rate: 320 KB for 10 voices, within an embedded host's other RAM, awva_sdk's example profile
+/// 512 KB), more than the other engines' delay lines (DELAY_RATE: 96 kHz) as the bore is in the
+/// bulk region, not the fast RAM's stream region; a board module's 48 kHz (DELAY_RATE), its memory
+/// the board's (80 KB)
+const BORE_RATE: i32 = if DELAY_RATE == 48_000 { 48_000 } else { 192_000 };
+const BLEN: usize = BLEN48 * (BORE_RATE / 48_000) as usize;
+const _: () = assert!(BLEN.is_power_of_two() && BLEN >= delay_len(BLEN48));
+/// the longest bore half, less margin, at the rate x48 times 48 kHz: the same time as at 48 kHz,
+/// within the memory (delay_max's rule at BORE_RATE)
+fn bore_max(margin: usize, x48: f32) -> f32 {
+	fmin((BLEN48 - margin) as f32 * x48, (BLEN - margin) as f32)
+}
 const BMASK: u32 = BLEN as u32 - 1;
 const DMAX: f32 = (BLEN - 3) as f32;
 /// second steepening stage buffer
@@ -123,7 +135,7 @@ const NUM_PRESETS: usize = presets::COUNT;
 /// the preset after init()
 const DEFAULT_PRESET: usize = 0;
 
-/// The bore delay lines, 16 KB a voice (8 KB in a board module): the bulk region the host gives the
+/// The bore delay lines, 32 KB a voice (8 KB in a board module): the bulk region the host gives the
 /// engine
 #[repr(C)]
 pub struct BulkMemory {
@@ -401,7 +413,8 @@ struct VoiceState {
 	lrng: u32,
 	/// the growl's voice
 	gv: growl::Voice,
-	note_prev: f32,
+	/// the host's count of the notes started on the voice (NoteControls::starts) at the last block
+	starts: u32,
 	/// release speed latch
 	vneg: f32,
 	/// delay line write index
@@ -461,7 +474,7 @@ const VOICE_ZERO: VoiceState = VoiceState {
 	lnz: 0.0,
 	lrng: 0,
 	gv: growl::VOICE_ZERO,
-	note_prev: 0.0,
+	starts: 0,
 	vneg: 0.0,
 	w: 0,
 	ds: 0.0,
@@ -918,7 +931,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 	let mut start = false;
 	if s.active == 0 {
 		if !held && vplev <= 0.0 {
-			s.note_prev = note;
+			s.starts = cc.starts; // (a silent voice follows the count: it wakes as a new note)
 			return;
 		}
 		s.active = 1;
@@ -926,15 +939,18 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 	}
 
 	// ---- block rate -------------------------------------------------------------------------
-	let jump = start || (note - s.note_prev).abs() >= 1.0; // a new note
-	if jump && !start && held {
+	// a new note: the voice starts, or the host's count of the notes started on it moved
+	// (NoteControls::starts), also at the same pitch or while it still sounds; a pitch that jumps
+	// without it is the same note slid or bent
+	let new_note = start || cc.starts != s.starts;
+	s.starts = cc.starts;
+	if new_note && !start && held {
 		s.acc = fmax(s.acc, pp[SLUR]); // legato change: a small articulation
 	}
-	if jump {
+	if new_note {
 		s.vib_env = 0.0;
 		s.vneg = 0.0;
 	}
-	s.note_prev = note;
 	// life (micro-randomness): every note draws its own small offsets; the flicker noises are
 	// one-pole filtered uniform noise of unit spread (~10 ms and ~300 ms pitch, ~120 ms level, ~80 ms
 	// brightness, ~50 ms breath noise). Off (life 0): the voice as without it.
@@ -942,7 +958,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 	let life_on = life > 0.0;
 	let (mut l_cents, mut l_oct, mut l_lv, mut l_nz) = (0.0f32, 0.0f32, 1.0f32, 1.0f32);
 	if life_on {
-		if jump {
+		if new_note {
 			s.lpo = 3.0 * block_noise(&mut s.lrng); // cents
 			s.lbo = 0.2 * block_noise(&mut s.lrng); // octaves
 			s.lac = 1.0 + 0.2 * block_noise(&mut s.lrng);
@@ -1002,7 +1018,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 			wander: pp[GROWL_WANDER],
 			attack: pp[GROWL_ATTACK],
 		};
-		growl::block(&mut s.gv, &gp, pres, held, jump, vplev, 0.0, note_freq(note), e.sr, 1.0, &mut b.hum[..])
+		growl::block(&mut s.gv, &gp, pres, held, new_note, vplev, 0.0, note_freq(note), e.sr, 1.0, &mut b.hum[..])
 	};
 
 	// pitches: the bore follows the note; the lips add scoop, jitter and buzz on top
@@ -1025,7 +1041,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 	let n2 = nloop - 0.8 * pp[SCOOP] * s.sc + 0.01 * pp[JITTER] * s.jn2 + pp[BLAT] * acc0 * acc0 * s.bn + half_det;
 	let f2r = fmin(note_freq(n2), fmax_);
 	let inc2 = (f2r * e.ph_scale) as u32 | 1;
-	if jump || s.inc == 0 {
+	if new_note || s.inc == 0 {
 		s.inc = inc1;
 		s.inc2 = inc2;
 	}
@@ -1049,7 +1065,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 	let dtot = fmax(p0 - lag * p0 * 0.159154943, 2.0);
 	let mut g = exp2s(-1.442695 * p0 / (fmax(pp[BORE_T], 0.002) * e.sr));
 	// no resonance where the bore's halves can't hold the period (below MIDI ~19.5 at 48 kHz)
-	let dcap = delay_max(BLEN48, 24, e.x48);
+	let dcap = bore_max(24, e.x48);
 	g = fmin(g, 0.95) * fmin(fmax((2040.0 * (dcap / 1000.0) - p0) * (0.01 / e.x48), 0.0), 1.0);
 	let geff = g * lpmag;
 	let d1t = fmin(fmax(0.5 * dtot, 0.5), dcap);
@@ -1359,7 +1375,6 @@ impl Brass {
 			s.flut_ph -= s.flut_ph as i32 as f32;
 			s.lrng = 0x1656_67B1u32.wrapping_mul(v as u32 + 7).wrapping_add(4242);
 			growl::init(&mut s.gv, v as u32 + 5);
-			s.note_prev = 69.0;
 			s.active = 0;
 		}
 		let nv = self.nvoices;
@@ -1629,6 +1644,9 @@ mod tests {
 					c.timbre = -1.0 + 2.0 * u.min(1.0);
 					c.velocity = 0.8;
 					c.gate = on as u8;
+					if on && b == 0 {
+						c.starts = c.starts.wrapping_add(1); // (a new note)
+					}
 				}
 				g.motion.accel_g = (k % 3) as f32 * 1.2; // (shake: the flutter tongue)
 				e.process(&vc, &g, &mut out);
@@ -1695,6 +1713,53 @@ mod tests {
 		for rate in [11025, 22050, 44100, 96000, 192000] {
 			let t = tau(rate);
 			assert!((t / t48 - 1.0).abs() < 0.02, "{rate} Hz: {t} s against {t48} s");
+		}
+	}
+
+	/// A new note is the host's count of the notes started on the voice moving
+	/// (NoteControls::starts), never the pitch: a held note slid two semitones a block, up an octave
+	/// and back, keeps its vibrato's delay and its life's draws, as a slower slide does; a new note
+	/// half a semitone from a ringing one, or at its pitch, starts afresh (the vibrato's delay again,
+	/// the life redrawn, the slur's articulation).
+	#[test]
+	fn a_new_note_is_the_count_not_the_pitch() {
+		for preset in 0..NUM_PRESETS as i32 {
+			let (mut e, mut bulk) = engine();
+			e.init(core::ptr::null_mut(), &mut *bulk, 48000, 1);
+			e.set_preset(preset);
+			(e.p[LIFE], e.ps[LIFE], e.p[SLUR], e.ps[SLUR]) = (1.0, 1.0, 0.5, 0.5);
+			let mut c = NOTE_AT_REST;
+			(c.pitch, c.velocity, c.gate, c.starts, c.pressure, c.pressure_rate) = (50.0, 0.7, 1, 1, 0.7, 0.5);
+			let mut out = [0.0f32; BLOCK];
+			let mut block = |e: &mut Brass, c: &mut NoteControls| {
+				e.process(&[*c], &INSTRUMENT_AT_REST, &mut out);
+				c.pressure_rate = 0.0;
+				let s = &e.vs[0];
+				(s.vib_env, s.acc, [s.lbo, s.lac, s.lat, s.ltn])
+			};
+			for _ in 0..300 {
+				block(&mut e, &mut c);
+			}
+			let (mut env, _, draws) = block(&mut e, &mut c);
+			for k in 0..24 {
+				c.pitch += if k < 12 { 2.0 } else { -2.0 };
+				let (v, _, d) = block(&mut e, &mut c);
+				assert!(v > env || v == 1.0, "preset {preset}: the slide's block {k} started a new note (vibrato delay {v} after {env})");
+				assert_eq!(d, draws, "preset {preset}: the slide's block {k} redrew the life");
+				env = v;
+			}
+			let mut prev = draws;
+			for pitch in [50.5, 50.5] {
+				for _ in 0..200 {
+					block(&mut e, &mut c); // (the last articulation over)
+				}
+				(c.pitch, c.starts) = (pitch, c.starts.wrapping_add(1));
+				let (v, acc, d) = block(&mut e, &mut c);
+				assert!(v <= 1.6 * e.block_dt * 1.001, "preset {preset}: a new note at {pitch} kept the vibrato's delay {v}");
+				assert!(acc >= 0.4, "preset {preset}: a new note at {pitch}, held: no slur articulation ({acc})");
+				assert_ne!(d, prev, "preset {preset}: a new note at {pitch} kept the life's draws");
+				prev = d;
+			}
 		}
 	}
 }

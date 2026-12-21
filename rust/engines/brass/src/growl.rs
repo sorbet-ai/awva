@@ -232,7 +232,7 @@ fn note(g: &mut Voice, p: &Params, f0: f32, strike: f32, legato: bool) {
 }
 
 /// One block: the multipliers on the drive into m; false (m untouched) when the voice is silent.
-/// p: the breath (key) pressure, held: the note is held, jump: the note changed (a slur when held),
+/// p: the breath (key) pressure, held: the note is held, new_note: a new note (a slur when held),
 /// strike: the attack's strength (0 .. 1), shake: adds to the pressure law (the engine's motion, 0
 /// none), f0: the note (Hz), sr: the rate, scale: the engine's depth (the brass engine's lips: 1).
 #[allow(clippy::too_many_arguments)]
@@ -241,7 +241,7 @@ pub fn block(
 	pp: &Params,
 	p: f32,
 	held: bool,
-	jump: bool,
+	new_note: bool,
 	strike: f32,
 	shake: f32,
 	f0: f32,
@@ -251,7 +251,7 @@ pub fn block(
 ) -> bool {
 	if held && g.held_prev == 0 {
 		note(g, pp, f0, strike, false);
-	} else if held && jump {
+	} else if held && new_note {
 		note(g, pp, f0, strike, true);
 	}
 	g.held_prev = held as i32;

@@ -226,13 +226,26 @@ fn period(x: &[f32], lo: usize, hi: usize) -> f32 {
 	(lo - 1 + best) as f32 + if d != 0.0 { (0.5 * (a - c) / d) as f32 } else { 0.0 }
 }
 
-/// the low notes keep their pitch at the high rates: every preset's notes 28 and 33 at 96 kHz and
-/// 33 at 192 kHz (where the delay lines reach down to about note 30: awva_dsp::DELAY_RATE), held,
-/// within 10 cents of 48 kHz where 48 kHz plays them (within 50 cents of the note: a preset's range
-/// may not reach so low), as a delay line sized for 48 kHz did not
-fn low_notes_hold_their_pitch(c: Component) {
+/// the lowest note an engine holds at 192 kHz, where it doesn't hold every note: bowed's strings
+/// are in the stream region (fast RAM), made for 96 kHz (awva_dsp::DELAY_RATE: 200 KB for 10
+/// voices); at 192 kHz they hold a loop of 4088 samples, note 30.3, and the double bass's notes 28
+/// to 30 play sharp (28: +227 cents). Every note at 192 kHz would take 400 KB, over the example
+/// profile's 256 KB of fast RAM (awva_sdk::contract::profile), for every host at every rate.
+fn lowest_at_192_khz(engine: &str) -> f32 {
+	if engine == "bowed" { 31.0 } else { 0.0 }
+}
+
+/// the low notes keep their pitch at the high rates: every preset's notes 28 and 33 (and the
+/// engine's lowest_at_192_khz) at 96 and 192 kHz (at 192 kHz from lowest_at_192_khz), held, within
+/// 10 cents of 48 kHz where 48 kHz plays them (within 50 cents of the note: a preset's range may not
+/// reach so low), as a delay line sized for 48 kHz did not
+fn low_notes_hold_their_pitch(c: Component, engine: &str) {
+	let lowest = lowest_at_192_khz(engine);
 	for p in presets(c) {
-		for note in [28.0f32, 33.0] {
+		for note in [28.0f32, 33.0, lowest] {
+			if note == 0.0 {
+				continue;
+			}
 			let nominal = 48000.0 / (440.0 * 2f32.powf((note - 69.0) / 12.0)); // the period at 48 kHz
 			let at = |rate: i32| {
 				let x = chord(c, rate, p, &[note], 0.6);
@@ -244,7 +257,7 @@ fn low_notes_hold_their_pitch(c: Component) {
 			if (1200.0 * (nominal / p48).log2()).abs() > 50.0 {
 				continue;
 			}
-			for rate in if note < 33.0 { &[96000][..] } else { &[96000, 192000][..] } {
+			for rate in if note < lowest_at_192_khz(engine) { &[96000][..] } else { &[96000, 192000][..] } {
 				let pr = at(*rate).unwrap_or(0.0);
 				let cents = 1200.0 * (p48 / pr).log2();
 				assert!(cents.abs() < 10.0, "preset {p}, note {note} at {rate} Hz: {cents:.1} cents from 48 kHz");
@@ -272,7 +285,7 @@ macro_rules! engines {
 		mod low_notes_hold_their_pitch {
 			$(#[test]
 			fn $name() {
-				super::low_notes_hold_their_pitch(super::embedded(&$embedded));
+				super::low_notes_hold_their_pitch(super::embedded(&$embedded), stringify!($name));
 			})*
 		}
 	};
