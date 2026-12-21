@@ -68,9 +68,7 @@ impl Engine {
 		let e = &mut self.inst;
 		self.blocks.play(l, r, |_, _, events, out| {
 			e.process(events, out);
-			// (the notes have no ids: the ones handed back are dropped)
-			let mut ids = [0i32; 32];
-			while e.ended(&mut ids) == ids.len() {}
+			e.ended_all(|_| {}); // (the notes have no ids: the ones handed back are dropped)
 			effects.sync(values);
 			effects.process(out);
 		});

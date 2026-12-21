@@ -258,10 +258,30 @@ impl Instance {
 			out[1] = out[0];
 		}
 	}
-	/// the note ids the component handed back since the last call, into ids: how many
+	/// the note ids the component handed back since the last call, into ids: how many (at most
+	/// ids.len(), whatever the component answers)
 	pub fn ended(&mut self, ids: &mut [i32]) -> usize {
 		// SAFETY: an initialized instance; ids.len() places
-		unsafe { (self.c().table().ended)(self.s(), ids.as_mut_ptr(), ids.len() as i32) }.max(0) as usize
+		let n = unsafe { (self.c().table().ended)(self.s(), ids.as_mut_ptr(), ids.len() as i32) };
+		(n.max(0) as usize).min(ids.len())
+	}
+	/// every note id the component hands back since the last process(), to each: ended() again
+	/// while it fills the list (nsc.h), but no more ids than a process() can end (2 max_events +
+	/// max_note_ids, the component's ENDED), so a component that always fills it can't hang the
+	/// audio thread
+	pub fn ended_all(&mut self, mut each: impl FnMut(i32)) {
+		let d = self.c().desc();
+		let most = 2 * d.max_events.max(0) as usize + d.max_note_ids.max(0) as usize;
+		let mut ids = [0i32; 32];
+		let mut seen = 0;
+		loop {
+			let got = self.ended(&mut ids);
+			ids[..got].iter().for_each(|&id| each(id));
+			seen += got;
+			if got < ids.len() || seen >= most {
+				return;
+			}
+		}
 	}
 	/// a factory preset (one out of range: refused by the component)
 	pub fn set_preset(&mut self, i: i32) {

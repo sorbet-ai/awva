@@ -80,21 +80,14 @@ pub struct Audio<'a> {
 /// the notes the component handed back since the last block: their NOTE_END, at frame t of the call
 fn ended_notes(inst: &mut Instance, notes: &mut [Note; NOTES], t: u32, out: &mut Option<&mut OutputEvents>) {
 	use clack_plugin::events::event_types::NoteEndEvent;
-	let mut ids = [0i32; 32];
-	loop {
-		let got = inst.ended(&mut ids);
-		for &id in &ids[..got] {
-			for n in notes.iter_mut().filter(|n| n.used && n.token == id) {
-				if let Some(out) = out {
-					let _ = out.try_push(NoteEndEvent::new(t, Pckn::from_raw(n.port, n.channel, n.key, n.id)));
-				}
-				*n = FREE;
+	inst.ended_all(|id| {
+		for n in notes.iter_mut().filter(|n| n.used && n.token == id) {
+			if let Some(out) = out {
+				let _ = out.try_push(NoteEndEvent::new(t, Pckn::from_raw(n.port, n.channel, n.key, n.id)));
 			}
+			*n = FREE;
 		}
-		if got < ids.len() {
-			return;
-		}
-	}
+	});
 }
 
 /// A process call as the audio thread plays it: the host's events and buffers, and how far it got

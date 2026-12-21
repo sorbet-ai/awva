@@ -109,3 +109,30 @@ fn midi_2_plays_as_its_midi_1_counterpart_and_a_notes_id_comes_back_when_it_has_
 	});
 	assert_eq!(ended, Some(vec![7]));
 }
+
+/// (final awva-rest 11) a component whose ended() fills the list forever, or answers more than it
+/// was given room for: the host takes no more than the list, and no more ids than a process() can
+/// end, so the audio thread neither panics nor hangs
+#[test]
+fn a_component_that_answers_ended_wrongly_neither_panics_nor_hangs_the_host() {
+	use awva_component::abi::NscComponent;
+	unsafe extern "C" fn always_full(_: *mut std::ffi::c_void, ids: *mut i32, max: i32) -> i32 {
+		// SAFETY: max places (nsc.h)
+		unsafe { std::slice::from_raw_parts_mut(ids, max as usize).fill(7) };
+		max
+	}
+	unsafe extern "C" fn too_many(_: *mut std::ffi::c_void, _: *mut i32, max: i32) -> i32 {
+		max + 100
+	}
+	for bad in [always_full as unsafe extern "C" fn(_, _, _) -> _, too_many] {
+		let table: &'static NscComponent = Box::leak(Box::new(NscComponent { ended: bad, ..awva_va::awva_va_full }));
+		let c = Component::new(table).expect("va's descriptor");
+		let mut inst = Instance::new(c, 48000, 10).expect("va");
+		let mut ids = [0i32; 4];
+		assert!(inst.ended(&mut ids) <= ids.len());
+		let mut n = 0usize;
+		inst.ended_all(|_| n += 1);
+		let d = c.desc();
+		assert!(n <= 2 * d.max_events as usize + d.max_note_ids as usize + 32, "{n} ids");
+	}
+}
