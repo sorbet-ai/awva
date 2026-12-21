@@ -18,8 +18,7 @@
 //! awva_contract (the contract suite on an engine, one check a run: ctest's contract.<engine>.*),
 //! awva_conformance (the conformance checks on a component library), nsc_manifest (a component
 //! library's descriptor as JSON: the packager's input), awva_docs (the engines' reference pages,
-//! docs/), awva_presets (the factory presets as files), awva_defaults (a C++ engine's declared
-//! defaults, measured from its component library).
+//! docs/), awva_presets (the factory presets as files).
 pub mod conformance;
 pub mod contract;
 pub mod engines;

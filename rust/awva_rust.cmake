@@ -11,7 +11,7 @@
 #                        awva-package, docs/packages.md) for this machine; AWVA_PACKAGER its path
 #   awva_programs()      the target awva_programs: awva's programs on the PC (rust/awva-sdk:
 #                        awva_render, awva_controls, awva_contract, awva_conformance, nsc_manifest,
-#                        awva_docs, awva_presets, awva_defaults) for this machine; AWVA_<PROGRAM>
+#                        awva_docs, awva_presets) for this machine; AWVA_<PROGRAM>
 #                        their paths (AWVA_RENDER, ...; nsc_manifest's AWVA_MANIFEST)
 #   awva_contract_tests()  the contract suite on an engine, one ctest per check (below)
 # The libraries are built for the C++ build's target: this PC's, both of a macOS universal build
@@ -131,13 +131,13 @@ function(awva_package_tool)
 endfunction()
 
 # awva's programs on the PC (rust/awva-sdk: awva_render, awva_controls, awva_contract,
-# awva_conformance, nsc_manifest, awva_docs, awva_presets, awva_defaults): the target awva_programs;
+# awva_conformance, nsc_manifest, awva_docs, awva_presets): the target awva_programs;
 # AWVA_<PROGRAM> their paths (AWVA_RENDER, ...; nsc_manifest's AWVA_MANIFEST)
 function(awva_programs)
   if(TARGET awva_programs)
     return()
   endif()
-  set(programs awva_render awva_controls awva_contract awva_conformance awva_docs awva_presets awva_defaults)
+  set(programs awva_render awva_controls awva_contract awva_conformance awva_docs awva_presets)
   _awva_rust_programs(awva_programs awva-sdk "awva's programs (awva-sdk)" ${programs} nsc_manifest)
   foreach(p IN LISTS programs)
     string(TOUPPER "${p}" v)

@@ -11,8 +11,8 @@
 #   awva_cpp_options          awva's C++ flags (-O2, no FMA contraction): a C++ engine's component,
 #                               the tests
 #   awva_programs             awva's programs (rust/awva-sdk: awva_render, awva_controls,
-#                               awva_contract, awva_conformance, nsc_manifest, awva_docs, awva_presets,
-#                               awva_defaults: AWVA_RENDER, ...)
+#                               awva_contract, awva_conformance, nsc_manifest, awva_docs, awva_presets:
+#                               AWVA_RENDER, ...)
 #   awva_performance_files    the scripted performances as controls files (AWVA_PERFORMANCE_DIR)
 #   tests: contract.<name>.*  the contract suite on each engine (awva_contract, docs/conformance.md;
 #                               contract16.<name>.* at 16 voices; contract.<name>.soak: the label
@@ -293,8 +293,8 @@ endif()
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../component" "${CMAKE_CURRENT_BINARY_DIR}/component")
 
 # the C++ path: the tests' own engines in C++ (tests/test_engines.h) as component libraries, made by
-# awva_add_component as an embedded host makes its own (their declared defaults measured,
-# awva_component_defaults; their conformance tables its export awva_conformance()), the suites on
+# awva_add_component as an embedded host makes its own (their declared defaults their tables';
+# their conformance tables its export awva_conformance()), the suites on
 # each: contract.test_plain.* (parameters and their text), contract.test_both.* (two regions,
 # init_writes_memory), conformance.<t>.* (the defaults bit for bit among them)
 foreach(t IN ITEMS test_plain test_both)

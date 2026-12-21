@@ -11,7 +11,6 @@
 
 #include "doctest/doctest.h"
 #include "nsc/shim.h"
-#include "test_engines_defaults.h"
 
 namespace {
 

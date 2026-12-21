@@ -43,6 +43,7 @@ struct ParamDesc {
 	const char* group; // UI group, e.g. "filter"
 	float min, max;
 	ParamKind kind;
+	float def;         // its value after init(): the component's declared default (nsc/shim.h puts it there)
 	const char* label; // for people, e.g. "Cutoff" (NULL with AWVA_PARAM_TEXT 0)
 	const char* hover; // what it does, one or two sentences (NULL with AWVA_PARAM_TEXT 0)
 	const char* icon;  // "concept" or "concept+modifier" (NULL with AWVA_PARAM_TEXT 0)

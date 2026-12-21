@@ -47,8 +47,10 @@ template <int STREAM, int BULK> struct Engine {
 		e.sr = static_cast<float>(sample_rate);
 		e.nvoices = voices < MAX_VOICES ? voices : MAX_VOICES;
 		e.g = awva::instrument_at_rest;
-		e.gain = 1.0f;
-		e.tone = 0.5f;
+		if constexpr (STREAM > 0 || BULK > 0) { // (test_plain's are parameters: the shim's init puts them at their declared defaults)
+			e.gain = 1.0f;
+			e.tone = 0.5f;
+		}
 		for (int v = 0; v < MAX_VOICES; v++) {
 			e.vc[v] = awva::note_at_rest;
 			e.phase[v] = 0.0f;
@@ -89,8 +91,8 @@ using Wide = Engine<512, 4096>;
 using Plain = Engine<0, 0>;
 
 inline constexpr awva::ParamDesc plain_params[] = {
-    {"gain", "level", 0.0f, 2.0f, awva::ParamKind::continuous, AWVA_TEXT(test_plain, gain)},
-    {"tone", "tone", 0.0f, 1.0f, awva::ParamKind::continuous, AWVA_TEXT(test_plain, tone)},
+    {"gain", "level", 0.0f, 2.0f, awva::ParamKind::continuous, 1.0f, AWVA_TEXT(test_plain, gain)},
+    {"tone", "tone", 0.0f, 1.0f, awva::ParamKind::continuous, 0.5f, AWVA_TEXT(test_plain, tone)},
 };
 
 // the traits of each (engine.h, adapter.h)

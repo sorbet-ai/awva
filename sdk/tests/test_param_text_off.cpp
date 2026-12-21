@@ -10,7 +10,7 @@
 
 #include "doctest/doctest.h"
 
-static_assert(sizeof(awva::ParamDesc) == 2 * sizeof(const char*) + 3 * 4 + (sizeof(const char*) == 8 ? 4 : 0) + 3 * sizeof(const char*),
+static_assert(sizeof(awva::ParamDesc) == 2 * sizeof(const char*) + 4 * 4 + 3 * sizeof(const char*),
     "the layout is the same with the text or without it");
 
 template <class E> static void check_no_text() {

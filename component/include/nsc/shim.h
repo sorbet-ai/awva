@@ -18,7 +18,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <limits>
 #include <new>
 
 #include "nsc/nsc.h"
@@ -31,22 +30,8 @@
 #ifndef NSC_VERSION
 #define NSC_VERSION "unknown"
 #endif
-// AWVA_DEFAULTS_MEASURING 1: the library the declared defaults are measured from (awva_defaults,
-// awva_component_defaults in component/CMakeLists.txt), built before they exist: its descriptor's
-// defaults are NaN. Any other build has them compiled in.
-#ifndef AWVA_DEFAULTS_MEASURING
-#define AWVA_DEFAULTS_MEASURING 0
-#endif
 
 namespace nsc {
-
-// the parameters' declared defaults: their values after init() (the engine's first preset),
-// measured at build time by awva_defaults from the engine's measuring library into a header that
-// sets this for the engine to its constant array, and defaults_count_v to how many it holds
-// (num_params; -1: no header; the count, not the pointer, is what's checked: a pointer compared at
-// compile time isn't a constant expression under every compiler's sanitizers)
-template <class E> inline constexpr const float* defaults_v = nullptr;
-template <class E> inline constexpr int defaults_count_v = -1;
 
 namespace dsp = awva;
 
@@ -104,9 +89,17 @@ template <dsp::VoiceEngine E> struct Shim {
 
 	// The descriptor and its tables are constant data, made at compile time (no static is written
 	// at run time, nothing runs before main: the component is plain read-only data and code)
-	static constexpr bool DECLARED = defaults_count_v<E> == NP;
-	static_assert(NP == 0 || DECLARED || (AWVA_DEFAULTS_MEASURING && defaults_count_v<E> == -1),
-	    "the declared defaults (awva_defaults' header: awva_component_defaults) are compiled in, one per parameter");
+	// the parameters' declared defaults (their table's def): init() puts every parameter there, so
+	// they are the values after init() by construction
+	struct Values {
+		float v[NP > 0 ? NP : 1];
+	};
+	static constexpr Values make_defaults() {
+		Values r{};
+		for (int i = 0; i < NP; i++) r.v[i] = E::param_desc(i)->def;
+		return r;
+	}
+	static constexpr Values defaults_ = make_defaults();
 	struct Params {
 		nsc_param p[NP + 1];
 	};
@@ -114,8 +107,7 @@ template <dsp::VoiceEngine E> struct Shim {
 		Params r{};
 		for (int i = 0; i < NP; i++) {
 			const dsp::ParamDesc* d = E::param_desc(i);
-			const float def = DECLARED ? defaults_v<E>[i] : std::numeric_limits<float>::quiet_NaN(); // (NaN: a measuring library's)
-			r.p[i] = {fnv1a(d->name), d->name, d->group, d->min, d->max, static_cast<int32_t>(d->kind), def, d->label, d->hover, d->icon};
+			r.p[i] = {fnv1a(d->name), d->name, d->group, d->min, d->max, static_cast<int32_t>(d->kind), d->def, d->label, d->hover, d->icon};
 		}
 		r.p[NP] = {fnv1a("output"), "output", "output", 0.0f, 2.0f, NSC_PARAM_CONTINUOUS, 1.0f, AWVA_TEXT(component, output)};
 		return r;
@@ -210,6 +202,7 @@ template <dsp::VoiceEngine E> struct Shim {
 		Own* s = new (static_cast<unsigned char*>(state) + OWN_AT) Own();
 		Pub& pub = published(state);
 		s->engine.init(*static_cast<typename E::StreamMemory*>(stream), *static_cast<typename E::BulkMemory*>(bulk), sr, nv);
+		if constexpr (NP > 0) s->engine.load_params(defaults_.v, s->engine.preset()); // (the declared defaults, the preset init chose)
 		publish_sound(*s, pub);
 		pub.set_value(NP, 1.0f); // (output)
 		pub.set_voices(nv);
@@ -285,23 +278,16 @@ template <dsp::VoiceEngine E> struct Shim {
 	// every engine parameter's value at once, as a preset gives them (awva/preset.h resolve: in
 	// range, rounded by kind; a value out of range is clamped here all the same): the engine's
 	// load_params, what load_preset() does with a file's values; a value not given (NaN) is the
-	// declared default (a measuring library, which has none yet, takes no values)
+	// declared default
 	static int32_t load_values(void* state, const float* values, int32_t count) {
-		if constexpr (NP > 0 && !DECLARED) {
-			(void)state, (void)values, (void)count;
-			return 0;
-		} else {
-			Own& s = st(state);
-			if (!values || count != E::info.num_params) return 0;
-			float v[NP > 0 ? NP : 1];
-			for (int i = 0; i < NP; i++) {
-				v[i] = defaults_v<E>[i];
-				if (!std::isnan(values[i])) (void)awva::write_param(E::param_desc(i), &v[i], values[i]);
-			}
-			s.engine.load_params(v, -1);
-			publish_sound(s, published(state));
-			return 1;
-		}
+		Own& s = st(state);
+		if (!values || count != E::info.num_params) return 0;
+		Values v = defaults_;
+		for (int i = 0; i < NP; i++)
+			if (!std::isnan(values[i])) (void)awva::write_param(E::param_desc(i), &v.v[i], values[i]);
+		s.engine.load_params(v.v, -1);
+		publish_sound(s, published(state));
+		return 1;
 	}
 
 	static constexpr nsc_component component_ = {&desc_, init, reset, mode, process, process_voices, active_voices, ended, voices,
