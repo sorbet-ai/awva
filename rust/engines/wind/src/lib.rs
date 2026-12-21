@@ -365,7 +365,8 @@ struct VoiceState {
 	quiet: i32,
 	widx: u32,
 	rng: u32,
-	note_prev: f32,
+	/// the host's count of the notes started on the voice (NoteControls::starts) at the last block
+	starts: u32,
 	/// the fingering: a slur's step of the note over GLIDE_S
 	glide: NoteGlide,
 	/// smoothed pressure
@@ -436,7 +437,7 @@ const VOICE_ZERO: VoiceState = VoiceState {
 	quiet: 0,
 	widx: 0,
 	rng: 0,
-	note_prev: 0.0,
+	starts: 0,
 	glide: NoteGlide { note: 0.0, goal: 0.0, left: 0, held: false },
 	ps: 0.0,
 	ty: 0.0,
@@ -550,12 +551,12 @@ pub struct Wind {
 	nmix: [f32; BLOCK],
 }
 
-/// a voice from silence (its last note kept), its delay lines cleared with clear
+/// a voice from silence (the host's count of its notes kept), its delay lines cleared with clear
 fn reset_voice(s: &mut VoiceState, v: usize, lines: Option<(&mut [f32; MAIN_LEN], &mut [f32; SHORT_LEN])>) {
-	let note = s.note_prev;
+	let starts = s.starts;
 	*s = VOICE_ZERO;
 	s.rng = 0x9E37_79B9u32.wrapping_mul(v as u32 + 1);
-	s.note_prev = note;
+	s.starts = starts;
 	s.gm = 1.0;
 	s.gcd = 1.0;
 	s.gcr = 1.0;
@@ -896,21 +897,28 @@ fn process_voice(
 	let mut wake = false;
 	if s.active == 0 {
 		if pres <= 0.0 {
-			s.note_prev = c.pitch;
+			s.starts = c.starts; // (a silent voice follows the count: it wakes as a new note)
 			return;
 		}
 		s.active = 1;
 		s.quiet = 0;
 		wake = true;
 	}
-	// a slur changes the fingering over GLIDE_S (NoteGlide: at once, the reed slaps shut once)
+	// a new note: the host's count of the notes started on the voice moved (NoteControls::starts),
+	// also at the same pitch or while the voice still sounds; a pitch that jumps without it is the
+	// same note slid or bent (wake: the voice starts from silence)
+	let new_note = c.starts != s.starts;
+	s.starts = c.starts;
+	// a slur changes the fingering over GLIDE_S (NoteGlide: at once, the reed slaps shut once); a
+	// new note starts at its own pitch (NoteGlide's first block of a note)
+	if new_note {
+		s.glide.held = false;
+	}
 	let mut note = s.glide.next(c.pitch, pres > 0.0, e.glide_n);
 	if note.is_nan() {
 		note = 60.0;
 	}
 	note = clampr(note, NOTE_MIN, NOTE_MAX);
-	let jump = (note - s.note_prev).abs() >= 1.0;
-	s.note_prev = note;
 
 	let sr = e.sr;
 	let kind = e.kind;
@@ -926,7 +934,7 @@ fn process_voice(
 			r = r.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
 			r as i32 as f32 * (1.0 / 2147483648.0)
 		};
-		if jump || wake {
+		if new_note || wake {
 			s.lpo = 3.0 * nz(); // cents
 			s.lbo = 0.15 * nz(); // embouchure brightness
 			s.lkp = 1.0 + 0.3 * nz();
@@ -1053,7 +1061,7 @@ fn process_voice(
 		d2_t = clampr(clampr(q[JET], 0.05, 1.0) * pp, 1.0, delay_max(SHORT48, 2, e.x48));
 	}
 	b.g *= math::exp2(-rel * d1_t);
-	if jump || wake {
+	if new_note || wake {
 		s.d1 = d1_t;
 		s.d2 = d2_t;
 	}
@@ -1156,7 +1164,6 @@ fn process_voice(
 	// safety: reset a voice whose state went non-finite or absurd
 	if !(s.lp.abs() + s.x1.abs() + s.pm1.abs() + s.dcy.abs() + peak < 1000.0) {
 		reset_voice(s, v, Some((mb, sb)));
-		s.note_prev = note;
 		return;
 	}
 	if pres <= 0.0 && peak < 2e-5 {
@@ -1191,7 +1198,7 @@ impl Wind {
 			self.vc.iter_mut().zip(self.vs.iter_mut()).zip(b.main.iter_mut().zip(b.tube.iter_mut())).enumerate()
 		{
 			*c = NOTE_AT_REST;
-			s.note_prev = 69.0;
+			s.starts = 0;
 			reset_voice(s, v, Some((main, tube)));
 		}
 	}
@@ -1478,6 +1485,52 @@ mod tests {
 		for rate in [11025, 22050, 44100, 96000, 192000] {
 			let f = corner(rate);
 			assert!((f / f48 - 1.0).abs() < 0.02, "{rate} Hz: {f} Hz against {f48} Hz");
+		}
+	}
+
+	/// A new note is the host's count of the notes started on the voice moving
+	/// (NoteControls::starts), never the pitch: a held note slid two semitones a block, up an octave
+	/// and back, keeps its life's draws, as a slower slide does; a new note half a semitone from a
+	/// ringing one, or at its pitch, starts afresh: the life redrawn, its pitch at once (no
+	/// fingering glide from the last note).
+	#[test]
+	fn a_new_note_is_the_count_not_the_pitch() {
+		for preset in 0..NUM_PRESETS as i32 {
+			// SAFETY: plain data, zeroed is a value (the Engine contract); the bulk region
+			let mut e: std::boxed::Box<Wind> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			e.init(core::ptr::null_mut(), &mut *bulk, 48000, 1);
+			e.set_preset(preset);
+			(e.p[LIFE], e.ps[LIFE]) = (1.0, 1.0);
+			let mut c = NOTE_AT_REST;
+			(c.pitch, c.velocity, c.gate, c.starts, c.pressure, c.pressure_rate) = (50.0, 0.7, 1, 1, 0.7, 0.5);
+			let mut out = [0.0f32; BLOCK];
+			let mut block = |e: &mut Wind, c: &mut NoteControls| {
+				e.process(&[*c], &INSTRUMENT_AT_REST, &mut out);
+				c.pressure_rate = 0.0;
+				let s = &e.vs[0];
+				(s.glide.note, [s.lbo, s.lkp, s.ltg, s.lnn])
+			};
+			for _ in 0..300 {
+				block(&mut e, &mut c);
+			}
+			let (_, draws) = block(&mut e, &mut c);
+			for k in 0..24 {
+				c.pitch += if k < 12 { 2.0 } else { -2.0 };
+				let (_, d) = block(&mut e, &mut c);
+				assert_eq!(d, draws, "preset {preset}: the slide's block {k} redrew the life");
+			}
+			let mut prev = draws;
+			for pitch in [55.0, 55.5, 55.5] {
+				for _ in 0..100 {
+					block(&mut e, &mut c); // (the slide's fingering arrived)
+				}
+				(c.pitch, c.starts) = (pitch, c.starts.wrapping_add(1));
+				let (note, d) = block(&mut e, &mut c);
+				assert_eq!(note, pitch, "preset {preset}: a new note at {pitch} glided from the last");
+				assert_ne!(d, prev, "preset {preset}: a new note at {pitch} kept the life's draws");
+				prev = d;
+			}
 		}
 	}
 }
