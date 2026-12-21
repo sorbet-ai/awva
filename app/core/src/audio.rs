@@ -472,6 +472,8 @@ impl AudioOut {
 			c.keep_running = 1;
 			c.whole_buffers = 1;
 		}
+		// what an earlier stream learned on the endpoint, for that endpoint ("": none)
+		ioq::set_text(&mut c.learned_device, &id);
 		c.learned = ioquay_learned(cfg.learned.get(&id).copied().unwrap_or_default());
 		c.paused = 1; // (run() starts it, once the engine is at the rate it opened at)
 		#[cfg(feature = "testing")]
