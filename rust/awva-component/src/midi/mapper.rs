@@ -298,6 +298,10 @@ impl<const NOTES: usize, const VOICES: usize, const STEP_QUEUE: usize> NoteMappe
 	pub fn members(&self) -> i32 {
 		self.dec.members()
 	}
+	/// a note of this channel (0 .. 15) and key is in the table (held, or released and sounding on)
+	pub fn holds(&self, channel: u8, key: u8) -> bool {
+		(0..NOTES).any(|s| self.dec.channel(s) == channel as i32 && self.dec.key(s) == key as i32)
+	}
 }
 
 #[cfg(test)]

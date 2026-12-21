@@ -7,9 +7,17 @@
 //!
 //! Notes and the host's note ids: a Note On may carry the host's id for the note (-1: none). The
 //! note is tracked by (channel, key) until it has ended: released and then either its tail has
-//! passed or the engine is idle, or another note took its key. ended() hands out the ids of the
+//! passed or the engine is idle, or another note took its key. A note the sustain pedal holds is
+//! released as the pedal comes up: its tail counts from then (any pedal above 0 holds). ended() hands out the ids of the
 //! notes that ended, every Note On's id exactly once: NOTE_IDS tracked at once, the oldest ending
 //! early past that; a Note On the queue can't take ends at once; reset() ends them all.
+//!
+//! A Note Off is never lost: with the queue full, a release takes the place of a queued event that
+//! can go (make_room): an earlier value a later queued message sets again, else the newest Note On
+//! (its note never sounds: its id ends at once), else a release that would do nothing (its key isn't
+//! held and no Note On for it is queued, or a second release of one key), else the newest other
+//! event. The last always exists while a release is needed: the queue holds QUEUE events, and the
+//! releases that do something number at most the notes held, MIDI_NOTES < QUEUE.
 #![allow(clippy::needless_range_loop, clippy::neg_cmp_op_on_partial_ord, clippy::manual_clamp)] // (the C++'s loops and comparisons, NaN behaviour included)
 use super::mapper::NoteMapper;
 use super::mono::MonoStyle;
@@ -66,6 +74,8 @@ pub struct TimedMidi<const QUEUE: usize, const NOTE_IDS: usize, const ENDED: usi
 	queued: usize,
 	steps: u64,
 	now: u64,
+	pedal: bool,   // the sustain pedal is down (above 0) after the last step
+	pedal_up: u64, // the step it last came up at (0: never down)
 	notes: [Note; NOTE_IDS],
 	ages: u64,
 	done: [i32; ENDED], // (a ring: done_n from done_head)
@@ -93,6 +103,8 @@ impl<const QUEUE: usize, const NOTE_IDS: usize, const ENDED: usize, const STEP_Q
 		self.queued = 0;
 		self.steps = 0;
 		self.now = 0;
+		self.pedal = false;
+		self.pedal_up = 0;
 		for t in self.notes.iter_mut() {
 			*t = NOTE_NONE;
 		}
@@ -126,6 +138,8 @@ impl<const QUEUE: usize, const NOTE_IDS: usize, const ENDED: usize, const STEP_Q
 		self.queued = 0;
 		self.steps = 0;
 		self.now = 0;
+		self.pedal = false;
+		self.pedal_up = 0;
 		for t in self.notes.iter_mut() {
 			*t = NOTE_NONE;
 		}
@@ -164,6 +178,11 @@ impl<const QUEUE: usize, const NOTE_IDS: usize, const ENDED: usize, const STEP_Q
 				taken += 1;
 			}
 			self.midi.step();
+			let pedal = self.midi.globals().sustain > 0.0;
+			if self.pedal && !pedal {
+				self.pedal_up = fs; // (the notes it held are released now)
+			}
+			self.pedal = pedal;
 			self.steps += 1;
 		}
 		if taken > 0 {
@@ -174,7 +193,8 @@ impl<const QUEUE: usize, const NOTE_IDS: usize, const ENDED: usize, const STEP_Q
 	}
 
 	/// the ids of notes that have ended (at most ids.len()); tail_frames: the engine's tail, idle:
-	/// the engine has no voice sounding
+	/// the engine has no voice sounding. A released note's tail counts from its release, or from
+	/// the pedal's coming up if that is later; while the pedal is down it hasn't begun.
 	pub fn ended(&mut self, ids: &mut [i32], tail_frames: u64, idle: bool) -> i32 {
 		let max = ids.len();
 		let mut n = 0;
@@ -192,7 +212,8 @@ impl<const QUEUE: usize, const NOTE_IDS: usize, const ENDED: usize, const STEP_Q
 			if t.id < 0 || !t.released {
 				continue;
 			}
-			if idle || self.now >= t.released_at + tail_frames || t.taken {
+			let tail_from = t.released_at.max(self.pedal_up);
+			if idle || t.taken || (!self.pedal && self.now >= tail_from + tail_frames) {
 				ids[n] = t.id;
 				n += 1;
 				t.id = -1;
@@ -209,7 +230,7 @@ impl<const QUEUE: usize, const NOTE_IDS: usize, const ENDED: usize, const STEP_Q
 	}
 
 	fn push(&mut self, e: Event) -> bool {
-		if self.queued == QUEUE {
+		if self.queued == QUEUE && !(ends_note(&e) && self.make_room()) {
 			if e.note_id >= 0 && starts_note(&e) {
 				self.end_now(e.note_id); // (it will never sound)
 			}
@@ -217,6 +238,35 @@ impl<const QUEUE: usize, const NOTE_IDS: usize, const ENDED: usize, const STEP_Q
 		}
 		self.queue[self.queued] = e;
 		self.queued += 1;
+		true
+	}
+
+	/// a full queue gives up one event for a release (the module's doc: the order); false: none
+	/// can go (never while QUEUE > MIDI_NOTES)
+	fn make_room(&mut self) -> bool {
+		let q = &self.queue[..self.queued];
+		// an earlier value that a later queued message of its kind sets again
+		let superseded = (0..q.len()).find(|&i| value_kind(&q[i]).is_some_and(|k| q[i + 1..].iter().any(|l| value_kind(l) == Some(k))));
+		let newest_on = || (0..q.len()).rev().find(|&i| starts_note(&q[i]));
+		// a release that does nothing: its key neither held nor started earlier in the queue, or
+		// released already since its last start there
+		let idle_release = || {
+			(0..q.len()).rev().find(|&i| {
+				let Some(k) = note_of(&q[i]).filter(|_| ends_note(&q[i])) else { return false };
+				match q[..i].iter().rev().find(|e| note_of(e) == Some(k)) {
+					Some(prev) => ends_note(prev),
+					None => !self.midi.holds(k.0, k.1),
+				}
+			})
+		};
+		let newest_other = || (0..q.len()).rev().find(|&i| !starts_note(&q[i]) && !ends_note(&q[i]));
+		let Some(i) = superseded.or_else(newest_on).or_else(idle_release).or_else(newest_other) else { return false };
+		let gone = self.queue[i];
+		if gone.note_id >= 0 && starts_note(&gone) {
+			self.end_now(gone.note_id);
+		}
+		self.queue.copy_within(i + 1..self.queued, i);
+		self.queued -= 1;
 		true
 	}
 
@@ -302,6 +352,43 @@ impl<const QUEUE: usize, const NOTE_IDS: usize, const ENDED: usize, const STEP_Q
 			self.notes[slot] = Note { id: e.note_id, channel: ch, key: d1, released: false, taken: false, released_at: 0, age: self.ages };
 			self.ages += 1;
 		}
+	}
+}
+
+/// the status byte and the first data byte (MIDI 1.0 bytes or a UMP packet's)
+fn status_and_data(e: &Event) -> (u8, u8, u8) {
+	if e.len > 0 {
+		return (e.bytes[0], if e.len > 1 { e.bytes[1] } else { 0 }, if e.len > 2 { e.bytes[2] } else { 0 });
+	}
+	((e.w[0] >> 16) as u8, ((e.w[0] >> 8) & 0x7f) as u8, (e.w[0] & 0x7f) as u8)
+}
+
+/// a Note Off (MIDI 1.0's Note On of velocity 0 included)
+fn ends_note(e: &Event) -> bool {
+	let (status, _, d2) = status_and_data(e);
+	let midi2 = e.len == 0 && (e.w[0] >> 28) == 4;
+	status & 0xf0 == 0x80 || (!midi2 && status & 0xf0 == 0x90 && d2 == 0)
+}
+
+/// a Note On's or Off's (channel, key)
+fn note_of(e: &Event) -> Option<(u8, u8)> {
+	let (status, d1, _) = status_and_data(e);
+	matches!(status & 0xf0, 0x80 | 0x90).then_some((status & 0x0f, d1))
+}
+
+/// what kind of value an event sets, for a later one of the same kind to supersede: a controller
+/// (but not the RPN/NRPN selects and data entry, whose meaning is their order), channel or poly
+/// pressure, a bend, a per-note controller or bend; None for everything else
+fn value_kind(e: &Event) -> Option<u32> {
+	let (status, d1, _) = status_and_data(e);
+	let midi2 = e.len == 0 && (e.w[0] >> 28) == 4;
+	let at = (status as u32) << 8;
+	match status & 0xf0 {
+		0xa0 => Some(at | d1 as u32),                                     // poly pressure: its key
+		0xb0 if !matches!(d1, 6 | 38 | 96..=101) => Some(at | d1 as u32), // a controller
+		0xd0 | 0xe0 => Some(at),                                          // channel pressure, bend
+		0x00 | 0x10 | 0x60 if midi2 => Some(e.w[0] & 0x00ff_ffff | (status as u32 & 0xf0) << 24), // per note: its key, its index
+		_ => None,
 	}
 }
 
@@ -410,6 +497,65 @@ mod tests {
 		got.sort();
 		assert_eq!(got, [4, 5, 6, 7]);
 		assert_eq!(t.ended(&mut ids, 0, true), 0);
+	}
+
+	#[test]
+	fn a_note_the_pedal_holds_ends_its_tail_after_the_pedal_comes_up() {
+		// (a released note's id ended one tail after its Note Off while the pedal still held it)
+		let mut t = timed(48000, 0);
+		let mut ids = [0i32; 8];
+		let tail = 48000u64; // 1 s
+		t.ump(0, &midi1(0xb0, 64, 127), -1); // the pedal down
+		t.ump(0, &midi1(0x90, 60, 100), 5);
+		t.ump(3200, &midi1(0x80, 60, 0), -1);
+		t.advance(4 * tail); // released 4 tails ago, held by the pedal: not ended
+		assert_eq!(t.ended(&mut ids, tail, false), 0);
+		t.ump(4 * tail + 10, &midi1(0xb0, 64, 0), -1); // the pedal up
+		t.advance(4 * tail + 64);
+		assert_eq!(t.ended(&mut ids, tail, false), 0); // (its tail starts now)
+		t.advance(5 * tail);
+		assert_eq!(t.ended(&mut ids, tail, false), 0);
+		t.advance(5 * tail + 64);
+		assert_eq!((t.ended(&mut ids, tail, false), ids[0]), (1, 5));
+		// a half pedal holds too; the engine gone idle ends it at once
+		t.ump(5 * tail + 96, &midi1(0xb0, 64, 20), -1);
+		t.ump(5 * tail + 96, &midi1(0x90, 62, 100), 6);
+		t.ump(5 * tail + 128, &midi1(0x80, 62, 0), -1);
+		t.advance(9 * tail);
+		assert_eq!(t.ended(&mut ids, tail, false), 0);
+		assert_eq!((t.ended(&mut ids, tail, true), ids[0]), (1, 6));
+	}
+
+	#[test]
+	fn a_note_off_into_a_full_queue_still_ends_its_note() {
+		// (a flood past the queue dropped the Note Off: the note hung)
+		const Q: usize = 16; // (T's queue)
+		for flood in ["controllers", "same_controller", "note_ons", "spurious_offs"] {
+			let mut t = timed(48000, 0);
+			assert!(t.ump(0, &midi1(0x90, 60, 0x40), 1));
+			t.advance(0);
+			for k in 0..Q as u8 {
+				let m = match flood {
+					"controllers" => midi1(0xb0, 20 + k, k),
+					"same_controller" => midi1(0xb0, 1, k),
+					"note_ons" => midi1(0x91, 40 + k, 0x40),
+					_ => midi1(0x80, 70 + k, 0), // (keys never pressed)
+				};
+				assert!(t.ump(10, &m, if flood == "note_ons" { 100 + k as i32 } else { -1 }));
+			}
+			assert!(t.ump(11, &midi1(0x80, 60, 0), -1), "{flood}: the Note Off is taken");
+			assert!(!t.ump(12, &midi1(0xb0, 2, 0), -1), "{flood}: a controller isn't");
+			for f in 1..20 {
+				t.advance(f * BLOCK as u64);
+			}
+			assert!(t.midi().voices().iter().all(|c| c.gate == 0 || c.pitch != 60.0), "{flood}: 60 still held");
+			let mut ids = [0i32; 64];
+			let n = t.ended(&mut ids, 0, false) as usize;
+			assert!(ids[..n].contains(&1), "{flood}: its id ends");
+			if flood == "note_ons" {
+				assert!(ids[..n].contains(&(100 + Q as i32 - 1)), "the Note On that gave its place ends at once");
+			}
+		}
 	}
 
 	#[test]
