@@ -43,10 +43,10 @@ ci_changed() { # <job> <base>: the commit changes what the job builds, checks or
   local base=(ci/lib.sh ci/common.sh)
   case "$1" in
   format) ci_diff "$2" dsp sdk component examples tools/harness/harness_util.h .clang-format tools/format.sh ci/format.sh "${base[@]}" ci/common.pin ci/local_lib.sh ;;
-  rust) ci_diff "$2" rust presets component rust-toolchain.toml ci/rust.sh ci/linux.Dockerfile "${base[@]}" ;;
+  rust) ci_diff "$2" rust host presets component rust-toolchain.toml ci/rust.sh ci/linux.Dockerfile "${base[@]}" ;; # (awva-sdk links host)
   plugins-* | app-*) [ "$(ci/changes.sh "$2" 2> /dev/null)" = plugins=true ] ;;
-  *) # test-*, sanitizers: the SDK, the engines, the component, the examples, the docs it checks
-    ci_diff "$2" . ':!plugins' ':!app' ':!host' ':!Cargo.toml' ':!Cargo.lock' ':!ci' ':!.github' ||
+  *) # test-*, sanitizers: the SDK (its programs link host), the engines, the component, the examples, the docs it checks
+    ci_diff "$2" . ':!plugins' ':!app' ':!Cargo.toml' ':!Cargo.lock' ':!ci' ':!.github' ||
       ci_diff "$2" ci/test.sh ci/sanitizers.sh ci/linux.Dockerfile "${base[@]}" ;;
   esac
 }
