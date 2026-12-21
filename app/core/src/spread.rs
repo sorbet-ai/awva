@@ -87,7 +87,6 @@ mod tests {
 		let (step, period) = (96u64, 256usize); // (48 kHz: the 2 ms step; the null sink's buffer)
 		for (what, parts) in splits {
 			let mut p = Player::default();
-			assert!(p.prepare(48000));
 			let e = Engine::new(c, 48000).expect("48 kHz");
 			let mut spread = StepSpread::default();
 			spread.reset(e.frame());

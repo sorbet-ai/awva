@@ -24,7 +24,6 @@
 #include <string>
 #include <vector>
 
-#include "awva_plugin/voice_controls.h"
 #include "expressive.h"
 #include "nsc/load.h"
 
@@ -179,14 +178,10 @@ struct Skipped {
 // plugin sleep (CLAP_PROCESS_SLEEP: no call until a block with an event, silence meanwhile), and
 // the blocks it skipped
 inline std::vector<float> play(const std::vector<Timed>& events, uint64_t frames, int block, double rate = 48000, bool mono = false,
-    const awva_voice_source* source = nullptr, uint32_t seed = 1, std::vector<Skipped>* skipped = nullptr) {
+    uint32_t seed = 1, std::vector<Skipped>* skipped = nullptr) {
 	Instance in;
 	if (!in.p) return {};
 	if (mono) in.set_param(kMonoId, 1.0);
-	if (source) {
-		const auto* vx = in.ext<awva_plugin_voice_controls>(AWVA_EXT_VOICE_CONTROLS);
-		if (!vx || !vx->set_source(in.p, source)) return {};
-	}
 	in.start(rate);
 	std::mt19937 rng(seed);
 	std::vector<float> out(frames * 2);
@@ -297,7 +292,6 @@ inline std::vector<Timed> clap_notes(const std::vector<expressive::Event>& perf)
 }
 
 // the modes (clap_host_test.cpp's header)
-int perf_test(const char* ctl_path, const char* ref_path);           // clap_host_proofs.cpp
 int midifile_test(const char* mid, const char* ref_path, int rate);  // clap_host_proofs.cpp
 int ump_test(const char* lib_path);                                  // clap_host_proofs.cpp
 int expressive_test(const char* lib_path, const std::string& dir, int rate); // clap_host_proofs.cpp

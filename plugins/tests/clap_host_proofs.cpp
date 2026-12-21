@@ -1,69 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //
-// clap_host_test's bit-for-bit proofs (clap_host.h): perf and midifile against awva_render, ump against
+// clap_host_test's bit-for-bit proofs (clap_host.h): midifile against awva_render, ump against
 // the component library, expressive against awva_render --ump.
 #include "clap_host.h"
 #include "test_midi.h"
 
 namespace host_test {
-
-// --- perf: a scripted performance's controls file against awva_render --ctl ------------------------------
-// The controls file (tools/harness/performances.cmake; read as awva_render reads it, rust/awva-sdk
-// input.rs Controls): float32 per block, 10 voices x (pitch, pressure, pressure_rate, timbre, starts), then
-// the instrument's sustain, accel_g, spin x 3. A voice's gate is pressure > 0, a released voice's
-// pressure_rate never positive; voices past the file's 10 stay at rest.
-struct ControlsFile {
-	static constexpr size_t kVoices = 10, kWidth = kVoices * 5 + 5;
-	std::vector<float> f; // whole blocks
-	std::vector<nsc_voice> vc;
-	nsc_globals g = {0, 1, {0, 0, 0}}; // (at rest)
-	[[nodiscard]] size_t blocks() const { return f.size() / kWidth; }
-	// as the engine gets it in awva_render: block b's controls (past the end they hold)
-	static void block(void* ctx, uint64_t b, nsc_voice* out, int32_t nv, nsc_globals* g) {
-		auto& s = *static_cast<ControlsFile*>(ctx);
-		if (b < s.blocks()) {
-			const float* c = &s.f[b * kWidth];
-			for (size_t v = 0; v < std::min(kVoices, s.vc.size()); v++, c += 5) {
-				nsc_voice& x = s.vc[v];
-				x.pitch = c[0];
-				x.pressure = c[1];
-				x.pressure_rate = c[1] > 0 || c[2] < 0 ? c[2] : 0.0f;
-				x.timbre = c[3];
-				x.gate = c[1] > 0;
-				x.starts = static_cast<uint32_t>(c[4]);
-			}
-			const float* gg = &s.f[b * kWidth + 5 * kVoices];
-			s.g = {gg[0], gg[1], {gg[2], gg[3], gg[4]}};
-		}
-		std::memcpy(out, s.vc.data(), sizeof(nsc_voice) * std::min(static_cast<size_t>(nv), s.vc.size()));
-		*g = s.g;
-	}
-};
-
-int perf_test(const char* ctl_path, const char* ref_path) {
-	using expressive::read_f32;
-	const std::vector<float> ctl = read_f32(ctl_path), ref = read_f32(ref_path); // (little-endian, as every target)
-	if (ctl.empty() || ctl.size() % ControlsFile::kWidth != 0) {
-		std::fprintf(stderr, "clap_host_test: %s is not a controls file (whole blocks of %zu floats)\n", ctl_path, ControlsFile::kWidth);
-		return 2;
-	}
-	const int nv = static_cast<int>(plugin_voices());
-	for (int block : {256, 1, 33, 0}) {
-		ControlsFile s = {ctl, std::vector<nsc_voice>(static_cast<size_t>(nv), nsc_voice{69, 0, 0, 0, 0, 0, 0, 0})};
-		const awva_voice_source src = {&s, ControlsFile::block};
-		const std::vector<float> out = play({}, ref.size(), block, 48000, false, &src);
-		size_t first = 0;
-		double peak = 0;
-		const size_t bad = differ(out, ref, 48000, &first, &peak);
-		char what[320];
-		std::snprintf(what, sizeof what, "%s (%zu blocks), %d voices, host blocks %s: %zu frames (peak %.3f) bit for bit awva_render --ftz --ctl's",
-		    std::filesystem::path(ctl_path).filename().string().c_str(), s.blocks(), nv, blocks_name(block).c_str(), ref.size(), peak);
-		check(!ref.empty() && bad == 0 && peak > 0.001, what);
-		if (bad) std::printf("     %zu frames differ, the first at %zu\n", bad, first);
-	}
-	return 0;
-}
 
 // --- midifile: a MIDI file against awva_render --midi -------------------------------------------------
 int midifile_test(const char* mid, const char* ref_path, int rate) {

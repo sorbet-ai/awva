@@ -43,6 +43,9 @@ pub fn index_of(id: u32) -> Option<usize> {
 /// the value a write leaves (the effect's write rule); None: none (NaN, no parameter i)
 pub use awva_fx::stored_value;
 
+/// the sample rates the effects run at: a component's (nsc.h: min_rate .. max_rate within them)
+pub use awva_fx::RATES;
+
 /// every parameter's default
 pub fn defaults() -> [f32; COUNT] {
 	core::array::from_fn(|i| params()[i].def)
@@ -89,7 +92,7 @@ impl Default for Fx {
 
 impl Fx {
 	/// from silence at a rate, every parameter at its default; None: a rate the effects don't run
-	/// at (awva_fx::RATES: a component's)
+	/// at (RATES)
 	pub fn new(rate: i32) -> Option<Fx> {
 		let (mut fx, mut stream, mut bulk) = (Box::<awva_fx::Fx>::new_uninit(), Box::new_uninit(), Box::new_uninit());
 		// SAFETY: the regions are this value's, as long as the effect (init writes all three)

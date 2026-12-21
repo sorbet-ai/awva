@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //! The descriptive extensions: the audio and note ports, the parameters (the component's by their
-//! stable ids, mono, and the master effects': awva-host fx), the voice info, the tail, clap-wrapper's VST3 info, and the voice-controls
-//! test extension (include/awva_plugin/voice_controls.h).
-use std::ffi::{CStr, c_void};
+//! stable ids, mono, and the master effects': awva-host fx), the voice info, the tail and
+//! clap-wrapper's VST3 info.
+use std::ffi::CStr;
 use std::sync::atomic::Ordering;
 
 use clack_extensions::audio_ports::{AudioPortFlags, AudioPortInfo, AudioPortInfoWriter, AudioPortType, PluginAudioPortsImpl};
@@ -16,7 +16,7 @@ use clack_plugin::prelude::*;
 use clack_plugin::utils::Cookie;
 use clap_sys::ext::tail::{CLAP_EXT_TAIL, clap_plugin_tail};
 
-use awva_host::abi::{NSC_PARAM_CONTINUOUS, NSC_PARAM_TOGGLE, NscGlobals, NscParam, NscVoice};
+use awva_host::abi::{NSC_PARAM_CONTINUOUS, NSC_PARAM_TOGGLE, NscParam};
 use awva_host::{fx, param, text};
 
 use crate::AwvaPlugin;
@@ -147,7 +147,7 @@ impl PluginMainThreadParams for MainThread<'_> {
 		// (inactive: the main thread, which has what plays)
 		if let Some(live) = self.shared.home().as_mut() {
 			let _ = self.shared.gui_drain(live, output);
-			let _ = crate::audio::params_in(self.shared, &mut live.inst, input);
+			let _ = crate::audio::params_in(self.shared, live.engine.instance_mut(), input);
 		}
 	}
 }
@@ -206,71 +206,3 @@ unsafe impl ExtensionImplementation<AwvaPlugin> for Tail {
 	const IMPLEMENTATION: RawExtensionImplementation = RawExtensionImplementation::new(&clap_plugin_tail { get: Some(tail_get) });
 }
 
-// --- the voice-controls test extension (voice_controls.h) ----------------------------------------
-
-/// awva_voice_source: the voices' controls of every block, from a test host
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct VoiceSource {
-	pub ctx: *mut c_void,
-	pub block: unsafe extern "C" fn(ctx: *mut c_void, block: u64, voices: *mut NscVoice, num_voices: i32, globals: *mut NscGlobals),
-}
-// SAFETY: the test host's context, used on the audio thread as voice_controls.h says
-unsafe impl Send for VoiceSource {}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct VoiceControlsRaw {
-	set_source: Option<unsafe extern "C" fn(plugin: *const clap_plugin, source: *const VoiceSource) -> bool>,
-}
-
-/// AWVA_EXT_VOICE_CONTROLS
-#[derive(Clone, Copy)]
-pub struct VoiceControls(#[allow(dead_code)] RawExtension<PluginExtensionSide, VoiceControlsRaw>);
-
-// SAFETY: the extension's identifier (voice_controls.h) and its C struct
-unsafe impl Extension for VoiceControls {
-	const IDENTIFIERS: &'static [&'static CStr] = &[c"com.sorbet-ai.awva.voice-controls/1"];
-	type ExtensionSide = PluginExtensionSide;
-	unsafe fn from_raw(raw: RawExtension<Self::ExtensionSide>) -> Self {
-		// SAFETY: the raw extension is this one's C struct (its identifier matched)
-		Self(unsafe { raw.cast() })
-	}
-}
-
-/// main thread, the plugin inactive: the blocks' controls from source from now on (copied); NULL:
-/// from the notes again
-unsafe extern "C" fn set_source(plugin: *const clap_plugin, src: *const VoiceSource) -> bool {
-	// SAFETY: the host's plugin pointer, and its source (or NULL)
-	unsafe {
-		PluginWrapper::<AwvaPlugin>::handle(plugin, |p| {
-			let s = p.shared();
-			if s.active.load(Ordering::Acquire) {
-				return Ok(false);
-			}
-			// (a source without its function: refused)
-			let src = src.as_ref().map(|r| std::ptr::read(r as *const VoiceSource as *const VoiceSourceRaw));
-			if let Some(r) = src {
-				let Some(block) = r.block else { return Ok(false) };
-				*s.source.lock().unwrap_or_else(|e| e.into_inner()) = Some(VoiceSource { ctx: r.ctx, block });
-			} else {
-				*s.source.lock().unwrap_or_else(|e| e.into_inner()) = None;
-			}
-			Ok(true)
-		})
-	}
-	.unwrap_or(false)
-}
-
-/// awva_voice_source as a host may give it (its function possibly NULL)
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct VoiceSourceRaw {
-	ctx: *mut c_void,
-	block: Option<unsafe extern "C" fn(*mut c_void, u64, *mut NscVoice, i32, *mut NscGlobals)>,
-}
-
-// SAFETY: the C struct of the extension, its function this module's
-unsafe impl ExtensionImplementation<AwvaPlugin> for VoiceControls {
-	const IMPLEMENTATION: RawExtensionImplementation = RawExtensionImplementation::new(&VoiceControlsRaw { set_source: Some(set_source) });
-}

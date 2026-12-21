@@ -128,9 +128,7 @@ impl<'e> Offline<'e> {
 			p.apply(&mut inst).map_err(RenderError::Preset)?;
 		}
 		let mut player = Player::default();
-		if !player.prepare(how.rate) {
-			return Err(RenderError::Effects(how.rate));
-		}
+		player.set_rate(how.rate).map_err(|_| RenderError::Effects(how.rate))?; // (no engine yet: the effects')
 		let _ = player.swap(Some(Engine::of(inst)));
 		player.safety_mut().set_now_db(how.master_db); // (at once: no fade-in)
 		let skip = if how.tap == Tap::Output { DELAY } else { 0 };

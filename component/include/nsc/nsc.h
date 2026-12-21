@@ -197,7 +197,8 @@ typedef struct nsc_desc {
 	float cost; /* instructions per voice and frame on the reference core (EngineInfo::Cost:
 	                           its worst preset; a host scales it by its voices and rate) */
 	float tail_seconds;
-	int32_t min_rate, max_rate;                   /* the sample rates it supports (init() refuses others) */
+	int32_t min_rate, max_rate;                   /* the sample rates it supports (init() refuses others): within
+	                                                 11025 .. 192000, where the hosts' master effects run */
 	uint32_t hot_bytes, stream_bytes, bulk_bytes; /* the regions init() takes (0: none; a region is passed all the same) */
 	int32_t num_params, num_presets;
 	const nsc_param* params;

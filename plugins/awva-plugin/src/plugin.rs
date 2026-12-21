@@ -11,15 +11,13 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use awva_host::abi::NscDesc;
+use awva_host::player::Engine;
 use awva_host::{Component, Consumer, InitError, Instance, Producer, View, fx, ring, text};
 use clack_extensions::params::{HostParams, ParamRescanFlags};
 use clack_plugin::prelude::*;
 
 use crate::gui::Gui;
-use crate::ports::VoiceSource;
 
-/// the voices an instance is initialized with (awva_render's default)
-pub const MAX_VOICES: i32 = 10;
 /// the mono parameter's id (an engine parameter's id is FNV-1a of its name: never 1, the tests check)
 pub const MONO_ID: u32 = 1;
 pub const VENDOR: &str = "Sorbet AI";
@@ -101,12 +99,13 @@ pub struct GuiEv {
 	pub value: f64,
 }
 
-/// What plays the sound: the instance, and the editor's changes on their way to it. The main
+/// What plays the sound: the engine (the instance and its blocks: awva-host's, as every host plays
+/// it), and the editor's changes on their way to it. The main
 /// thread's while the plugin is inactive (Shared::home), the audio thread's while it is active
 /// (activate takes it, deactivate gives it back): the thread that has it is the one that may play
 /// it and change it.
 pub struct Live {
-	pub inst: Instance,
+	pub engine: Box<Engine>,
 	gui: Consumer<GuiEv>,
 }
 
@@ -117,6 +116,7 @@ pub struct Shared<'a> {
 	pub view: View,
 	/// what plays the sound, while the plugin is inactive (None: the audio thread has it)
 	pub home: Mutex<Option<Live>>,
+	/// the voices its instances play with (awva-host's MAX_VOICES, or the component's max_voices if fewer)
 	pub nv: i32,
 	pub sr: AtomicI32,
 	pub active: AtomicBool,
@@ -138,8 +138,6 @@ pub struct Shared<'a> {
 	gui_preset: AtomicI32,
 	/// the next CLAP note's id in the component (nsc_event.note_id; ours, as a host's may be -1)
 	pub next_token: AtomicI32,
-	/// the test extension's voice source (voice_controls.h), set while inactive
-	pub source: Mutex<Option<VoiceSource>>,
 	/// the master effects' values (awva-host's fx: the board's parameters), by index: the plugin
 	/// keeps them here for every thread, the audio thread's effect takes the ones that changed
 	pub fx: Box<[AtomicU32]>,
@@ -151,14 +149,13 @@ impl<'a> Shared<'a> {
 	/// the shared part over an instance at 48 kHz (the host's rate comes with activate); Err: the
 	/// component refused it
 	pub fn new(host: HostSharedHandle<'a>, c: Component) -> Result<Shared<'a>, InitError> {
-		let d = c.desc();
-		let nv = MAX_VOICES.min(d.max_voices);
-		let inst = Instance::new(c, 48000, nv)?;
+		let engine = Engine::new(c, 48000)?;
+		let (nv, view) = (engine.instance().voices(), engine.instance().view());
 		let n = c.params().len();
 		let (gui_tx, gui_rx) = ring::new(512);
 		Ok(Shared {
 			host,
-			view: inst.view(),
+			view,
 			nv,
 			sr: AtomicI32::new(48000),
 			active: AtomicBool::new(false),
@@ -170,9 +167,8 @@ impl<'a> Shared<'a> {
 			gui_val: nan_values(n),
 			gui_preset: AtomicI32::new(-1),
 			next_token: AtomicI32::new(0),
-			source: Mutex::new(None),
 			fx: fx::defaults().iter().map(|&v| AtomicU32::new(v.to_bits())).collect(),
-			home: Mutex::new(Some(Live { inst, gui: gui_rx })),
+			home: Mutex::new(Some(Live { engine, gui: gui_rx })),
 		})
 	}
 	pub fn c(&self) -> Component {
@@ -289,7 +285,7 @@ impl<'a> Shared<'a> {
 	/// else by the audio thread before its next block
 	pub fn load(&self, host: &HostMainThreadHandle, l: Load) {
 		if let Some(live) = self.home().as_mut() {
-			self.apply_load(&mut live.inst, &l);
+			self.apply_load(live.engine.instance_mut(), &l);
 		} else {
 			let mut p = self.pending();
 			p.load = Some(l); // (the one it replaces freed here)
@@ -377,7 +373,7 @@ impl<'a> Shared<'a> {
 			let Some(id) = ClapId::from_raw(e.id) else { continue };
 			match e.kind {
 				clap_sys::events::CLAP_EVENT_PARAM_VALUE => {
-					self.param(&mut live.inst, e.id, e.value);
+					self.param(live.engine.instance_mut(), e.id, e.value);
 					if let Some(k) = self.index_of(e.id) {
 						self.gui_shown(k, e.value as f32);
 					}

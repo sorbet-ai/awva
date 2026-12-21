@@ -1,15 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
-//! The output's safety chain, after the engine (stereo, in place):
-//!   1. non-finite samples: a block with a NaN or an infinity is muted and counted (the caller
-//!      resets the engine);
-//!   2. the master level: linear ramps to the target (20 ms; the start fades in over 300 ms), the
+//! The output's safety chain, after the engine and the master effects (stereo, in place; a broken
+//! engine's blocks never reach it: player.rs silences them before the effects, which guard
+//! themselves):
+//!   1. the master level: linear ramps to the target (20 ms; the start fades in over 300 ms), the
 //!      gain exactly the target's once there;
-//!   3. a true-peak limiter at -1 dBTP: the inter-sample peaks estimated by 4x oversampling, the gain
+//!   2. a true-peak limiter at -1 dBTP: the inter-sample peaks estimated by 4x oversampling, the gain
 //!      the minimum over a look-ahead window, released over 80 ms, then averaged over the window, so
 //!      the output never exceeds the ceiling; the signal is delayed by DELAY frames. Below the
 //!      ceiling the gain is exactly 1 and the samples pass bit for bit (delayed);
-//!   4. a hard ceiling at 0 dBFS, should anything get past.
+//!   3. a hard ceiling at 0 dBFS, should anything get past.
 //!
 //! The OS's own volume comes after all of this (WASAPI shared mode, CoreAudio).
 
@@ -153,7 +153,6 @@ pub struct SafetyResult {
 	pub peak_l: f32,
 	pub peak_r: f32,
 	pub min_gain: f32,
-	pub fault: bool,
 }
 
 #[derive(Clone)]
@@ -178,7 +177,7 @@ impl Safety {
 		self.lim.prepare(rate);
 		self.ramp_left = 0;
 	}
-	/// start from silence, fading in to the target (the start, a new engine, after a fault)
+	/// start from silence, fading in to the target (the start, a new engine, after a broken block)
 	pub fn fade_in(&mut self, seconds: f32) {
 		self.gain = 0.0;
 		self.start_ramp(seconds);
@@ -200,15 +199,9 @@ impl Safety {
 		self.lim.reset();
 	}
 
-	/// in place; a fault (a non-finite sample in the block): the block muted, the caller resets the engine
+	/// in place (finite samples: the effects' output)
 	pub fn process(&mut self, l: &mut [f32], r: &mut [f32]) -> SafetyResult {
-		let mut res = SafetyResult { peak_l: 0.0, peak_r: 0.0, min_gain: 1.0, fault: false };
-		res.fault = l.iter().zip(r.iter()).any(|(a, b)| !a.is_finite() || !b.is_finite());
-		if res.fault {
-			l.fill(0.0);
-			r.fill(0.0);
-			self.fade_in(0.300);
-		}
+		let mut res = SafetyResult { peak_l: 0.0, peak_r: 0.0, min_gain: 1.0 };
 		for i in 0..l.len() {
 			if self.ramp_left > 0 {
 				self.gain += self.step;
@@ -285,16 +278,6 @@ mod tests {
 				}
 			}
 			assert!(peak <= CEILING as f64 + 1e-6 && tp < 1.0 && res.min_gain < 0.2, "18 dB over: sample peak {peak}, true peak {tp}");
-		}
-		{
-			// a fault
-			let mut s = Safety::default();
-			s.prepare(rate);
-			s.set_now_db(0.0);
-			let (mut l, mut r) = (vec![0.1f32; 256], vec![0.1f32; 256]);
-			l[17] = f32::NAN;
-			let res = s.process(&mut l, &mut r);
-			assert!(res.fault && l.iter().chain(&r).all(|&x| x == 0.0), "a block with a NaN is muted and reported");
 		}
 		{
 			// a level that is NaN: silence, never a NaN out (to the target, and at once)

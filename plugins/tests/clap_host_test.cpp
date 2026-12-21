@@ -9,11 +9,6 @@
 //     the presets (preset-discovery, preset-load), the voices; the ports; a state round trip.
 //   clap_host_test voices PLUGIN.clap
 //     Prints the plugin's voice count (for the reference render's --nv).
-//   clap_host_test perf PLUGIN.clap CONTROLS.ctl REF.f32
-//     A controls file (a scripted performance's) through the plugin (its voice-controls test
-//     extension: the controls of every block, as awva_render --ctl gives them to the engine), in
-//     host blocks of 256, 1, 33 and random sizes: the output must be awva_render --ctl's REF (mono,
-//     unscaled), subnormals flushed, bit for bit, on both channels.
 //   clap_host_test midifile PLUGIN.clap FILE.mid REF.f32 [RATE]
 //     The MIDI-file proof's performance (tests/test_midi.h; FILE.mid must be make_test_midi's file
 //     of it) in the MIDI dialect, each message at the frame awva_render's reader gives it, in host
@@ -54,7 +49,7 @@ using namespace host_test;
 
 int main(int argc, char** argv) {
 	if (argc < 3) {
-		std::fprintf(stderr, "usage: clap_host_test info|voices|perf|midifile|ump|notes|many|expressive|bench|stress PLUGIN.clap [...]\n");
+		std::fprintf(stderr, "usage: clap_host_test info|voices|midifile|ump|notes|many|expressive|bench|stress PLUGIN.clap [...]\n");
 		return 2;
 	}
 	const std::string mode = argv[1];
@@ -71,7 +66,6 @@ int main(int argc, char** argv) {
 		return 0;
 	}
 	if (mode == "info" && argc >= 4) rc = info_test(argv[3], argc >= 5 ? argv[4] : nullptr);
-	else if (mode == "perf" && argc >= 5) rc = perf_test(argv[3], argv[4]);
 	else if (mode == "ump" && argc >= 4) rc = ump_test(argv[3]);
 	else if (mode == "midifile" && argc >= 5) rc = midifile_test(argv[3], argv[4], argc >= 6 ? std::atoi(argv[5]) : 48000);
 	else if (mode == "notes") rc = notes_test();

@@ -1,17 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
-//! A host's sound, as the app plays it live and offline: an engine (an instance and its blocks:
-//! UMP events queued at absolute frames, a 32-frame block rendered when its first frame is due, a
-//! late event to the next block, as the plugins play theirs, so the app plays what the plugins
-//! play, sample for sample), the master effects after it (the board's: they outlive an engine
-//! swap), the safety chain after them (safety.rs), and the controller's MIDI setup it was given, so
-//! a new engine, or one reset or initialised again, hears the controller's MPE Configuration
-//! Message and bend range again.
+//! A host's sound. The engine: an instance and its blocks (UMP events queued at absolute frames, a
+//! 32-frame block rendered when its first frame is due, a late event to the next block), each block
+//! through the master effects (fx.rs) — the one composition every awva host plays (the plugins, the
+//! app, the offline renders), so they play the same, sample for sample, with one rule for a full
+//! queue (Engine::push) and one for a broken engine (Engine::render). The Player, the app's sound:
+//! the engine playing, the master effects after it (the board's: they outlive an engine swap), the
+//! safety chain after them (safety.rs), and the controller's MIDI setup it was given, so a new
+//! engine, or one reset or initialised again, hears the controller's MPE Configuration Message and
+//! bend range again.
 //!
-//! Threads: an Engine is made, initialised and set up on one thread (the app's UI thread), then
-//! given to the Player's (the audio thread: it is moved there); another thread reads its values
-//! through a View (awva-host's, any-thread reads).
+//! Threads: an Engine is made, initialised and set up on one thread (the app's UI thread, the
+//! plugin's main thread), then given to the audio thread (it is moved there); another thread reads
+//! its values through a View (awva-host's, any-thread reads).
 use awva_component::abi::{NSC_BLOCK, NscEvent, NscGlobals, NscVoice};
+use awva_component::conformance::Conformance;
 
 use crate::blocks::{Blocks, flush};
 use crate::component::Component;
@@ -20,10 +23,25 @@ use crate::instance::{InitError, Instance};
 use crate::offline::Tap;
 use crate::safety::{Safety, SafetyResult};
 
-/// the voices an engine plays with (the plugins' too), or its component's max_voices if fewer
+/// the voices an engine plays with in every host (the app, the plugins, the offline renders'
+/// default), or its component's max_voices if fewer
 pub const MAX_VOICES: i32 = 10;
 
-/// An engine as the player plays it: an instance with MAX_VOICES voices, and its blocks
+/// the bound on an engine's output at its scale (nominal +-1): the peak the conformance contract
+/// lets extreme but legal parameter writes reach (Conformance's fuzz_peak). Past it, or not finite,
+/// the engine is broken.
+pub const ENGINE_BOUND: f32 = Conformance::DEFAULT.fuzz_peak;
+
+/// An event the queue couldn't take: lost, and the engine ended every note for it
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lost;
+
+/// The engine's output broke the bound: its blocks from there silent, every note ended, the
+/// effects from silence
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fault;
+
+/// An engine as every host plays it: an instance with MAX_VOICES voices (or its own), and its blocks
 pub struct Engine {
 	inst: Instance,
 	blocks: Blocks,
@@ -41,7 +59,7 @@ impl Engine {
 		let (blocks, voices) = (Blocks::new(inst.c().desc().max_events), inst.voices());
 		Box::new(Engine { inst, blocks, voices, strict: false })
 	}
-	/// stopped for good at its first overload (a package's own engine), rather than reset
+	/// stopped for good at its first fault in the Player (a package's own engine), rather than reset
 	pub fn set_strict(&mut self, on: bool) {
 		self.strict = on;
 	}
@@ -52,48 +70,115 @@ impl Engine {
 	pub fn instance_mut(&mut self) -> &mut Instance {
 		&mut self.inst
 	}
-	/// init at another rate, the sound kept (as the plugin's activate()); refused: nothing changed.
-	/// The events queued dropped, its frames counted on (the instance's clock never goes back: a
-	/// frame placed on it stays valid)
-	fn reinit(&mut self, rate: i32) -> Result<(), InitError> {
+	/// init at another rate, the sound kept (nsc.h: init again at a new rate); refused: nothing
+	/// changed. Nothing queued, the rest of the block playing silent (the instance's clock never
+	/// goes back: a frame placed on it stays valid)
+	pub fn reinit(&mut self, rate: i32) -> Result<(), InitError> {
 		self.inst.reinit(rate, self.voices)?;
-		self.blocks.drop_events();
+		self.blocks.stop();
 		Ok(())
+	}
+	/// every note ended: the instance reset, nothing queued, the rest of the block playing silent
+	/// (its clock goes on)
+	pub fn panic(&mut self) {
+		self.inst.reset();
+		self.blocks.stop();
+	}
+	/// every note ended and its time from the start again (frame 0: a plugin's activation, a
+	/// host's reset): the instance reset, nothing queued
+	pub fn reset(&mut self) {
+		self.inst.reset();
+		self.blocks.clear();
 	}
 	/// the absolute frame the next sample out has
 	pub fn frame(&self) -> u64 {
 		self.blocks.frame()
 	}
-	/// an event at an absolute frame (events in time order); 4096 ahead of the audio: dropped (the
-	/// MIDI comes as it is played, a batch a buffer: never that far ahead)
-	fn push(&mut self, f: u64, w: &[u32; 4]) {
-		let _ = self.blocks.push(f, *w, -1);
+	/// nothing queued, and the rest of the block playing silent (Blocks::idle)
+	pub fn idle(&self) -> bool {
+		self.blocks.idle()
 	}
-	/// the next frames, each block through the master effects at these values
-	fn render(&mut self, l: &mut [f32], r: &mut [f32], effects: &mut Fx, values: &[f32; fx::COUNT]) {
-		let e = &mut self.inst;
-		self.blocks.play(l, r, |_, _, events, out| {
-			engine_block(e, events, None, out);
-			effects_block(effects, values, out);
+	/// an event at an absolute frame (events in time order), with its note id (nsc_event.note_id;
+	/// -1 none). The queue full (4096 events ahead of the audio): `play_to` plays the host's audio
+	/// up to the event first if it can (its blocks take their events), and the event goes in then.
+	/// Still full (more at about one time than the queue holds): the event is lost and the engine
+	/// ends every note (panic), Err(Lost) for the host to say so: a Note Off lost never leaves a
+	/// note hanging.
+	pub fn push(&mut self, f: u64, w: [u32; 4], note_id: i32, play_to: impl FnOnce(&mut Engine)) -> Result<(), Lost> {
+		if self.blocks.push(f, w, note_id).is_ok() {
+			return Ok(());
+		}
+		play_to(self);
+		if self.blocks.push(f, w, note_id).is_ok() {
+			return Ok(());
+		}
+		self.panic();
+		Err(Lost)
+	}
+	/// the next l.len() frames (l and r the same length): each block of the engine's through the
+	/// master effects at these values; the note ids the component hands back to `ended(i, id)`, at
+	/// frame i of l. A block not finite or past ENGINE_BOUND (a broken engine): it and the rest of
+	/// the frames silent, the effects from silence, and the engine ends every note (panic): Err(Fault)
+	pub fn render(
+		&mut self,
+		l: &mut [f32],
+		r: &mut [f32],
+		effects: &mut Fx,
+		values: &[f32; fx::COUNT],
+		mut ended: impl FnMut(usize, i32),
+	) -> Result<(), Fault> {
+		let (inst, mut fault) = (&mut self.inst, false);
+		self.blocks.play(l, r, |i, _, events, out| {
+			if fault {
+				*out = [[0.0; NSC_BLOCK]; 2]; // (its events dropped: the panic below drops the rest)
+			} else {
+				engine_block(inst, events, None, out, |id| ended(i, id));
+			}
+			fault |= through_effects(out, effects, values).is_err();
 		});
+		if fault {
+			self.panic();
+			return Err(Fault);
+		}
+		Ok(())
+	}
+	/// the next block whole, on the blocks' grid (an offline render's, offline.rs): from its events,
+	/// or from the voices' controls when given; its samples as the component gives them
+	fn block(&mut self, controls: Option<(&[NscVoice], &NscGlobals)>, out: &mut [[f32; NSC_BLOCK]; 2]) {
+		let (_, events) = self.blocks.next_block();
+		engine_block(&mut self.inst, events, controls, out, |_| {});
 	}
 }
 
 /// one block of an instance into out: from its events, or from the voices' controls
-/// (process_voices: the embedded profile) when given. (The notes have no ids: the ones handed back
-/// are dropped.)
-fn engine_block(e: &mut Instance, events: &[NscEvent], controls: Option<(&[NscVoice], &NscGlobals)>, out: &mut [[f32; NSC_BLOCK]; 2]) {
+/// (process_voices: the embedded profile) when given; the note ids it hands back to ended
+fn engine_block(
+	e: &mut Instance,
+	events: &[NscEvent],
+	controls: Option<(&[NscVoice], &NscGlobals)>,
+	out: &mut [[f32; NSC_BLOCK]; 2],
+	ended: impl FnMut(i32),
+) {
 	match controls {
 		Some((voices, g)) => e.process_voices(voices, g, out),
 		None => e.process(events, out),
 	}
-	e.ended_all(|_| {});
+	e.ended_all(ended);
 }
 
-/// one block of the engine's through the master effects, at these values
-fn effects_block(effects: &mut Fx, values: &[f32; fx::COUNT], out: &mut [[f32; NSC_BLOCK]; 2]) {
+/// one block of the engine's through the master effects at these values. Not finite or past
+/// ENGINE_BOUND (a broken engine): silent, and the effects from silence before it, Err(Fault)
+// (!(x <= bound): a NaN breaks it too)
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
+fn through_effects(out: &mut [[f32; NSC_BLOCK]; 2], effects: &mut Fx, values: &[f32; fx::COUNT]) -> Result<(), Fault> {
+	let broken = out.iter().flatten().any(|&x| !(x.abs() <= ENGINE_BOUND));
+	if broken {
+		*out = [[0.0; NSC_BLOCK]; 2];
+		effects.reset();
+	}
 	effects.sync(values);
 	effects.process(out);
+	if broken { Err(Fault) } else { Ok(()) }
 }
 
 #[derive(Clone, Copy)]
@@ -161,8 +246,12 @@ impl MidiSetup {
 		(r[2] != 0).then_some([r[0], r[1]])
 	}
 
-	/// the setup again, into an engine at its frame f
+	/// the setup again, into an engine at its frame f (its queue empty: a new engine, or one that
+	/// stopped; 224 events at most)
 	fn replay(&self, e: &mut Engine, f: u64) {
+		let mut push = |w: [u32; 4]| {
+			let _ = e.push(f, w, -1, |_| {});
+		};
 		for (ch, c) in self.ch.iter().enumerate() {
 			for (d, lsb) in [(&c.mcm, 6u32), (&c.range, 0u32)] {
 				if d[2] == 0 {
@@ -178,30 +267,45 @@ impl MidiSetup {
 					base | 100 << 8 | 127,
 				];
 				for s in seq {
-					e.push(f, &[s, 0, 0, 0]);
+					push([s, 0, 0, 0]);
 				}
 			}
 			for p in [&c.mcm2, &c.range2] {
 				if p[0] != 0 {
-					e.push(f, &[p[0], p[1], 0, 0]);
+					push([p[0], p[1], 0, 0]);
 				}
 			}
 		}
 	}
 }
 
-/// the awva contract's bound on an engine's output (2, at its scale: nominal +-1): beyond it the
-/// engine is broken
-const ENGINE_BOUND: f32 = 2.0;
+/// Why the Player didn't take a rate (nothing changed)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RateError {
+	/// the effects don't run at it (fx::RATES)
+	Effects(i32),
+	/// the engine refused it
+	Init(InitError),
+}
+
+/// What a buffer of the Player did
+#[derive(Clone, Copy, Debug)]
+pub struct Played {
+	/// the safety chain's peaks and least gain
+	pub out: SafetyResult,
+	/// the engine broke the bound: the buffer muted, the engine reset (a strict one stopped)
+	pub fault: bool,
+}
 
 /// The sound: the engine playing (none: silence), the master effects and their values, the safety
-/// chain, the controller's MIDI setup
+/// chain, the controller's MIDI setup, at a rate (48 kHz until set_rate)
 pub struct Player {
 	engine: Option<Box<Engine>>,
 	fx: Fx,
 	fx_values: [f32; fx::COUNT],
 	safety: Safety,
 	setup: MidiSetup,
+	rate: i32,
 	/// a strict engine that broke the bound: silent until the next swap
 	stopped: bool,
 }
@@ -214,19 +318,38 @@ impl Default for Player {
 			fx_values: fx::defaults(),
 			safety: Safety::default(),
 			setup: MidiSetup::default(),
+			rate: 48000,
 			stopped: false,
 		}
 	}
 }
 
 impl Player {
-	/// at a rate: the effects and the safety chain from silence (their values kept); false: a rate
-	/// the effects don't run at (a component's range: no engine runs at it either), the effects as
-	/// they were
-	#[must_use]
-	pub fn prepare(&mut self, rate: i32) -> bool {
+	/// the rate it plays at
+	pub fn rate(&self) -> i32 {
+		self.rate
+	}
+	/// another rate, all or nothing: the engine initialised at it (its sound kept), the effects and
+	/// the safety chain from silence at it, the controller's setup replayed. Err: the effects don't
+	/// run at it, or the engine refused it: nothing changed
+	pub fn set_rate(&mut self, rate: i32) -> Result<(), RateError> {
+		if !fx::RATES.contains(&rate) {
+			return Err(RateError::Effects(rate));
+		}
+		if let Some(e) = self.engine.as_mut() {
+			e.reinit(rate).map_err(RateError::Init)?;
+		}
+		let ran = self.fx.init(rate);
+		debug_assert!(ran, "a rate in RATES");
 		self.safety.prepare(rate);
-		self.fx.init(rate)
+		self.rate = rate;
+		self.replay();
+		Ok(())
+	}
+	/// the effects and the safety chain from silence (their values kept): a stream's start
+	pub fn restart(&mut self) {
+		self.fx.reset();
+		self.safety.prepare(self.rate);
 	}
 	pub fn engine(&self) -> Option<&Engine> {
 		self.engine.as_deref()
@@ -247,8 +370,8 @@ impl Player {
 		self.stopped
 	}
 
-	// Every way the engine forgets the MIDI it was sent (a new one, a reset, an init at another rate)
-	// goes through here: the controller's setup replayed into it at once.
+	// Every way the engine forgets the MIDI it was sent (a new one, a panic, a lost event, a fault,
+	// an init at another rate) goes through replay(): the controller's setup sent to it at once.
 
 	/// a new engine (None: silence): the controller's setup replayed into it, faded in; the old one
 	/// returned
@@ -259,22 +382,12 @@ impl Player {
 		self.safety.fade_in(0.030);
 		old
 	}
-	/// every note ended: the engine reset, its queue dropped, the controller's setup replayed
+	/// every note ended: the engine reset, nothing queued, the controller's setup replayed
 	pub fn panic(&mut self) {
 		if let Some(e) = self.engine.as_mut() {
-			e.inst.reset();
-			e.blocks.drop_events();
+			e.panic();
 		}
 		self.replay();
-	}
-	/// the engine at another rate (its sound kept), the controller's setup replayed; refused:
-	/// nothing changed
-	pub fn reinit(&mut self, rate: i32) -> Result<(), InitError> {
-		if let Some(e) = self.engine.as_mut() {
-			e.reinit(rate)?;
-		}
-		self.replay();
-		Ok(())
 	}
 	fn replay(&mut self) {
 		if let Some(e) = self.engine.as_mut() {
@@ -282,57 +395,46 @@ impl Player {
 			self.setup.replay(e, f);
 		}
 	}
-	/// an event at an absolute frame of the engine (in time order)
+	/// an event at an absolute frame of the engine (in time order). The queue full: lost, every
+	/// note ended (Engine::push; the app's MIDI is placed ahead of the buffer it comes in, so its
+	/// audio can't be played up to it first)
 	pub fn event(&mut self, f: u64, w: &[u32; 4]) {
 		self.setup.see(w);
-		if let Some(e) = self.engine.as_mut() {
-			e.push(f, w);
+		if let Some(e) = self.engine.as_mut()
+			&& e.push(f, *w, -1, |_| {}).is_err()
+		{
+			self.replay();
 		}
 	}
 
-	/// the next frames: the engine, the effects, the safety chain. A sample past the engine bound
-	/// (or not finite) faults the block: muted, the engine reset (a strict one stopped)
-	pub fn render(&mut self, l: &mut [f32], r: &mut [f32]) -> SafetyResult {
-		match self.engine.as_mut() {
-			Some(e) if !self.stopped => e.render(l, r, &mut self.fx, &self.fx_values),
+	/// the next frames: the engine through the effects (Engine::render), the safety chain. A fault
+	/// mutes the buffer and fades in again (a strict engine stopped)
+	pub fn render(&mut self, l: &mut [f32], r: &mut [f32]) -> Played {
+		let fault = match self.engine.as_mut() {
+			Some(e) if !self.stopped => e.render(l, r, &mut self.fx, &self.fx_values, |_, _| {}).is_err(),
 			_ => {
 				l.fill(0.0);
 				r.fill(0.0);
+				false
 			}
+		};
+		if fault {
+			l.fill(0.0);
+			r.fill(0.0);
+			self.faulted();
 		}
-		self.out(l, r)
+		Played { out: self.safety.process(l, r), fault }
 	}
-	/// the engine's samples (through the effects) out: the bound, then the safety chain
-	// (!(x <= bound): a NaN breaks it too)
-	#[allow(clippy::neg_cmp_op_on_partial_ord)]
-	fn out(&mut self, l: &mut [f32], r: &mut [f32]) -> SafetyResult {
-		if let Some(i) = (0..l.len()).find(|&i| !(l[i].abs() <= ENGINE_BOUND) || !(r[i].abs() <= ENGINE_BOUND)) {
-			l[i] = f32::NAN; // (a fault below: the block muted, the engine reset)
-			if self.engine.as_ref().is_some_and(|e| e.strict) {
-				self.stopped = true;
-			}
-		}
-		let res = self.safety.process(l, r);
-		if res.fault {
-			self.panic();
-			self.fx.reset();
-		}
-		res
-	}
-	/// the next frames of the engine and the effects alone: what render() gives the safety chain
-	/// (the engine's output, as the plugins give it); silence with no engine
-	pub fn render_engine(&mut self, l: &mut [f32], r: &mut [f32]) {
-		match self.engine.as_mut() {
-			Some(e) => e.render(l, r, &mut self.fx, &self.fx_values),
-			None => {
-				l.fill(0.0);
-				r.fill(0.0);
-			}
-		}
+	/// after a fault (the engine reset, the effects from silence): its setup again, the output faded
+	/// in; a strict engine stopped
+	fn faulted(&mut self) {
+		self.stopped = self.engine.as_ref().is_some_and(|e| e.strict);
+		self.replay();
+		self.safety.fade_in(0.300);
 	}
 	/// the next block whole, tapped (an offline render's, offline.rs): the engine's from its events,
 	/// or from the voices' controls when given; at Tap::Engine its samples as the component gives
-	/// them, else through the effects and out as render_engine() and render() play them
+	/// them, else through the effects and out as render() plays them
 	pub(crate) fn block(
 		&mut self,
 		controls: Option<(&[NscVoice], &NscGlobals)>,
@@ -341,19 +443,25 @@ impl Player {
 		r: &mut [f32; NSC_BLOCK],
 	) {
 		let mut out = [[0.0f32; NSC_BLOCK]; 2];
+		let mut fault = false;
 		if !self.stopped
 			&& let Some(e) = self.engine.as_mut()
 		{
-			let (_, events) = e.blocks.next_block();
-			engine_block(&mut e.inst, events, controls, &mut out);
+			e.block(controls, &mut out);
 			if tap != Tap::Engine {
-				effects_block(&mut self.fx, &self.fx_values, &mut out);
+				if through_effects(&mut out, &mut self.fx, &self.fx_values).is_err() {
+					e.panic();
+					fault = true;
+				}
 				out = out.map(|c| c.map(flush));
 			}
 		}
+		if fault {
+			self.faulted();
+		}
 		[*l, *r] = out;
 		if tap == Tap::Output {
-			let _ = self.out(l, r);
+			let _ = self.safety.process(l, r);
 		}
 	}
 }
@@ -362,6 +470,132 @@ impl Player {
 mod tests {
 	use super::*;
 	use crate::offline::mpe_controller_performance;
+	use awva_component::abi::{NscComponent, NscConfig, NscDesc};
+	use std::ffi::c_void;
+
+	const VA: &NscComponent = &awva_va::awva_va_full;
+
+	/// va's init, at 48 kHz whatever the rate asked (a component that runs at every rate it declares)
+	unsafe extern "C" fn init_any_rate(s: *mut c_void, st: *mut c_void, b: *mut c_void, cfg: *const NscConfig) -> i32 {
+		// SAFETY: the host's arguments, passed on
+		unsafe { (VA.init)(s, st, b, &NscConfig { sample_rate: 48000, ..*cfg }) }
+	}
+	/// va's process, then sample 5 of its block at the value of these bits while a voice sounds
+	unsafe extern "C" fn sounding_at<const BITS: u32>(s: *mut c_void, n: i32, ev: *const NscEvent, k: i32, out: *const *mut f32) {
+		// SAFETY: the host's arguments, passed on; its first channel of n frames
+		unsafe {
+			(VA.process)(s, n, ev, k, out);
+			if (VA.active_voices)(s) > 0 {
+				*(*out).add(5) = f32::from_bits(BITS);
+			}
+		}
+	}
+	/// va with its rates edited (and taken: init_any_rate) and its process another
+	fn va_with(
+		min_rate: i32,
+		max_rate: i32,
+		process: unsafe extern "C" fn(*mut c_void, i32, *const NscEvent, i32, *const *mut f32),
+	) -> Component {
+		// SAFETY: va's descriptor, constant data
+		let d = NscDesc { min_rate, max_rate, ..unsafe { *VA.desc } };
+		Component::new(Box::leak(Box::new(NscComponent {
+			desc: Box::leak(Box::new(d)),
+			init: init_any_rate,
+			reset: VA.reset,
+			mode: VA.mode,
+			process,
+			process_voices: VA.process_voices,
+			active_voices: VA.active_voices,
+			ended: VA.ended,
+			voices: VA.voices,
+			preset: VA.preset,
+			set_preset: VA.set_preset,
+			param: VA.param,
+			set_param: VA.set_param,
+			param_index: VA.param_index,
+			load_preset: VA.load_preset,
+			save_preset: VA.save_preset,
+			load_values: VA.load_values,
+		})))
+		.expect("va's ABI")
+	}
+	/// a Note On (MIDI 2.0, channel 1) of key 60
+	const NOTE_ON: [u32; 4] = [0x4091_3c00, 0xc000_0000, 0, 0];
+	const NOTE_OFF: [u32; 4] = [0x4081_3c00, 0, 0, 0];
+
+	/// a Player playing an engine of c, a note held from frame 0; its first 1024 frames rendered
+	fn playing(c: Component, strict: bool) -> (Player, Vec<Played>) {
+		let mut p = Player::default();
+		let mut e = Engine::new(c, 48000).expect("48 kHz");
+		e.set_strict(strict);
+		let _ = p.swap(Some(e));
+		p.event(0, &NOTE_ON);
+		let (mut l, mut r) = ([0.0f32; 256], [0.0f32; 256]);
+		let played = (0..4).map(|_| p.render(&mut l, &mut r)).collect();
+		(p, played)
+	}
+
+	#[test]
+	fn a_broken_engine_faults_before_the_effects() {
+		// (final review awva-rest 1) the bound is checked on the engine's own block: the effects
+		// clamp and limit theirs, so after them a NaN or a blow-up never showed
+		let broken = [
+			("NaN", va_with(11025, 192000, sounding_at::<0x7fc0_0000>)),
+			("1e30", va_with(11025, 192000, sounding_at::<0x7149_f2ca>)),
+			("-20", va_with(11025, 192000, sounding_at::<0xc1a0_0000>)),
+		];
+		for (what, c) in broken {
+			let (mut p, played) = playing(c, false);
+			assert!(played[0].fault, "{what}: a fault");
+			assert_eq!(p.engine().expect("set").instance().active_voices(), 0, "{what}: the engine reset, every note ended");
+			let (mut l, mut r) = ([1.0f32; 256], [1.0f32; 256]);
+			assert!(!p.render(&mut l, &mut r).fault && l.iter().chain(&r).all(|&x| x == 0.0), "{what}: then silence, no fault");
+			let (p, played) = playing(c, true);
+			assert!(played[0].fault && p.stopped(), "{what}: a strict engine stopped");
+		}
+	}
+
+	#[test]
+	fn a_loud_engine_within_the_bound_plays_on() {
+		let (p, played) = playing(va_with(11025, 192000, sounding_at::<0x4100_0000>), true); // (8.0)
+		assert!(played.iter().all(|x| !x.fault) && !p.stopped());
+		assert!(p.engine().expect("set").instance().active_voices() > 0);
+	}
+
+	#[test]
+	fn a_rate_refused_changes_nothing() {
+		// (final review awva-rest 2) a component that runs at 384 kHz, which the effects don't: the
+		// engine isn't initialised at it (its note sounds on), the player stays at its rate
+		let (mut p, _) = playing(va_with(11025, 384000, VA.process), false);
+		assert_eq!(p.set_rate(384000), Err(RateError::Effects(384000)));
+		let (mut l, mut r) = ([0.0f32; 256], [0.0f32; 256]);
+		let _ = p.render(&mut l, &mut r);
+		assert!(p.rate() == 48000 && p.engine().expect("set").instance().active_voices() > 0, "the engine as it was");
+		// one that runs up to 96 kHz: refused by the engine, the effects as they were
+		let (mut p, _) = playing(va_with(11025, 96000, VA.process), false);
+		assert!(matches!(p.set_rate(192000), Err(RateError::Init(_))));
+		let _ = p.render(&mut l, &mut r);
+		assert!(p.rate() == 48000 && p.engine().expect("set").instance().active_voices() > 0);
+		assert_eq!(p.set_rate(96000), Ok(()));
+		assert_eq!(p.rate(), 96000);
+	}
+
+	#[test]
+	fn a_note_off_the_queue_cant_take_ends_every_note() {
+		// (final review awva-rest 5) 4096 events wait ahead of the audio: the Note Off after them is
+		// lost, and the engine ends every note for it (it used to be dropped: the note hung)
+		let (mut p, _) = playing(va_with(11025, 192000, VA.process), false);
+		for _ in 0..4096 {
+			p.event(48000, &[0x2090_4000, 0, 0, 0]); // (a Note On of another key, far ahead)
+		}
+		assert!(p.engine().expect("set").instance().active_voices() > 0, "the note sounds");
+		p.event(48000, &NOTE_OFF);
+		let (mut l, mut r) = ([0.0f32; 256], [0.0f32; 256]);
+		for _ in 0..48000 * 2 / 256 {
+			let _ = p.render(&mut l, &mut r);
+		}
+		assert_eq!(p.engine().expect("set").instance().active_voices(), 0, "no note hangs");
+	}
 
 	/// a MIDI 1.0 control change on channel 1, in UMP
 	fn cc(s: &mut MidiSetup, c: u32, v: u32) {
@@ -392,7 +626,6 @@ mod tests {
 		}
 		let run = |switch_first: bool| {
 			let mut p = Player::default();
-			assert!(p.prepare(48000));
 			p.safety_mut().set_now_db(0.0);
 			let (a, b) = (Engine::new(c, 48000).expect("48 kHz"), Engine::new(c, 48000).expect("48 kHz"));
 			let mut k = 0;

@@ -16,8 +16,7 @@
 #   awva_<engine>_auv2     awva_<engine>.component (macOS)
 #   clap_host_test         the CLI CLAP host the proofs run (tests/clap_host_test.cpp)
 #   vst3_host_test         the CLI VST3 host (tests/vst3_host_test.cpp); au_host_test the AU's (macOS)
-#   ctest -L plugin        per engine: info, the default scripted performance (its controls file)
-#                          bit for bit against awva_render --ctl,
+#   ctest -L plugin        per engine: info,
 #                          UMP and MIDI 1.0 bit for bit against the engine's component library, CLAP notes,
 #                          20 overlapping CLAP notes (one NOTE_END each, per-note brightness), a MIDI
 #                          file bit for bit against awva_render --midi, the expressive performances
@@ -63,16 +62,15 @@ foreach(_d CLAP_SDK_ROOT VST3_SDK_ROOT)
   endif()
 endforeach()
 
-# --- awva: the engines and their component libraries, awva's programs, the scripted performances ------
+# --- awva: the engines and their component libraries, awva's programs -----------------------------------
 add_subdirectory("${AWVA_DIR}/dsp" awva/dsp)
 add_library(awva_host_options INTERFACE)
 target_compile_options(awva_host_options INTERFACE -Wall -Wextra)
 enable_testing()
 add_subdirectory("${AWVA_DIR}/sdk" awva/sdk EXCLUDE_FROM_ALL) # (only what the plugins and proofs use is built)
-# the reference renderer (AWVA_RENDER) and the scripted performances' controls files (AWVA_PERFORMANCE_DIR)
+# the reference renderer (AWVA_RENDER)
 include("${AWVA_DIR}/tools/harness/performances.cmake")
 awva_programs()
-awva_performance_files()
 
 # --- clap-wrapper (the submodule): its functions only -------------------------------------------------
 set(CLAP_WRAPPER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/clap-wrapper")
@@ -259,11 +257,11 @@ target_link_libraries(make_expressive PRIVATE awva_plugin_test_options awva_rs)
 target_compile_definitions(make_expressive PRIVATE $<$<PLATFORM_ID:Windows>:_CRT_SECURE_NO_WARNINGS>)
 add_executable(clap_host_test tests/clap_host_test.cpp tests/clap_host_proofs.cpp tests/clap_host_notes.cpp tests/clap_host_bench.cpp
   tests/clap_host_info.cpp tests/clap_host_stress.cpp) # (the shared host: tests/clap_host.h)
-target_include_directories(clap_host_test PRIVATE "${CLAP_SDK_ROOT}/include" "${AWVA_DIR}/component/include" include)
+target_include_directories(clap_host_test PRIVATE "${CLAP_SDK_ROOT}/include" "${AWVA_DIR}/component/include")
 # (awva_rs: the master effects, tests/expressive.h through_fx)
 target_link_libraries(clap_host_test PRIVATE awva_plugin_test_options awva_host_options awva_rs ${CMAKE_DL_LIBS})
 target_compile_definitions(clap_host_test PRIVATE $<$<PLATFORM_ID:Windows>:_CRT_SECURE_NO_WARNINGS>)
-add_dependencies(clap_host_test awva_programs awva_performance_files nsc_components make_test_midi make_expressive)
+add_dependencies(clap_host_test awva_programs nsc_components make_test_midi make_expressive)
 
 # the component ABI's conformance (awva's awva_conformance, docs/conformance.md) on each engine's
 # component as the plugins build it: the same awva_add_component, here as a loadable library. A
@@ -348,9 +346,6 @@ foreach(v IN LISTS AWVA_ENGINES)
   endif()
   set(_lib "$<TARGET_FILE:nsc_${v}>")
   add_test(NAME plugin.${v}.info COMMAND clap_host_test info "${_clap}" "${_lib}" "${AWVA_DIR}/presets/${v}")
-  add_test(NAME plugin.${v}.perf COMMAND "${CMAKE_COMMAND}" "-DENGINE=${v}" "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/proof"
-    "-DRENDER=${AWVA_RENDER}" "-DHOST=$<TARGET_FILE:clap_host_test>" "-DCLAP=${_clap}" "-DCTL=${AWVA_PERFORMANCE_DIR}/default.ctl"
-    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/perf_proof.cmake")
   add_test(NAME plugin.${v}.midi COMMAND "${CMAKE_COMMAND}" "-DENGINE=${v}" "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/proof"
     "-DRENDER=${AWVA_RENDER}" "-DHOST=$<TARGET_FILE:clap_host_test>" "-DCLAP=${_clap}"
     "-DMAKE_MIDI=$<TARGET_FILE:make_test_midi>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/midi_proof.cmake")
@@ -382,7 +377,7 @@ foreach(v IN LISTS AWVA_ENGINES)
     list(APPEND _expressive plugin.${v}.expressive.au)
     set(_bench_au "-DAU_HOST=$<TARGET_FILE:au_host_test>" "-DAU=${_au}")
   endif()
-  set_tests_properties(plugin.${v}.info plugin.${v}.perf plugin.${v}.ump plugin.${v}.notes plugin.${v}.many plugin.${v}.midi plugin.${v}.vst3_presets
+  set_tests_properties(plugin.${v}.info plugin.${v}.ump plugin.${v}.notes plugin.${v}.many plugin.${v}.midi plugin.${v}.vst3_presets
     ${_expressive} PROPERTIES LABELS plugin)
   list(APPEND _bench_cmds COMMAND "${CMAKE_COMMAND}" -DENGINE=${v} "-DCLAP_HOST=$<TARGET_FILE:clap_host_test>" "-DCLAP=${_clap}" "-DLIB=${_lib}"
     "-DVST3_HOST=$<TARGET_FILE:vst3_host_test>" "-DVST3=${_vst3}" ${_bench_au} "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/bench"

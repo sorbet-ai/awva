@@ -45,7 +45,7 @@ use awva_host::catalog::{Catalog, Entry, Folders, Preset};
 use awva_host::files;
 use awva_host::fx;
 use awva_host::paths::data_dir;
-use awva_host::player::{Engine, Player};
+use awva_host::player::{Engine, Player, RateError};
 use awva_host::safety::{START_DEFAULT_DB, START_MAX_DB, master_db};
 use awva_host::wav::WavWriter;
 use awva_host::{Component, Consumer, InitError, Producer, View, ring, text, ump};
@@ -244,8 +244,8 @@ struct AudioSide {
 	rings: Vec<PortRx>,
 	/// the samples as they go to the device, for the probe's thread
 	probe: Producer<(f32, f32)>,
+	/// the sound, at the stream's rate
 	player: Player,
-	rate: i32,
 	batch: Box<[Batched; BATCH]>,
 	/// the frames MIDI is placed at, on the engine's steps
 	spread: StepSpread,
@@ -370,7 +370,7 @@ impl Shared {
 		// (in arrival order, across the ports; a port's own in its order: the keys are unique, so the
 		// sort in place, which allocates nothing, keeps it)
 		a.batch[..k].sort_unstable_by_key(|b| (b.ns, b.seq));
-		let rate = a.rate;
+		let rate = a.player.rate();
 		let step = ((rate + 499) / 500) as u64; // (the engine's 2 ms step, frames)
 		for i in 0..k {
 			let b = a.batch[i];
@@ -387,11 +387,12 @@ impl Shared {
 		if lost {
 			a.player.panic(); // (every note ended: one whose Note Off was lost among them)
 		}
-		let res = a.player.render(l, r);
+		let played = a.player.render(l, r);
+		let res = played.out;
 		self.peak_l.max(res.peak_l);
 		self.peak_r.max(res.peak_r);
 		self.min_gain.min(res.min_gain);
-		if res.fault {
+		if played.fault {
 			self.faults.fetch_add(1, Ordering::SeqCst);
 		}
 		self.stopped.store(a.player.stopped() as i32, Ordering::SeqCst);
@@ -421,7 +422,7 @@ impl AudioCallback for Shared {
 		// stream that opened again by itself at another rate plays silence until the UI thread has
 		// set the engine to it: midi_refresh)
 		match self.audio.try_lock() {
-			Ok(mut a) if a.rate == rate => self.render_into(&mut a, l, r, host_ns),
+			Ok(mut a) if a.player.rate() == rate => self.render_into(&mut a, l, r, host_ns),
 			_ => {
 				l.fill(0.0);
 				r.fill(0.0);
@@ -535,7 +536,6 @@ impl Core {
 				rings,
 				probe: probe_tx,
 				player: Player::default(),
-				rate: 48000,
 				batch: Box::new([Batched::default(); BATCH]),
 				spread: StepSpread::default(),
 				clock: XrunClock::default(),
@@ -1288,15 +1288,14 @@ impl Core {
 	}
 
 	/// the engine and the effects at the stream's rate (the engine initialised again, its sound
-	/// kept); Err: it doesn't run at it (the engine unchanged)
+	/// kept); Err: the effects or the engine don't run at it (nothing changed: Player::set_rate)
 	fn set_rate(&mut self, r: i32) -> Result<(), Error> {
 		let mut a = self.shared.side();
-		if r != a.rate {
-			a.player.reinit(r).map_err(Error::Init)?;
-			if !a.player.prepare(r) {
-				return Err(Error::Effects(r)); // (no engine refused it first)
-			}
-			a.rate = r;
+		if r != a.player.rate() {
+			a.player.set_rate(r).map_err(|e| match e {
+				RateError::Effects(r) => Error::Effects(r),
+				RateError::Init(e) => Error::Init(e),
+			})?;
 			self.rate = r;
 		}
 		Ok(())
@@ -1309,7 +1308,7 @@ impl Core {
 		let lowered = new_device && self.master_db > START_MAX_DB;
 		{
 			let mut a = self.shared.side();
-			let _ = a.player.prepare(self.rate); // (set_rate's, or the start's: the effects run at it)
+			a.player.restart();
 			if lowered {
 				a.player.safety_mut().set_target_db(START_MAX_DB);
 			}

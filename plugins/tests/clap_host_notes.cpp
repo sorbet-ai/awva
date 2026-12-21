@@ -80,7 +80,7 @@ int notes_test() {
 	if (!same) std::printf("     first difference at sample %zu\n", first);
 	bool all_sizes = true;
 	for (int bs : {1, 7, 32, 33, 500, 4096}) all_sizes = all_sizes && same_bits(a, play(clap, frames, bs));
-	all_sizes = all_sizes && same_bits(a, play(clap, frames, 0, 48000, false, nullptr, 7));
+	all_sizes = all_sizes && same_bits(a, play(clap, frames, 0, 48000, false, 7));
 	check(all_sizes, "the same output for host blocks of 1, 7, 32, 33, 500, 4096 and random sizes");
 	double peak = 0;
 	bool finite = true;
@@ -104,7 +104,7 @@ int notes_test() {
 	std::vector<Skipped> skipped;
 	note_ends = 0;
 	false_silence = 0;
-	const std::vector<float> sleeping = play(twice, 2 * span, 256, 48000, false, nullptr, 1, &skipped);
+	const std::vector<float> sleeping = play(twice, 2 * span, 256, 48000, false, 1, &skipped);
 	const int ends = note_ends;
 	uint64_t between = 0, all = 0; // (the frames it slept before the second performance; in all)
 	for (const Skipped& k : skipped) between += k.at < span + clap.front().frame ? k.n : 0, all += k.n;

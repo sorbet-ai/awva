@@ -51,8 +51,7 @@
 //!   plugin.rs      the plugin's shared, main-thread and audio-thread parts (clack's)
 //!   audio.rs       notes, expressions and MIDI into the component's queue; the blocks; process()
 //!   state.rs       presets and state; the state, preset-load and preset-discovery
-//!   ports.rs       the audio and note ports, parameters, voice info, tail, VST3 info, the test
-//!                  extension
+//!   ports.rs       the audio and note ports, parameters, voice info, tail, VST3 info
 //!   gui.rs         the editor as the gui extension
 //!   editor/        the editor: its layout and input, its painting, its window
 pub mod audio;
@@ -105,7 +104,6 @@ impl Plugin for AwvaPlugin {
 			.register::<ports::Tail>()
 			.register::<PluginGui>()
 			.register::<PluginPresetLoad>()
-			.register::<ports::VoiceControls>()
 			.register::<PluginAsVST3>();
 	}
 }

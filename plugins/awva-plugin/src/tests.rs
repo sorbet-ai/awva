@@ -24,7 +24,7 @@ use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::CLAP_VERSION;
 
 use awva_host::Component;
-use awva_host::abi::NscComponent;
+use awva_host::abi::{NscComponent, NscConfig, NscDesc, NscEvent};
 
 use crate::Entry;
 
@@ -632,32 +632,57 @@ fn every_engines_presets_have_names_of_their_own() {
 	}
 }
 
-/// va's component, refusing every configuration (no voices)
-fn refusing() -> &'static NscComponent {
-	let va = &awva_va::awva_va_full;
+const VA_C: &NscComponent = &awva_va::awva_va_full;
+type InitFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *const NscConfig) -> i32;
+type ProcessFn = unsafe extern "C" fn(*mut c_void, i32, *const NscEvent, i32, *const *mut f32);
+
+/// va's component with its descriptor edited, and its init and process these
+fn va_as(edit: impl FnOnce(&mut NscDesc), init: InitFn, process: ProcessFn) -> &'static NscComponent {
 	// SAFETY: va's descriptor, constant data
-	let mut d = unsafe { *va.desc };
-	d.max_voices = 0;
+	let mut d = unsafe { *VA_C.desc };
+	edit(&mut d);
 	Box::leak(Box::new(NscComponent {
 		desc: Box::leak(Box::new(d)),
-		init: va.init,
-		reset: va.reset,
-		mode: va.mode,
-		process: va.process,
-		process_voices: va.process_voices,
-		active_voices: va.active_voices,
-		ended: va.ended,
-		voices: va.voices,
-		preset: va.preset,
-		set_preset: va.set_preset,
-		param: va.param,
-		set_param: va.set_param,
-		param_index: va.param_index,
-		load_preset: va.load_preset,
-		save_preset: va.save_preset,
-		load_values: va.load_values,
+		init,
+		reset: VA_C.reset,
+		mode: VA_C.mode,
+		process,
+		process_voices: VA_C.process_voices,
+		active_voices: VA_C.active_voices,
+		ended: VA_C.ended,
+		voices: VA_C.voices,
+		preset: VA_C.preset,
+		set_preset: VA_C.set_preset,
+		param: VA_C.param,
+		set_param: VA_C.set_param,
+		param_index: VA_C.param_index,
+		load_preset: VA_C.load_preset,
+		save_preset: VA_C.save_preset,
+		load_values: VA_C.load_values,
 	}))
 }
+/// va's component, refusing every configuration (no voices)
+fn refusing() -> &'static NscComponent {
+	va_as(|d| d.max_voices = 0, VA_C.init, VA_C.process)
+}
+/// va's init at 48 kHz whatever the rate asked (a component that runs at every rate it declares)
+unsafe extern "C" fn init_any_rate(s: *mut c_void, st: *mut c_void, b: *mut c_void, cfg: *const NscConfig) -> i32 {
+	// SAFETY: the host's arguments, passed on
+	unsafe { (VA_C.init)(s, st, b, &NscConfig { sample_rate: 48000, ..*cfg }) }
+}
+/// va's process, then a NaN in its block while a voice sounds (a broken engine)
+unsafe extern "C" fn nan_while_sounding(s: *mut c_void, n: i32, ev: *const NscEvent, k: i32, out: *const *mut f32) {
+	// SAFETY: the host's arguments, passed on; its first channel of n frames
+	unsafe {
+		(VA_C.process)(s, n, ev, k, out);
+		if (VA_C.active_voices)(s) > 0 {
+			*(*out).add(5) = f32::NAN;
+		}
+	}
+}
+static TO_384K: EntryDescriptor =
+	clack_plugin::clack_entry!(Entry, |_| Entry::new(va_as(|d| d.max_rate = 384000, init_any_rate, VA_C.process)));
+static BROKEN: EntryDescriptor = clack_plugin::clack_entry!(Entry, |_| Entry::new(va_as(|_| {}, VA_C.init, nan_while_sounding)));
 static REFUSING: EntryDescriptor = clack_plugin::clack_entry!(Entry, |_| Entry::new(refusing()));
 
 #[test]
@@ -676,4 +701,43 @@ fn a_host_load_after_the_editors_choice_wins() {
 	p.callback();
 	assert_eq!(p.shared().preset(), 5);
 	assert_eq!(p.shared().view.preset(), 5);
+}
+
+#[test]
+fn a_rate_the_effects_refuse_keeps_the_plugin() {
+	// (final review awva-rest 3) a component that runs at 384 kHz, which the effects don't: refused
+	// before anything changes, and the plugin activates at another rate after
+	let mut p = Plug::of(&TO_384K).expect("the plugin");
+	assert!(!p.activate(384000.0), "refused");
+	assert!(p.activate(48000.0), "the instance is still the plugin's");
+	let a = p.process(256, &[Ev::On { t: 0, key: 60, id: 7 }]);
+	assert!(a.l.iter().any(|&x| x != 0.0), "it plays");
+}
+
+#[test]
+fn a_note_off_the_queue_cant_take_ends_every_note() {
+	// (final review awva-rest 5) more events at one time than the queue holds: the one it can't
+	// take is lost, and every note ends for it (the Note Off among them used to leave its note held)
+	let mut p = Plug::new();
+	assert!(p.activate(48000.0));
+	let mut evs = vec![Ev::On { t: 0, key: 60, id: 7 }];
+	evs.extend((0..5000).map(|_| Ev::Midi { t: 10, data: [0xb0, 7, 100] }));
+	evs.push(Ev::Off { t: 10, key: 60, id: 7 });
+	let a = p.process(256, &evs);
+	let (out, slept) = p.play_out(4.0, 48000.0);
+	assert_eq!(ends(&[a.out, out].concat()), [7], "its NOTE_END, once");
+	assert!(slept, "no note hangs: it sleeps");
+}
+
+#[test]
+fn a_broken_engine_ends_every_note_and_is_silenced() {
+	// (final review awva-rest 1) a NaN from the engine: its blocks silent, the engine reset, its
+	// notes ended (through the effects it used to play on, limited)
+	let mut p = Plug::of(&BROKEN).expect("the plugin");
+	assert!(p.activate(48000.0));
+	let a = p.process(256, &[Ev::On { t: 0, key: 60, id: 7 }]);
+	assert!(a.l.iter().all(|&x| x == 0.0), "silent");
+	assert_eq!(ends(&a.out), [7], "its NOTE_END");
+	let (out, slept) = p.play_out(4.0, 48000.0);
+	assert!(ends(&out).is_empty() && slept);
 }

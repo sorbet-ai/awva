@@ -15,8 +15,10 @@
 //!   fx.rs          the master effects after the engine (awva-fx, the board's): their parameters,
 //!                  the values a host keeps, the effect the audio thread runs
 //!   safety.rs      the output's safety chain: the master level, a true-peak limiter, a ceiling
-//!   player.rs      the sound: an engine (an instance and its blocks), the effects, the safety
-//!                  chain, the controller's MIDI setup replayed into a new engine
+//!   player.rs      the engine (an instance and its blocks, each block through the effects: every
+//!                  host's one composition, with its rules for a full queue and a broken engine);
+//!                  the app's sound: the engine, the effects, the safety chain, the controller's
+//!                  MIDI setup replayed into a new engine
 //!   offline.rs     an engine rendered offline (awva's one renderer: the programs', the goldens',
 //!                  the app's checks): through the player, block by block, from MIDI or from the
 //!                  voices' controls, tapped at the engine, the effects or the output; an MPE

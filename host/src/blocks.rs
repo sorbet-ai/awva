@@ -60,16 +60,18 @@ pub fn flush(x: f32) -> f32 {
 }
 
 impl Blocks {
-	/// from the instance's start again (frame 0), nothing queued
+	/// from the instance's start again (frame 0), nothing queued: the next frame starts a block
 	pub fn clear(&mut self) {
 		self.blocks = 0;
 		self.pos = NSC_BLOCK;
 		self.head = 0;
 		self.count = 0;
 	}
-	/// the events queued dropped (a panic)
-	pub fn drop_events(&mut self) {
+	/// nothing queued, and the rest of the block playing silent: nothing the instance played before
+	/// sounds after (a panic, an init at another rate); its clock goes on
+	pub fn stop(&mut self) {
 		self.count = 0;
+		self.buf = [[0.0; NSC_BLOCK]; 2];
 	}
 	/// nothing to play until a new event: none queued, and the rest of the block playing is silence
 	/// (under QUIET: a host may then stop calling, CLAP's sleep)
