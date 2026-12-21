@@ -705,9 +705,12 @@ fn a_host_load_after_the_editors_choice_wins() {
 
 #[test]
 fn a_rate_the_effects_refuse_keeps_the_plugin() {
-	// (final review awva-rest 3) a component that runs at 384 kHz, which the effects don't: refused
-	// before anything changes, and the plugin activates at another rate after
-	let mut p = Plug::of(&TO_384K).expect("the plugin");
+	// (final review awva-rest 3) a rate the effects don't run at, 384 kHz: refused before anything
+	// changes, and the plugin activates at another rate after. A component that declares it is no
+	// plugin at all (awva_host's Component::new refuses it: nsc.h)
+	// SAFETY: the entry's init, as a host calls it
+	assert!(!unsafe { (TO_384K.init.expect("init"))(c"".as_ptr()) }, "a component that runs at 384 kHz makes no plugin");
+	let mut p = Plug::new();
 	assert!(!p.activate(384000.0), "refused");
 	assert!(p.activate(48000.0), "the instance is still the plugin's");
 	let a = p.process(256, &[Ev::On { t: 0, key: 60, id: 7 }]);

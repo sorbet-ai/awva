@@ -35,6 +35,9 @@ pub enum LoadError {
 	NoEntry,
 	/// its component isn't of this ABI (or NULL): nsc_load's -3
 	WrongAbi,
+	/// its sample rates (min_rate ..= max_rate) aren't within 11025 ..= 192000, where the hosts'
+	/// master effects run (nsc.h)
+	Rates { min: i32, max: i32 },
 	/// a package built for another ABI (its header's)
 	PackageAbi(u32),
 	/// a package's images built on another awva (the manifest's "awva" commit, "" none)
@@ -55,6 +58,10 @@ impl fmt::Display for LoadError {
 			LoadError::NoLibrary => f.write_str("the library doesn't load (missing, or built for another system)"),
 			LoadError::NoEntry => f.write_str("not an awva component (no nsc_entry)"),
 			LoadError::WrongAbi => write!(f, "an awva component of another ABI (this host takes ABI {NSC_ABI})"),
+			LoadError::Rates { min, max } => {
+				let (lo, hi) = (crate::fx::RATES.start(), crate::fx::RATES.end());
+				write!(f, "it runs at {min} to {max} Hz, not within {lo} to {hi} Hz (nsc.h)")
+			}
 			LoadError::PackageAbi(abi) => write!(f, "an awva component of ABI {abi} (this host takes ABI {NSC_ABI})"),
 			LoadError::Awva(base) => {
 				let what = if base.is_empty() { "no \"awva\" commit" } else { base };

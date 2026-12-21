@@ -46,12 +46,22 @@ unsafe impl Send for Component {}
 unsafe impl Sync for Component {}
 
 impl Component {
-	/// a component whose descriptor is one these hosts read (nsc.h's magic and ABI); Err:
-	/// LoadError::WrongAbi
+	/// a component whose descriptor is one these hosts read (nsc.h's magic and ABI) and whose
+	/// sample rates are within 11025 ..= 192000, where the hosts' master effects run (nsc.h); Err:
+	/// LoadError::WrongAbi, LoadError::Rates
 	pub fn new(c: &'static NscComponent) -> Result<Component, LoadError> {
 		// SAFETY: a component's descriptor is constant data of its module, checked for NULL first
 		let ok = !c.desc.is_null() && unsafe { (*c.desc).magic == NSC_MAGIC && (*c.desc).abi == NSC_ABI };
-		if ok { Ok(Component(c)) } else { Err(LoadError::WrongAbi) }
+		if !ok {
+			return Err(LoadError::WrongAbi);
+		}
+		// SAFETY: as above
+		let (min, max) = unsafe { ((*c.desc).min_rate, (*c.desc).max_rate) };
+		let rates = crate::fx::RATES;
+		if !(rates.contains(&min) && rates.contains(&max) && min <= max) {
+			return Err(LoadError::Rates { min, max });
+		}
+		Ok(Component(c))
 	}
 	/// the component's function table
 	pub fn table(&self) -> &'static NscComponent {
@@ -136,5 +146,41 @@ mod tests {
 		}
 		assert_eq!(c.heroes(["no such parameter"]), (0..c.params().len().min(8)).collect::<Vec<_>>());
 		assert!(Component::new(&awva_va::awva_va_full) == Ok(c));
+	}
+
+	/// va's component with its rates edited
+	fn va_rates(min_rate: i32, max_rate: i32) -> &'static NscComponent {
+		let va = &awva_va::awva_va_full;
+		// SAFETY: va's descriptor, constant data
+		let desc = Box::leak(Box::new(NscDesc { min_rate, max_rate, ..unsafe { *va.desc } }));
+		Box::leak(Box::new(NscComponent { desc, ..*va }))
+	}
+
+	#[test]
+	fn a_component_whose_rates_leave_the_effects_range_is_refused() {
+		// (final review awva-rest 2) nsc.h: min_rate ..= max_rate within 11025 ..= 192000, where the
+		// hosts' master effects run; a component outside it is refused when it is read, not at a rate
+		for (min, max, ok) in [
+			(11025, 192000, true),
+			(44100, 96000, true),
+			(48000, 48000, true),
+			(11025, 384000, false),
+			(11025, 192001, false),
+			(8000, 48000, false),
+			(11024, 192000, false),
+			(96000, 48000, false),
+			(0, 0, false),
+		] {
+			let r = Component::new(va_rates(min, max)).map(|_| ());
+			if ok {
+				assert_eq!(r, Ok(()), "{min} to {max} Hz");
+			} else {
+				assert_eq!(r, Err(LoadError::Rates { min, max }), "{min} to {max} Hz");
+			}
+		}
+		assert_eq!(
+			LoadError::Rates { min: 11025, max: 384000 }.to_string(),
+			"it runs at 11025 to 384000 Hz, not within 11025 to 192000 Hz (nsc.h)"
+		);
 	}
 }

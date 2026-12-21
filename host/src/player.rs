@@ -564,9 +564,10 @@ mod tests {
 
 	#[test]
 	fn a_rate_refused_changes_nothing() {
-		// (final review awva-rest 2) a component that runs at 384 kHz, which the effects don't: the
-		// engine isn't initialised at it (its note sounds on), the player stays at its rate
-		let (mut p, _) = playing(va_with(11025, 384000, VA.process), false);
+		// (final review awva-rest 2) a rate the effects don't run at (384 kHz; a component that
+		// declares it is refused at Component::new): the engine isn't initialised at it (its note
+		// sounds on), the player stays at its rate
+		let (mut p, _) = playing(va_with(11025, 192000, VA.process), false);
 		assert_eq!(p.set_rate(384000), Err(RateError::Effects(384000)));
 		let (mut l, mut r) = ([0.0f32; 256], [0.0f32; 256]);
 		let _ = p.render(&mut l, &mut r);
