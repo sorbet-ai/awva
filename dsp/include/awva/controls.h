@@ -24,10 +24,15 @@ struct NoteControls {
 	float velocity;      // the Note On's velocity, 0 .. 1 (kept until the next)
 	float release;       // the Note Off's velocity, 0 .. 1 (kept until the next)
 	uint8_t gate;        // 1 from the Note On to the Note Off, else 0 (pressure > 0 while it is 1)
+	uint32_t starts;     // the notes started on this voice, counted (wrapping): a new value is a new
+	                     // note, an engine's only sign of one (a pitch that jumps with the same count
+	                     // is the note bent or slid). The host adds 1 as a note starts on the voice: a
+	                     // key pressed, a Note On given the voice (one taken over from a sounding note
+	                     // too), mono's new note (mono.h Mono::started)
 };
 
 // a note at rest: A4, no pressure
-inline constexpr NoteControls note_at_rest = {69.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0};
+inline constexpr NoteControls note_at_rest = {69.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0, 0};
 
 // The whole instrument at block rate: MIDI 2.0's sustain pedal and, from a host with a motion
 // sensor (or from MIDI 2.0's Assignable Controllers 0x10 and 0x14 .. 0x16, which the decoder,

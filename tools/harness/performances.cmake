@@ -7,8 +7,10 @@
 #   awva_performance_files()   the target awva_performance_files: <build>/performances/<name>.ctl;
 #                              AWVA_PERFORMANCES the names, AWVA_PERFORMANCE_DIR the folder
 # The controls file (rust/awva-sdk input.rs): float32 per block, 10 voices x (pitch, pressure,
-# pressure_rate, timbre), then the instrument's sustain, accel_g and spin x 3. A performance's
-# pressure_rate goes in as it is (a player keeps a released voice's from being positive).
+# pressure_rate, timbre, starts), then the instrument's sustain, accel_g and spin x 3. A
+# performance's pressure_rate goes in as it is (a player keeps a released voice's from being
+# positive); its notes start where a voice's pressure rises from 0 (a scripted player's keys: a
+# press is a new note, nsc_voice.starts).
 set(AWVA_PERFORMANCES_CMAKE_DIR "${CMAKE_CURRENT_LIST_DIR}" CACHE INTERNAL "")
 
 function(awva_performance_files)
@@ -45,7 +47,7 @@ namespace perf_${id} {
 #include \"${h}\"
 }
 
-// block b at nv voices: the controls file's 45 floats
+// block b at nv voices: 10 voices x (pitch, pressure, pressure_rate, timbre), then the instrument's 5
 void awva_perf_${id}(int b, int nv, float* out) {
 	perf_${id}::Ctl v[NVOICES_MAX];
 	float g[8];
@@ -90,10 +92,20 @@ ${table}	};
 			fprintf(stderr, \"awva_performances: cannot write %s\\n\", path.c_str());
 			return 1;
 		}
-		float row[45];
+		float in[45], row[55];
+		float starts[10] = {}; // each voice's notes started (a press: its pressure rising from 0)
+		bool held[10] = {};
 		bool ok = true;
 		for (int b = 0; b < p.blocks(); b++) {
-			p.block(b, 10, row);
+			p.block(b, 10, in);
+			for (int v = 0; v < 10; v++) {
+				const bool h = in[4 * v + 1] > 0.0f;
+				if (h && !held[v]) starts[v] += 1.0f;
+				held[v] = h;
+				for (int k = 0; k < 4; k++) row[5 * v + k] = in[4 * v + k];
+				row[5 * v + 4] = starts[v];
+			}
+			for (int k = 0; k < 5; k++) row[50 + k] = in[40 + k];
 			ok = ok && fwrite(row, sizeof row, 1, f) == 1;
 		}
 		if (fclose(f) != 0 || !ok) {

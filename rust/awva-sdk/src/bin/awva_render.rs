@@ -11,7 +11,8 @@
 //!                     path (an engine of another project, built by awva_add_component)
 //!   INPUT (exactly one):
 //!     --ctl FILE      the engine's controls, float32 per block: 10 voices x (pitch, pressure,
-//!                     pressure_rate, timbre), then the instrument's 5 (sustain, accel_g, spin x 3).
+//!                     pressure_rate, timbre, starts: the notes started on it), then the
+//!                     instrument's 5 (sustain, accel_g, spin x 3).
 //!                     The scripted performances are such files (tools/harness: awva_performance_files)
 //!     --ump FILE      timed UMP packets, a text file: one a line, "<frame> <word> [<word> ...]"
 //!                     (decimal frame, hex words), '#' a comment; through the component's MIDI side

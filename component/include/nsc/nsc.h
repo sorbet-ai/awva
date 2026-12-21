@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Sorbet AI
  * SPDX-License-Identifier: Apache-2.0
  *
- * The engine component (ABI 8): one sound engine as a C ABI, for a plugin or any host that loads
+ * The engine component (ABI 9): one sound engine as a C ABI, for a plugin or any host that loads
  * it from a DLL / dylib / .so (and later an embedded host, from a module). UMP in, audio
  * out, parameters by stable id and name, factory presets, and what the host needs to know first:
  * a title, a colour, the heroes, the sample rates, its cost and its memory.
@@ -48,7 +48,9 @@
  *
  * process_voices() is the other way in, an embedded host's: it allocates the voices itself and
  * gives each its controls (an instrument with its own sensors), one block of NSC_BLOCK frames a
- * call, and the component only renders. A host uses one way or the other.
+ * call, and the component only renders. A host uses one way or the other. Either way a new note is
+ * nsc_voice.starts moving on (the component's own MIDI side moves it as process() gives a voice a
+ * note); a pitch that jumps with the same starts is the same note bent or slid.
  *
  * Threads, by the state's const: a call that takes `void* state` is the audio thread's (init, reset,
  * mode, process, process_voices, ended, set_preset, set_param, load_preset, load_values), one at a
@@ -82,7 +84,7 @@
 extern "C" {
 #endif
 
-#define NSC_ABI 8
+#define NSC_ABI 9
 #define NSC_MAGIC 0x3143534eu /* "NSC1" */
 #define NSC_BLOCK 32          /* the engines' block: frames per process_voices() */
 #define NSC_MAX_HEROES 8
@@ -102,6 +104,11 @@ typedef struct nsc_voice {
 	float velocity;      /* the Note On's velocity, 0 .. 1 */
 	float release;       /* the Note Off's velocity, 0 .. 1 */
 	uint8_t gate;        /* 1 from the Note On to the Note Off */
+	uint32_t starts;     /* the notes started on this voice, counted (wrapping): a new value is a new
+	                        note, the engines' only sign of one (ABI 9). The host adds 1 as a note
+	                        starts on the voice: a key pressed, a Note On given the voice (a voice
+	                        taken over from a sounding note included), mono's new note (mono.h);
+	                        never for a bend or a slide, however far */
 } nsc_voice;
 
 /* the instrument's controls: accelerometer (g), gyroscope, pedal */
@@ -112,10 +119,12 @@ typedef struct nsc_globals {
 } nsc_globals;
 
 /* The layout of what a host and a component pass each other is the ABI: these sizes and offsets
- * are NSC_ABI 8's (nsc_voice and nsc_globals since #36 and #41; nsc_config; nsc_desc's colour,
+ * are NSC_ABI 9's (nsc_voice and nsc_globals since #36 and #41; nsc_config; nsc_desc's colour,
  * cost and region sizes in the slots of ABI 4's led, instr_per_block and state, fast and large
  * bytes, stack_bytes gone, max_notes at its end; nsc_param's label, hover and icon at its end, ABI 6;
- * nsc_desc's mono family at its end, ABI 7; nsc_component's load_values at its end, ABI 8).
+ * nsc_desc's mono family at its end, ABI 7; nsc_component's load_values at its end, ABI 8;
+ * nsc_voice's starts at its end, 32 bytes, ABI 9: an engine no longer guesses a new note from a
+ * jump of the pitch). A host and a component of different ABIs refuse each other.
  * A layout change fails to compile here until NSC_ABI goes up with it and these are written again. */
 #ifdef __cplusplus
 #define NSC_LAYOUT_ASSERT(c, m) static_assert(c, m)
@@ -123,9 +132,9 @@ typedef struct nsc_globals {
 #define NSC_LAYOUT_ASSERT(c, m) _Static_assert(c, m)
 #endif
 #define NSC_LAYOUT_MSG "nsc.h: a layout change of the ABI needs a new NSC_ABI (and these checks written for it)"
-NSC_LAYOUT_ASSERT(NSC_ABI == 8 && sizeof(nsc_voice) == 28 && offsetof(nsc_voice, pressure) == 4 && offsetof(nsc_voice, pressure_rate) == 8 &&
+NSC_LAYOUT_ASSERT(NSC_ABI == 9 && sizeof(nsc_voice) == 32 && offsetof(nsc_voice, pressure) == 4 && offsetof(nsc_voice, pressure_rate) == 8 &&
         offsetof(nsc_voice, timbre) == 12 && offsetof(nsc_voice, velocity) == 16 && offsetof(nsc_voice, release) == 20 &&
-        offsetof(nsc_voice, gate) == 24,
+        offsetof(nsc_voice, gate) == 24 && offsetof(nsc_voice, starts) == 28,
     NSC_LAYOUT_MSG);
 NSC_LAYOUT_ASSERT(sizeof(nsc_globals) == 20 && offsetof(nsc_globals, accel_g) == 4 && offsetof(nsc_globals, spin) == 8, NSC_LAYOUT_MSG);
 

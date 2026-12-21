@@ -51,7 +51,7 @@ template <class E> inline constexpr int defaults_count_v = -1;
 namespace dsp = awva;
 
 static_assert(sizeof(nsc_voice) == sizeof(dsp::NoteControls) && offsetof(nsc_voice, release) == offsetof(dsp::NoteControls, release) &&
-        offsetof(nsc_voice, gate) == offsetof(dsp::NoteControls, gate),
+        offsetof(nsc_voice, gate) == offsetof(dsp::NoteControls, gate) && offsetof(nsc_voice, starts) == offsetof(dsp::NoteControls, starts),
     "nsc_voice is dsp::NoteControls");
 static_assert(sizeof(nsc_globals) == sizeof(dsp::InstrumentControls), "nsc_globals is dsp::InstrumentControls");
 static_assert(static_cast<int>(dsp::MonoFamily::glide) == NSC_MONO_GLIDE && static_cast<int>(dsp::MonoFamily::finger) == NSC_MONO_FINGER &&

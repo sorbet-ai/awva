@@ -15,9 +15,10 @@ use crate::smf;
 
 /// the voices of a controls file
 pub const CTL_VOICES: usize = 10;
-/// a block of a controls file, floats: CTL_VOICES x (pitch, pressure, pressure_rate, timbre), then
-/// the instrument's (sustain, accel_g, spin x 3)
-pub const CTL_WIDTH: usize = CTL_VOICES * 4 + 5;
+/// a block of a controls file, floats: CTL_VOICES x (pitch, pressure, pressure_rate, timbre,
+/// starts: the voice's notes started, a whole number), then the instrument's (sustain, accel_g,
+/// spin x 3)
+pub const CTL_WIDTH: usize = CTL_VOICES * 5 + 5;
 
 /// Controls, block by block (the controls file: float32, CTL_WIDTH a block)
 pub struct Controls {
@@ -39,14 +40,15 @@ impl Controls {
 	pub fn block(&self, b: usize, vc: &mut [NscVoice], g: &mut NscGlobals) {
 		let Some(c) = self.blocks.get(b) else { return };
 		for (v, x) in vc.iter_mut().take(CTL_VOICES).enumerate() {
-			let c = &c[4 * v..4 * v + 4];
+			let c = &c[5 * v..5 * v + 5];
 			x.pitch = c[0];
 			x.pressure = c[1];
 			x.pressure_rate = if c[1] > 0.0 || c[2] < 0.0 { c[2] } else { 0.0 }; // (released: never positive)
 			x.timbre = c[3];
 			x.gate = (c[1] > 0.0) as u8;
+			x.starts = c[4] as u32;
 		}
-		let gg = &c[4 * CTL_VOICES..];
+		let gg = &c[5 * CTL_VOICES..];
 		*g = NscGlobals { sustain: gg[0], motion: awva_component::dsp::Motion { accel_g: gg[1], spin: [gg[2], gg[3], gg[4]] } };
 	}
 	/// a block's floats of these controls (the voices past vc at rest)
@@ -54,9 +56,10 @@ impl Controls {
 		let mut r = [0.0; CTL_WIDTH];
 		for v in 0..CTL_VOICES {
 			let c = vc.get(v).copied().unwrap_or(NOTE_AT_REST);
-			r[4 * v..4 * v + 4].copy_from_slice(&[c.pitch, c.pressure, c.pressure_rate, c.timbre]);
+			// (starts as a float: whole numbers to 2^24, past any performance's notes)
+			r[5 * v..5 * v + 5].copy_from_slice(&[c.pitch, c.pressure, c.pressure_rate, c.timbre, c.starts as f32]);
 		}
-		r[4 * CTL_VOICES..].copy_from_slice(&[g.sustain, g.motion.accel_g, g.motion.spin[0], g.motion.spin[1], g.motion.spin[2]]);
+		r[5 * CTL_VOICES..].copy_from_slice(&[g.sustain, g.motion.accel_g, g.motion.spin[0], g.motion.spin[1], g.motion.spin[2]]);
 		r
 	}
 	pub fn write(path: &Path, blocks: &[[f32; CTL_WIDTH]]) -> std::io::Result<()> {
@@ -193,7 +196,7 @@ mod tests {
 	#[test]
 	fn controls_round_trip_and_hold_past_their_end() {
 		let (mut vc, mut g) = at_rest(10);
-		vc[3] = NscVoice { pitch: 62.5, pressure: 0.25, pressure_rate: 3.0, timbre: -0.5, ..NOTE_AT_REST };
+		vc[3] = NscVoice { pitch: 62.5, pressure: 0.25, pressure_rate: 3.0, timbre: -0.5, starts: 7, ..NOTE_AT_REST };
 		g.sustain = 1.0;
 		g.motion.spin = [0.1, 0.2, 0.3];
 		let rec = Controls::record(&vc, &g);
@@ -203,7 +206,10 @@ mod tests {
 		assert_eq!(c.blocks.len(), 2);
 		let (mut wa, mut ga) = at_rest(10);
 		c.block(1, &mut wa, &mut ga);
-		assert_eq!((wa[3].pitch, wa[3].pressure, wa[3].pressure_rate, wa[3].timbre, wa[3].gate), (62.5, 0.25, 3.0, -0.5, 1));
+		assert_eq!(
+			(wa[3].pitch, wa[3].pressure, wa[3].pressure_rate, wa[3].timbre, wa[3].gate, wa[3].starts),
+			(62.5, 0.25, 3.0, -0.5, 1, 7)
+		);
 		assert_eq!(ga, g);
 		wa[3].pitch = 0.0;
 		c.block(2, &mut wa, &mut ga); // (past the end: held)
@@ -215,7 +221,7 @@ mod tests {
 	fn a_released_voice_never_presses() {
 		let mut rec = Controls::record(&at_rest(10).0, &INSTRUMENT_AT_REST);
 		rec[2] = 5.0; // (pressure 0, a positive rate)
-		rec[6] = -2.0; // (voice 1: pressure 0, lifting)
+		rec[7] = -2.0; // (voice 1: pressure 0, lifting)
 		let p = temp("r.ctl", &[]);
 		Controls::write(&p, &[rec]).expect("write");
 		let (mut vc, mut g) = at_rest(10);

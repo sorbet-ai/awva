@@ -654,7 +654,8 @@ pub fn voices(r: &mut Run) -> Checked {
 				// a key pressed over 20 ms, held
 				let c = &mut v[0];
 				let np = (c.pressure + 0.05).min(0.7);
-				*c = NscVoice { pitch: 60.0, pressure: np, pressure_rate: np - c.pressure, gate: 1, velocity: 0.5, ..*c };
+				let starts = c.starts.wrapping_add((c.gate == 0) as u32); // (the press: a new note)
+				*c = NscVoice { pitch: 60.0, pressure: np, pressure_rate: np - c.pressure, gate: 1, velocity: 0.5, starts, ..*c };
 			}
 			s.process_voices(&v, &g, &mut o);
 			all.extend_from_slice(&o.buf);

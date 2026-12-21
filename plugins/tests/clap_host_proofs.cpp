@@ -10,11 +10,11 @@ namespace host_test {
 
 // --- perf: a scripted performance's controls file against awva_render --ctl ------------------------------
 // The controls file (tools/harness/performances.cmake; read as awva_render reads it, rust/awva-sdk
-// input.rs Controls): float32 per block, 10 voices x (pitch, pressure, pressure_rate, timbre), then
+// input.rs Controls): float32 per block, 10 voices x (pitch, pressure, pressure_rate, timbre, starts), then
 // the instrument's sustain, accel_g, spin x 3. A voice's gate is pressure > 0, a released voice's
 // pressure_rate never positive; voices past the file's 10 stay at rest.
 struct ControlsFile {
-	static constexpr size_t kVoices = 10, kWidth = kVoices * 4 + 5;
+	static constexpr size_t kVoices = 10, kWidth = kVoices * 5 + 5;
 	std::vector<float> f; // whole blocks
 	std::vector<nsc_voice> vc;
 	nsc_globals g = {0, 1, {0, 0, 0}}; // (at rest)
@@ -24,15 +24,16 @@ struct ControlsFile {
 		auto& s = *static_cast<ControlsFile*>(ctx);
 		if (b < s.blocks()) {
 			const float* c = &s.f[b * kWidth];
-			for (size_t v = 0; v < std::min(kVoices, s.vc.size()); v++, c += 4) {
+			for (size_t v = 0; v < std::min(kVoices, s.vc.size()); v++, c += 5) {
 				nsc_voice& x = s.vc[v];
 				x.pitch = c[0];
 				x.pressure = c[1];
 				x.pressure_rate = c[1] > 0 || c[2] < 0 ? c[2] : 0.0f;
 				x.timbre = c[3];
 				x.gate = c[1] > 0;
+				x.starts = static_cast<uint32_t>(c[4]);
 			}
-			const float* gg = &s.f[b * kWidth + 4 * kVoices];
+			const float* gg = &s.f[b * kWidth + 5 * kVoices];
 			s.g = {gg[0], gg[1], {gg[2], gg[3], gg[4]}};
 		}
 		std::memcpy(out, s.vc.data(), sizeof(nsc_voice) * std::min(static_cast<size_t>(nv), s.vc.size()));
@@ -49,7 +50,7 @@ int perf_test(const char* ctl_path, const char* ref_path) {
 	}
 	const int nv = static_cast<int>(plugin_voices());
 	for (int block : {256, 1, 33, 0}) {
-		ControlsFile s = {ctl, std::vector<nsc_voice>(static_cast<size_t>(nv), nsc_voice{69, 0, 0, 0, 0, 0, 0})};
+		ControlsFile s = {ctl, std::vector<nsc_voice>(static_cast<size_t>(nv), nsc_voice{69, 0, 0, 0, 0, 0, 0, 0})};
 		const awva_voice_source src = {&s, ControlsFile::block};
 		const std::vector<float> out = play({}, ref.size(), block, 48000, false, &src);
 		size_t first = 0;

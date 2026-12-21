@@ -33,7 +33,9 @@ fn phrase(
 			c.pressure = p;
 			c.timbre = (t * 6.0 - 1.0).clamp(-1.0, 1.0);
 			c.velocity = 0.7;
-			c.gate = (p > 0.0) as u8;
+			let gate = (p > 0.0) as u8;
+			c.starts = c.starts.wrapping_add((gate > c.gate) as u32); // (a press: a new note)
+			c.gate = gate;
 		}
 		process(&vc, &g, &mut buf);
 		out.extend_from_slice(&buf);

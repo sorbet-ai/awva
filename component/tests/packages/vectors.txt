@@ -37,7 +37,7 @@ package	float_abi.awvapkg	ok
 module	float_abi.awvapkg	board	float abi hard, this is softfp
 module	float_abi.awvapkg	pc	no section
 package	abi.awvapkg	ok
-module	abi.awvapkg	board	abi 9, the host has 8
+module	abi.awvapkg	board	abi 10, the host has 9
 module	abi.awvapkg	pc	no section
 package	entry.awvapkg	ok
 module	entry.awvapkg	board	entry out of range

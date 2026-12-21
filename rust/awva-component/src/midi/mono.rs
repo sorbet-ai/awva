@@ -71,7 +71,7 @@ struct Key {
 
 const KEY_ZERO: Key = Key {
 	id: 0,
-	c: NoteControls { pitch: 0.0, pressure: 0.0, pressure_rate: 0.0, timbre: 0.0, velocity: 0.0, release: 0.0, gate: 0 },
+	c: NoteControls { pitch: 0.0, pressure: 0.0, pressure_rate: 0.0, timbre: 0.0, velocity: 0.0, release: 0.0, gate: 0, starts: 0 },
 	pprev: 0.0,
 	strike: 0.0,
 	age: 0.0,
@@ -115,6 +115,7 @@ pub struct Mono<const MAX: usize> {
 	mv_len: f32,
 	strike_out: f32, // (struck: the new key's strike, for one step)
 	ref_: f32,       // the level the voice had as the keys began to overlap
+	started: bool,   // a new note starts on the voice (step() says so once)
 }
 
 impl<const MAX: usize> Mono<MAX> {
@@ -137,6 +138,7 @@ impl<const MAX: usize> Mono<MAX> {
 			mv_len: 0.0,
 			strike_out: 0.0,
 			ref_: 0.0,
+			started: false,
 		}
 	}
 	/// as new(), in place
@@ -198,6 +200,7 @@ impl<const MAX: usize> Mono<MAX> {
 			if self.st.family == MonoFamily::Struck {
 				self.move_to(c.pitch, 0.0);
 				self.strike_out = k.strike;
+				self.started = true; // (struck: every new key strikes a new note)
 			} else {
 				let f = self.st.fastest_s;
 				self.move_to(c.pitch, f);
@@ -205,15 +208,20 @@ impl<const MAX: usize> Mono<MAX> {
 		}
 	}
 
-	/// a control step of `seconds`: the voice from every held key
-	pub fn step(&mut self, seconds: f32) {
+	/// A control step of `seconds`: the voice from every held key. True: a new note starts on the
+	/// voice with this step (the host adds 1 to its voice's NoteControls::starts): the first key
+	/// from silence, or in the struck family a key that takes the voice over. A slur, a glide or a
+	/// finger's roll to another key is the same note moving.
+	#[must_use]
+	pub fn step(&mut self, seconds: f32) -> bool {
 		if self.n == 0 {
-			return;
+			return false;
 		}
 		let newest = self.k[self.n - 1];
 		if !self.sounding {
 			// the first key: the voice starts on it
 			self.sounding = true;
+			self.started = true;
 			self.finger = newest.id;
 			self.pitch = newest.c.pitch;
 			self.target = newest.c.pitch;
@@ -231,12 +239,14 @@ impl<const MAX: usize> Mono<MAX> {
 			self.k[i].age += seconds;
 			self.k[i].pprev = if self.k[i].c.pressure > 0.0 { self.k[i].c.pressure } else { 0.0 };
 		}
+		core::mem::take(&mut self.started)
 	}
 
 	/// forget every key (the mode switched, all notes off)
 	pub fn clear(&mut self) {
 		self.n = 0;
 		self.sounding = false;
+		self.started = false;
 		self.finger = -1;
 		self.mv_len = 0.0;
 	}
@@ -277,7 +287,10 @@ impl<const MAX: usize> Mono<MAX> {
 			}
 			m.rate += if k.slurred && !k.art && k.c.pressure_rate > 0.0 { 0.0 } else { k.c.pressure_rate };
 			if k.art && i == 0 {
-				k.art = false; // (the oldest held: nothing left to articulate over)
+				// (the oldest held: nothing left to articulate over, nor to slur from; once more,
+				// within decide_s, it was re-articulated again and again)
+				k.art = false;
+				k.slurred = false;
 			}
 			if k.art {
 				m.art = k.id;
@@ -307,7 +320,12 @@ impl<const MAX: usize> Mono<MAX> {
 			}
 		}
 		self.finger = self.k[best].id;
-		if self.st.family == MonoFamily::Struck { 0.0 } else { self.st.fastest_s }
+		if self.st.family == MonoFamily::Struck {
+			self.started = true;
+			0.0
+		} else {
+			self.st.fastest_s
+		}
 	}
 	/// another key takes the fingering (held by key f) over past threshold + hysteresis: the move's
 	/// time (-1: none takes it)
@@ -335,6 +353,7 @@ impl<const MAX: usize> Mono<MAX> {
 		self.finger = self.k[b].id;
 		if self.st.family == MonoFamily::Struck {
 			self.strike_out = if self.k[b].strike > 0.2 { self.k[b].strike } else { 0.2 };
+			self.started = true;
 			return 0.0;
 		}
 		// `roll` of the time the whole roll takes at this speed

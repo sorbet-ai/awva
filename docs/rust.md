@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Engines in Rust
 
-The engines are Rust (`rust/`): sine, reed, modal, va, clarinet, brass, ep, accordion, wind and bowed. The C++ contract (`engine.h`, `adapter.h`, `nsc/shim.h`) stays for an embedded host's own engine (the firmware's strisy), and the tests check it on engines of their own (`sdk/tests/test_engines.h`). An engine in Rust is one `no_std` crate. It builds as an embedded host's board module and as the PC's component, behind the same C ABI (`component/include/nsc/nsc.h`, ABI 8). Hosts can't tell the two kinds apart: they load components.
+The engines are Rust (`rust/`): sine, reed, modal, va, clarinet, brass, ep, accordion, wind and bowed. The C++ contract (`engine.h`, `adapter.h`, `nsc/shim.h`) stays for an embedded host's own engine (the firmware's strisy), and the tests check it on engines of their own (`sdk/tests/test_engines.h`). An engine in Rust is one `no_std` crate. It builds as an embedded host's board module and as the PC's component, behind the same C ABI (`component/include/nsc/nsc.h`, ABI 9). Hosts can't tell the two kinds apart: they load components.
 
 ## The workspace
 

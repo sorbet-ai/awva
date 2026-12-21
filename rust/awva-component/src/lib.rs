@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
-//! An engine as an nsc_component (component/include/nsc/nsc.h, ABI 8): the Rust side of
+//! An engine as an nsc_component (component/include/nsc/nsc.h, ABI 9): the Rust side of
 //! component/include/nsc/shim.h. `nsc_component!` makes the component's tables for an engine type
 //! (constant data, nothing runs at startup); the host owns the memory and calls the functions.
 //! Without the feature "pc" it is an embedded host's component (no MIDI side, no preset files, as
