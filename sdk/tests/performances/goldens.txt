@@ -3,18 +3,18 @@
 # The musical test performances' golden hashes on main's engines (sdk/CMakeLists.txt: awva_render.musical.*).
 # <performance> <engine> <preset number> <hash of the dry render>. After an intended change of the sound:
 # awva_render --engine <engine> --preset <n> --ump <performance> prints the new hash ("hash <hex>").
-brass/brass_legato.ump brass 0 fe663b3256fece89
-brass/brass_swell.ump brass 0 503db4eef9bd06da
-brass/brass_tongued.ump brass 0 2660fe0ee2aa6e26
-clarinet/clarinet_legato.ump wind 0 b7188cebd316d3c8
-clarinet/clarinet_swell.ump wind 0 d5711386af5bb39e
-clarinet/clarinet_tongued.ump wind 0 19ad0cc6de76c96e
-doublereed/doublereed_legato.ump wind 6 ad98a5d9412560e8
-doublereed/doublereed_swell.ump wind 6 5ef24437a77b5eb7
-doublereed/doublereed_tongued.ump wind 6 6bc34af2792cc606
-flute/flute_legato.ump wind 8 36a79b781f31c18a
-flute/flute_swell.ump wind 8 957b7a549c439dd3
-flute/flute_tongued.ump wind 8 7c58c77658b0c838
-sax/sax_legato.ump wind 3 db51727d2b69e1fe
-sax/sax_swell.ump wind 3 bd135e94aff6f0d7
-sax/sax_tongued.ump wind 3 8af1adf3b823abcc
+brass/brass_legato.ump brass 0 2c320e66f60cef58
+brass/brass_swell.ump brass 0 5bc133b62565f2ff
+brass/brass_tongued.ump brass 0 8c4f6e9a7da54b19
+clarinet/clarinet_legato.ump wind 0 f1a2f75294193d10
+clarinet/clarinet_swell.ump wind 0 500e3d5df9c4c442
+clarinet/clarinet_tongued.ump wind 0 3683f0deff41815b
+doublereed/doublereed_legato.ump wind 6 8c7659273316b0e6
+doublereed/doublereed_swell.ump wind 6 9b40d628c891775e
+doublereed/doublereed_tongued.ump wind 6 39bad6d9618af868
+flute/flute_legato.ump wind 8 42f39576a225f8a9
+flute/flute_swell.ump wind 8 eb18c5b16499889c
+flute/flute_tongued.ump wind 8 e8bc833ef5a982d1
+sax/sax_legato.ump wind 3 fe645cebf7b91fe0
+sax/sax_swell.ump wind 3 84670debb0657bcf
+sax/sax_tongued.ump wind 3 ee63e442a7fbb16c
