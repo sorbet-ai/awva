@@ -317,7 +317,8 @@ struct VoiceState {
 	/// delay write position, noise generator
 	w: u32,
 	seed: u32,
-	note_prev: f32,
+	/// the host's count of the notes started on the voice (NoteControls::starts) at the last block
+	starts: u32,
 	note_body: f32,
 	/// raw controls of the previous block (pluck triggers)
 	pres_prev: f32,
@@ -385,7 +386,7 @@ const VOICE_ZERO: VoiceState = VoiceState {
 	dcr: 0.0,
 	w: 0,
 	seed: 0,
-	note_prev: 0.0,
+	starts: 0,
 	note_body: 0.0,
 	pres_prev: 0.0,
 	vp_prev: 0.0,
@@ -541,7 +542,7 @@ fn reset_voice(s: &mut VoiceState, neck: &mut [f32; NECK_LEN], bridge: &mut [f32
 	s.lkf = 1.0;
 	s.ltau = 1.0;
 	s.lnn = 1.0;
-	s.note_prev = keep.note_prev;
+	s.starts = keep.starts;
 	s.note_body = keep.note_body;
 	s.dn = keep.dn;
 	s.corr = keep.corr;
@@ -814,12 +815,13 @@ fn process_voice(
 	let pres = clampf(c.pressure, 0.0, 2.0); // (also maps NaN to 0)
 	let vp = clampf(c.pressure_rate, -1.5, 1.5);
 	let note0 = clampf(c.pitch, 18.0, 116.0); // (the strings' range: beyond it, its end)
-	if s.active == 0 {
+	let wake = s.active == 0;
+	if wake {
 		// (a silent voice starting a bowed note needs a seed; the seeds share a per-block budget,
 		// so a big low chord spreads its seeds over a few blocks instead of one long block)
 		let need_seed = pres > 0.0 && p[PIZZ] < 0.5;
 		if pres <= 0.0 || (need_seed && *seed_budget <= 0) {
-			s.note_prev = note0;
+			s.starts = c.starts; // (a silent voice follows the count: it wakes as a new note)
 			s.pres_prev = 0.0;
 			s.vp_prev = vp;
 			return;
@@ -827,10 +829,13 @@ fn process_voice(
 		s.active = 1;
 		s.quiet = 0;
 	}
-	let jump = (note0 - s.note_prev).abs() >= 1.0;
-	s.note_prev = note0;
+	// a new note: the voice wakes from silence, or the host's count of the notes started on it moved
+	// (NoteControls::starts), also at the same pitch or on a voice still ringing; a pitch that jumps
+	// without it is the same note slid or bent
+	let new_note = wake || c.starts != s.starts;
+	s.starts = c.starts;
 	let onset = pres > 0.0 && s.pres_prev <= 0.0;
-	if onset || jump {
+	if onset || new_note {
 		s.age = 0.0;
 		s.seeded = (onset && !pizz && *seed_budget > 0) as i32;
 	}
@@ -848,7 +853,7 @@ fn process_voice(
 			r = r.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
 			r as i32 as f32 * (1.0 / 2147483648.0)
 		};
-		if onset || jump {
+		if onset || new_note {
 			s.lpo = 2.0 * rnd();
 			s.lkf = 1.0 + 0.06 * rnd();
 			s.ltau = 1.0 + 0.08 * rnd();
@@ -897,7 +902,7 @@ fn process_voice(
 	let lift_now = fmax(-vp - 0.04, 0.0);
 	s.lift = if pres > 0.0 { fmax(s.lift * e.st.lift, lift_now) } else { fmax(s.lift, lift_now) };
 	s.by += e.st.timbre * (clampf(c.timbre, -1.0, 1.0) - s.by);
-	if jump {
+	if new_note {
 		s.note_body = note0;
 	}
 	s.note_body += e.st.body * (note0 - s.note_body); // slow: vibrato doesn't move the body
@@ -950,7 +955,7 @@ fn process_voice(
 	let dfilt = 2.0 * atan_pos(pole * sw0, 1.0 - pole * cw0) / w0;
 	// The bow itself shifts the pitch; the slip onsets mark the periods: an adaptive correction
 	// keeps the measured period at L, kept across notes. A plucked string has no correction.
-	if jump {
+	if new_note {
 		s.cnt = 0;
 	}
 	let lstr = fmax(l - dfilt - (if pizz { 0.0 } else { s.corr }) * l, 3.4);
@@ -1034,7 +1039,7 @@ fn process_voice(
 	);
 
 	// pizzicato: pluck at a key press, a strike while held, or a new note while held
-	if pizz && pres > 0.0 && (onset || jump || (vp > 0.6 && s.vp_prev <= 0.3)) {
+	if pizz && pres > 0.0 && (onset || new_note || (vp > 0.6 && s.vp_prev <= 0.3)) {
 		// (narrower than the bridge segment: the pulse and its inverted reflection would cancel)
 		let width = clampf(0.06 / clampf(p[PIZZ_BRIGHT], 0.2, 5.0) * l, fmin(6.0, 0.8 * beta * l), fmin(300.0, 0.8 * beta * l));
 		s.pzn = width as i32;
@@ -1079,8 +1084,8 @@ fn process_voice(
 
 	// --- string and bow, per sample
 	let r = 1.0 / BLOCK as f32;
-	if jump || bow_onset {
-		s.dn = dn_t; // new note: no glide through the jump
+	if new_note || bow_onset {
+		s.dn = dn_t; // a new note: the string at its length at once (a slide glides)
 	}
 	// Seed: a bowed note starts already in Helmholtz motion. With the slip just ended (the stick
 	// phase starts now), the waves written into the two delay lines are sawtooths:
@@ -1305,7 +1310,6 @@ impl Bowed {
 			*s = VOICE_ZERO;
 			s.seed = 0x9e37_79b9u32.wrapping_mul(v as u32 + 1);
 			s.lrng = 0x1656_67B1u32.wrapping_mul(v as u32 + 7).wrapping_add(4242);
-			s.note_prev = 69.0;
 			s.note_body = 69.0;
 			s.dn = 100.0;
 			s.corr = 0.003;
@@ -1611,7 +1615,7 @@ mod tests {
 			e.init(&mut *stream, &mut *bulk, 48000, 1);
 			e.set_preset(preset);
 			let mut c = NOTE_AT_REST;
-			(c.pitch, c.velocity, c.gate) = (pitch, 0.7, 1);
+			(c.pitch, c.velocity, c.gate, c.starts) = (pitch, 0.7, 1, 1);
 			let mut out = std::vec::Vec::new();
 			let mut buf = [0.0f32; BLOCK];
 			for b in 0..750 {
@@ -1628,6 +1632,52 @@ mod tests {
 				assert!(b.iter().any(|x| *x != 0.0), "preset {preset}, pitch {end}: sounds");
 				let first = a.iter().zip(&b).position(|(x, y)| x.to_bits() != y.to_bits());
 				assert!(first.is_none(), "preset {preset}: pitch {out} differs from {end} at sample {first:?}");
+			}
+		}
+	}
+
+	/// A new note is the host's count of the notes started on the voice moving
+	/// (NoteControls::starts), never the pitch: a held note slid two semitones a block, up an octave
+	/// and back, keeps its age (the vibrato's delay, the onset's force) and its life's draws, as a
+	/// slower slide does; a new note half a semitone from a ringing one, or at its pitch, starts
+	/// afresh (both redrawn).
+	#[test]
+	fn a_new_note_is_the_count_not_the_pitch() {
+		for preset in 0..NUM_PRESETS as i32 {
+			// SAFETY: plain data, zeroed is a value (the Engine contract); the regions
+			let mut e: std::boxed::Box<Bowed> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			let mut stream: std::boxed::Box<StreamMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			e.init(&mut *stream, &mut *bulk, 48000, 1);
+			e.set_preset(preset);
+			(e.p[LIFE], e.ps[LIFE]) = (1.0, 1.0);
+			let mut c = NOTE_AT_REST;
+			(c.pitch, c.velocity, c.gate, c.starts, c.pressure, c.pressure_rate) = (50.0, 0.7, 1, 1, 0.7, 0.5);
+			let mut out = [0.0f32; BLOCK];
+			let mut block = |e: &mut Bowed, c: &mut NoteControls| {
+				e.process(&[*c], &INSTRUMENT_AT_REST, &mut out);
+				c.pressure_rate = 0.0;
+				let s = &e.vs[0];
+				(s.age, [s.lkf, s.ltau, s.lnn])
+			};
+			for _ in 0..300 {
+				block(&mut e, &mut c);
+			}
+			let (mut age, draws) = block(&mut e, &mut c);
+			for k in 0..24 {
+				c.pitch += if k < 12 { 2.0 } else { -2.0 };
+				let (a, d) = block(&mut e, &mut c);
+				assert!(a > age, "preset {preset}: the slide's block {k} started a new note (age {a} after {age})");
+				assert_eq!(d, draws, "preset {preset}: the slide's block {k} redrew the life");
+				age = a;
+			}
+			let mut prev = draws;
+			for pitch in [50.5, 50.5] {
+				(c.pitch, c.starts) = (pitch, c.starts.wrapping_add(1));
+				let (a, d) = block(&mut e, &mut c);
+				assert!(a <= e.block_dt, "preset {preset}: a new note at {pitch} kept the age {a}");
+				assert_ne!(d, prev, "preset {preset}: a new note at {pitch} kept the life's draws");
+				prev = d;
 			}
 		}
 	}
