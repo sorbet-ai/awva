@@ -1,6 +1,6 @@
 # awva, the standalone app
 
-The awva engines as an instrument of their own, for Windows and macOS: pick an engine and a
+The awva engines as an instrument of their own, for Windows, macOS and Linux: pick an engine and a
 preset, shape it with its hero knobs, play it from any MIDI 2.0, MPE or MIDI 1.0 controller. The
 same design is what the plugins show in a DAW, drawn natively (`DESIGN.md`).
 
@@ -85,6 +85,7 @@ An engine build ships as one file, `<id>-<slug>.awvapkg`. The same file is loade
 The app reads them from:
 - Windows: `%APPDATA%\awva\engines\`
 - macOS: `~/Library/Application Support/awva/engines/`
+- Linux: `$XDG_DATA_HOME/awva/engines/` (`~/.local/share/awva/engines/` by default)
 
 **The format** is awva's [docs/packages.md](../docs/packages.md): the container
 (`component/include/nsc/package.h`, read and written by the crate `rust/awva-package`), the image
@@ -182,6 +183,7 @@ app/tools/package.sh windows-x64       # app/build/awva/, dist/awva-app-<version
 app/tools/package.sh macos-universal   # app/build/awva.app, dist/...-macos-universal.zip and .dmg (from
                                        # target/universal/awva: ci/app.sh builds both architectures
                                        # and joins them)
+app/tools/package.sh linux-x64         # app/build/awva/, dist/awva-app-<version>-linux-x64.tar.gz
 ```
 
 `cargo test -p awva-app --test core -- --ignored write_fixtures` writes the screenshots' data
