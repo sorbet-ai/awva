@@ -14,7 +14,7 @@ using Style = awva::voices::MonoStyle;
 constexpr float DT = 0.002f; // a control step
 
 NoteControls key(float pitch, float pres, float rate = 0.0f, float timbre = 0.0f) {
-	return {pitch, pres, rate, timbre, 0.0f, 0.0f, static_cast<uint8_t>(pres > 0.0f)};
+	return {pitch, pres, rate, timbre, 0.0f, 0.0f, static_cast<uint8_t>(pres > 0.0f), 0};
 }
 void steps(Mono& m, int n) {
 	for (int i = 0; i < n; i++) (void)m.step(DT);

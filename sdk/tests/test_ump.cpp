@@ -95,6 +95,7 @@ TEST_CASE("ump: the host hears of each changed note once a flush, in the order t
 	d.packet(h, ump::message(ump::op_channel_pressure, 1, 0, 0, 0x40000000u));
 	d.flush(h);
 	CHECK(h.log == std::vector<std::string>{"start 0", "change 0", "start 1", "change 1"});
+	CHECK(h.last.starts == 0); // (a note's controls carry no count: its voice's is the host's)
 	h.log.clear();
 	send(d, h, ump::message(ump::op_note_off, 1, 60, 0, 0));
 	CHECK(h.log == std::vector<std::string>{"change 0"});

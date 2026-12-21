@@ -114,6 +114,9 @@ add_executable(awva_sdk_tests tests/main.cpp tests/test_helpers.cpp tests/test_u
   tests/test_shim.cpp)
 target_include_directories(awva_sdk_tests PRIVATE "${AWVA_DOCTEST_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../component/include")
 target_link_libraries(awva_sdk_tests PRIVATE awva_cpp_options awva_host_options)
+# the kit's headers fill every field of the structs they return (a field added to NoteControls and
+# left out, as ump.h's starts was, is an error here, not a 0 nobody chose)
+target_compile_options(awva_sdk_tests PRIVATE -Werror=missing-field-initializers)
 doctest_discover_tests(awva_sdk_tests TEST_PREFIX "sdk." PROPERTIES LABELS unit)
 add_test(NAME sdk.names_without_semicolons COMMAND awva_sdk_tests --list-test-cases) # (a ';' splits a name in ctest)
 set_tests_properties(sdk.names_without_semicolons PROPERTIES LABELS unit FAIL_REGULAR_EXPRESSION "\;")

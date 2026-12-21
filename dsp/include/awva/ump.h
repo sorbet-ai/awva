@@ -265,9 +265,11 @@ private:
 			queue_[queued_++] = (uint8_t)id;
 		}
 	}
+	// a note's controls; starts is 0: the count is its voice's, which the host keeps (a note
+	// doesn't know the voice it is given, nor the notes that voice played before)
 	[[nodiscard]] NoteControls controls(int id) const {
 		const Slot& n = slot_[id];
-		return {n.pitch, n.pres, n.rate, n.timbre, n.velocity, n.release, (uint8_t)(n.on ? 1 : 0)};
+		return {n.pitch, n.pres, n.rate, n.timbre, n.velocity, n.release, (uint8_t)(n.on ? 1 : 0), 0};
 	}
 	[[nodiscard]] int find(int channel, int key) const {
 		for (int s = 0; s < Notes; s++)
