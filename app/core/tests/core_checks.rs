@@ -708,6 +708,43 @@ fn nan_level_checks(builtin: &Path, scratch: &Path) {
 	assert_eq!(db, MASTER_MIN_DB, "a NaN level is silence");
 }
 
+/// the system's default output moves while the default plays at 0 dB (fake endpoints): the stream
+/// stays where it is until the core follows (ioquay never reopens it by itself on the new device at
+/// the level playing), and the core's follow starts the new device at -12 dB at most, faded in from
+/// silence: its first blocks at the start level
+fn default_output_checks(builtin: &Path, scratch: &Path) {
+	let list =
+		serde_json::json!([{"id": "speakers", "name": "Speakers", "bus": "builtin"}, {"id": "usb-dac", "name": "USB DAC", "bus": "usb"}]);
+	let mut core = start(serde_json::json!({
+		"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": scratch.join("none"), "simulate_devices": list,
+	}));
+	core.select_engine("builtin:sine").expect("sine plays");
+	core.set_master_db(0.0).expect("the level set");
+	core.ump(&[0x4090_4500, 0xc000_0000]); // (MIDI 2.0 Note On, A4, held)
+	std::thread::sleep(Duration::from_millis(800)); // (the start's fade over)
+	let _ = core.status(); // (the peaks from here)
+	std::thread::sleep(Duration::from_millis(100));
+	let before = core.status().peak_l;
+	core.simulate_default_output("usb-dac");
+	std::thread::sleep(Duration::from_millis(300)); // (ioquay's service thread would have followed by now)
+	let stayed = core.audio().device;
+	core.midi_refresh(); // (the core's follow: a restart on the new default)
+	let _ = core.status(); // (the peaks from the restart on)
+	std::thread::sleep(Duration::from_millis(60));
+	let (st, a) = (core.status(), core.audio());
+	core.stop();
+	assert!(before > 0.1, "the note plays at 0 dB first: peak {before}");
+	assert_eq!(stayed, "Speakers", "the default moved: the stream stays on its device until the core follows");
+	let start_gain = 10f32.powf(-12.0 / 20.0);
+	assert!(
+		a.device == "USB DAC" && st.master_db == -12.0 && st.peak_l <= before * start_gain * 1.01,
+		"the core follows the default to the USB DAC at -12 dB, its first blocks at that level: {} {} peak {} (was {before})",
+		a.device,
+		st.master_db,
+		st.peak_l
+	);
+}
+
 /// an audio thread that isn't taking commands (an endpoint waking every 10 s at most), its command
 /// ring filled: an engine chosen then is refused, and the sound is still the engine playing (its
 /// instance alive: the UI's view of it is read)
@@ -760,6 +797,7 @@ fn the_core_and_its_audio_and_packages() {
 	exclusive_volume_checks(&b, &s);
 	bluetooth_checks(&b, &s);
 	output_device_checks(&b, &s);
+	default_output_checks(&b, &s);
 	stalled_audio_checks(&b, &s);
 	rate_checks(&b, &s);
 	setup_kept_checks(&b, &s);

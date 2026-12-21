@@ -3,7 +3,8 @@
 //
 // Audio out on ioquay (core/third_party/ioquay: WASAPI, CoreAudio, ALSA): one output stream on the
 // output chosen (AudioConfig::device; one that isn't there plays the default, AudioState::missing)
-// or the system's default (followed when it changes).
+// or the system's default, each opened on its device's id: when the default moves, the core follows
+// it (a restart at the start level), never ioquay by itself.
 //   shared (the default): the system mixer's rate and format; one period queued ahead of the mixer
 //     (WASAPI: the smallest IAudioClient3 period of at least 128 frames), so the latency is the
 //     period and what the driver reports.
@@ -111,9 +112,12 @@ pub struct Simulation {
 	/// late wake-up whenever a period is shorter)
 	pub bus: Option<Bus>,
 	pub wake_ms: f64,
-	/// a fake endpoint list: devices() gives it, the first the default; the one chosen (or the
-	/// default) is the fake endpoint, on its bus, at its rate (0: the null sink's)
+	/// a fake endpoint list: devices() gives it; the one chosen (or the default) is the fake
+	/// endpoint, on its bus, at its rate (0: the null sink's)
 	pub devices: Vec<OutputDevice>,
+	/// the system's default among them, by id ("": the first); Core::simulate_default_output moves it
+	/// (as the system's watch reports a move)
+	pub default: String,
 	/// the time an output takes to open, ms (a device's takes tens of them)
 	pub open_ms: f64,
 }
@@ -126,18 +130,12 @@ fn simulation(cfg: &AudioConfig, c: &mut ioq::ioq_stream_config, id: &mut String
 	let mut t = ioq::ioq_test_stream::default();
 	let mut name = String::new();
 	if sim.bus.is_some() || !sim.devices.is_empty() {
-		// the fake endpoint: the one chosen from the fake list (or its first), else "fake-endpoint"
+		// the fake endpoint: the one chosen from the fake list (or its default), else "fake-endpoint"
 		*id = "fake-endpoint".into();
 		let mut bus = sim.bus.unwrap_or_default().ioquay();
-		if let Some(first) = sim.devices.first() {
-			let mut d = first;
-			*missing = !cfg.device.is_empty();
-			for x in &sim.devices {
-				if !cfg.device.is_empty() && x.id == cfg.device {
-					d = x;
-					*missing = false;
-				}
-			}
+		let list = simulated_devices(sim);
+		if let (Some(d), m) = resolve(&cfg.device, &list) {
+			*missing = m;
 			id.clone_from(&d.id);
 			name.clone_from(&d.name);
 			bus = d.bus.ioquay();
@@ -254,6 +252,28 @@ pub fn ioq_ready(device: bool) -> bool {
 }
 
 /// the system's output devices, enumerated again (nothing opened)
+/// the output a stream opens on: the one chosen when it is listed, else the system's default (and
+/// whether the one chosen is missing). The stream is opened on that device's id, never on "" (which
+/// ioquay would follow to a new default by itself, at the level playing): the core alone moves the
+/// output to a new default, through its restart at the start level (Core::midi_refresh).
+fn resolve<'a>(chosen: &str, list: &'a [OutputDevice]) -> (Option<&'a OutputDevice>, bool) {
+	match list.iter().find(|d| !chosen.is_empty() && d.id == chosen) {
+		Some(d) => (Some(d), false),
+		None => (list.iter().find(|d| d.is_default), !chosen.is_empty()),
+	}
+}
+
+/// the fake endpoint list, its default marked
+#[cfg(feature = "testing")]
+fn simulated_devices(sim: &Simulation) -> Vec<OutputDevice> {
+	let mut v = sim.devices.clone();
+	let marked = v.iter().any(|d| d.id == sim.default);
+	for (k, d) in v.iter_mut().enumerate() {
+		d.is_default = if marked { d.id == sim.default } else { k == 0 };
+	}
+	v
+}
+
 pub fn system_devices() -> Vec<ioq::ioq_device> {
 	let mut v = Vec::new();
 	// SAFETY: plain queries of ioquay's device list
@@ -435,24 +455,14 @@ impl AudioOut {
 				}
 			}
 		} else {
-			// the output chosen when it is there, else the default; the endpoint the policy is about
-			let mut found = false;
-			let mut def: Option<String> = None;
-			for d in system_devices() {
-				let did = ioq::text(&d.id);
-				if !cfg.device.is_empty() && cfg.device == did {
-					found = true;
-					id = did.clone();
-				}
-				if d.is_default != 0 {
-					def = Some(did);
-				}
-			}
-			missing = !cfg.device.is_empty() && !found;
-			if found {
+			// the output chosen when it is there, else the default (resolve: opened on its id, so
+			// ioquay never follows a new default by itself); the endpoint the policy is about
+			let list = self.devices();
+			let (d, m) = resolve(&cfg.device, &list);
+			missing = m;
+			if let Some(d) = d {
+				id.clone_from(&d.id);
 				ioq::set_text(&mut c.device, &id);
-			} else if let Some(d) = def {
-				id = d;
 			}
 			let exclusive = cfg.mode == AudioMode::Exclusive;
 			c.exclusive = exclusive as i32;
@@ -579,6 +589,11 @@ impl AudioOut {
 			i.state = StreamState::Null;
 		} else {
 			i.device = if !self.opened.name.is_empty() { self.opened.name.clone() } else { ioq::text(&st.device_name) };
+			// (a fake endpoint: the listed one the stream is on, as a device's own name is)
+			#[cfg(feature = "testing")]
+			if let Some(d) = self.config.simulate.devices.iter().find(|d| d.id == ioq::text(&st.device_id)) {
+				i.device.clone_from(&d.name);
+			}
 			i.mode = if st.exclusive != 0 { AudioMode::Exclusive } else { AudioMode::Shared };
 			i.state = if self.null {
 				StreamState::Null
@@ -607,13 +622,9 @@ impl AudioOut {
 	pub fn devices(&self) -> Vec<OutputDevice> {
 		if self.null {
 			#[cfg(feature = "testing")]
-			let mut v = self.config.simulate.devices.clone();
+			return simulated_devices(&self.config.simulate);
 			#[cfg(not(feature = "testing"))]
-			let mut v: Vec<OutputDevice> = Vec::new();
-			for (k, d) in v.iter_mut().enumerate() {
-				d.is_default = k == 0;
-			}
-			return v;
+			return Vec::new();
 		}
 		if !ioq_ready(true) {
 			return Vec::new();
@@ -633,8 +644,13 @@ impl AudioOut {
 
 	/// the system's default output changed since the last call (the core then restarts on it)
 	pub fn take_default_changed(&self) -> bool {
-		// SAFETY: plain queries
-		!self.null && unsafe { ioq::ioq_backend() == ioq::IOQ_BACKEND_SYSTEM && ioq::ioq_default_changed() != 0 }
+		// SAFETY: a plain query
+		let system = !self.null && unsafe { ioq::ioq_backend() } == ioq::IOQ_BACKEND_SYSTEM;
+		// (fake endpoints: a move of the simulated default, ioq_test_default_output)
+		#[cfg(feature = "testing")]
+		let system = system || self.fake;
+		// SAFETY: a plain query
+		system && unsafe { ioq::ioq_default_changed() } != 0
 	}
 	/// an output came or went since the last call (the core restarts when the chosen one did)
 	pub fn take_devices_changed(&self) -> bool {

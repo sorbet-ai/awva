@@ -99,6 +99,7 @@ impl Options {
 				bus: o.get("simulate_bus").and_then(|b| <Bus as serde::Deserialize>::deserialize(b).ok()),
 				wake_ms: num_of(o, "simulate_wake_ms", 0.0),
 				open_ms: num_of(o, "simulate_open_ms", 0.0),
+				default: String::new(),
 				devices: o
 					.get("simulate_devices")
 					.and_then(Value::as_array)
@@ -962,6 +963,18 @@ impl Core {
 	}
 	/// the OS's ports again, the packages folder again when it changed, and the audio onto a new
 	/// default output (call every second or two)
+	/// (the tests') the system's default output moves to a fake endpoint of the list, as the
+	/// system's watch reports it; the core follows at its next refresh
+	#[cfg(feature = "testing")]
+	pub fn simulate_default_output(&mut self, id: &str) {
+		self.config.simulate.default = id.into();
+		if let Some(a) = self.audio.as_mut() {
+			a.config.simulate.default = id.into();
+		}
+		let id = std::ffi::CString::new(id).unwrap_or_default();
+		// SAFETY: a NUL-terminated id; ioquay copies it before it returns
+		unsafe { ioquay_sys::ioq_test_default_output(id.as_ptr()) };
+	}
 	pub fn midi_refresh(&mut self) {
 		self.drain_rets();
 		self.write_settings();
