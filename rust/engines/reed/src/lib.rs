@@ -184,7 +184,9 @@ struct VoiceState {
 	rng: u32,
 	/// growl oscillator phase
 	gph: u32,
-	note_prev: f32,
+	/// the host's count of the notes started on this voice (NoteControls::starts) as last seen: a
+	/// new value is a new note
+	starts: u32,
 	/// smoothed pressure
 	pres_s: f32,
 	/// breath gamma at the end of the last block
@@ -240,7 +242,7 @@ const VOICE_ZERO: VoiceState = VoiceState {
 	widx: 0,
 	rng: 0,
 	gph: 0,
-	note_prev: 0.0,
+	starts: 0,
 	pres_s: 0.0,
 	gam: 0.0,
 	by_s: 0.0,
@@ -350,16 +352,16 @@ struct Shared {
 	shake: f32,
 }
 
-/// a voice from silence, its delay lines cleared (its last note kept)
+/// a voice from silence, its delay lines cleared (the host's note count kept)
 fn reset_voice(s: &mut VoiceState, v: usize, main: &mut [f32; MAIN_LEN], tube: &mut [f32; SHORT_LEN]) {
 	let seed = 0x9E37_79B9u32.wrapping_mul(v as u32 + 1);
-	let note = s.note_prev;
+	let starts = s.starts;
 	*s = VOICE_ZERO;
 	s.rng = seed;
 	s.lrng = 0x1656_67B1u32.wrapping_mul(v as u32 + 7).wrapping_add(4242);
 	s.ltg = 1.0;
 	s.lnn = 1.0;
-	s.note_prev = note;
+	s.starts = starts;
 	s.d1 = 100.0;
 	s.d2 = 100.0;
 	main.fill(0.0);
@@ -390,7 +392,7 @@ fn process_voice(
 	let mut wake = false;
 	if s.active == 0 {
 		if pres <= 0.0 {
-			s.note_prev = c.pitch;
+			s.starts = c.starts; // (silent: the host's count adopted, no new note)
 			return;
 		}
 		s.active = 1;
@@ -402,8 +404,9 @@ fn process_voice(
 		note = 60.0;
 	}
 	note = clampr(note, NOTE_MIN, NOTE_MAX);
-	let jump = (note - s.note_prev).abs() >= 1.0;
-	s.note_prev = note;
+	// a new note (NoteControls::starts): the pitch moving, however far, is the same note bent
+	let new_note = c.starts != s.starts;
+	s.starts = c.starts;
 
 	// life (micro-randomness, never a vibrato): every note draws its own small offsets (start pitch
 	// +-3 cents x life, settling in ~0.1 s; brightness +-8%, tongue kick +-25%, breath noise +-30%);
@@ -419,7 +422,7 @@ fn process_voice(
 			r = lcg(r);
 			unit(r)
 		};
-		if jump || wake {
+		if new_note || wake {
 			s.lpo = 3.0 * rnd();
 			s.lbo = 0.08 * rnd();
 			s.ltg = 1.0 + 0.25 * rnd();
@@ -503,7 +506,7 @@ fn process_voice(
 	let d2_t = clampr(beta * p_ - taus, 1.0, delay_max(SHORT48, 2, x48));
 	let corr = tuning_corr(note, m) * x48; // (in samples at 48 kHz, of a delay that is a time)
 	let d1_t = clampr(p_ - d2_t - taus - tau - corr, 2.0, delay_max(MAIN48, 5, x48));
-	if jump || wake {
+	if new_note || wake {
 		// new note: no delay glide
 		s.d1 = d1_t;
 		s.d2 = d2_t;
@@ -661,7 +664,6 @@ fn process_voice(
 	// safety: reset a voice whose state went non-finite or absurd (also catches NaN)
 	if !(lp.abs() + x1.abs() + pm1.abs() + peak < 1000.0) {
 		reset_voice(s, v, mb, sb);
-		s.note_prev = note;
 		return;
 	}
 	// go idle once released and quiet for longer than a period
@@ -702,7 +704,7 @@ impl Reed {
 			self.vs.iter_mut().zip(self.vc.iter_mut()).zip(b.main.iter_mut().zip(b.tube.iter_mut())).enumerate()
 		{
 			*c = NOTE_AT_REST;
-			s.note_prev = 69.0;
+			s.starts = 0;
 			reset_voice(s, v, main, tube);
 		}
 	}
@@ -873,5 +875,37 @@ mod tests {
 			let f = corner(rate);
 			assert!((f / f48 - 1.0).abs() < 0.02, "{rate} Hz: {f} Hz against {f48} Hz");
 		}
+	}
+
+	/// a new note is the host's count (NoteControls::starts), never the pitch: a held note bent
+	/// several semitones a block keeps its life (its per-note offsets drawn once), and a new note a
+	/// quarter tone from a ringing one draws its own
+	#[test]
+	fn a_new_note_is_the_hosts_count_not_the_pitch() {
+		// SAFETY: plain data, zeroed is a value (the Engine contract); the bulk region
+		let mut e: std::boxed::Box<Reed> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		e.init(core::ptr::null_mut(), &mut *bulk, 48000, 1);
+		e.life = 1.0;
+		let mut out = [0.0f32; BLOCK];
+		let mut c = NoteControls { pitch: 60.0, pressure: 0.6, starts: 1, ..NOTE_AT_REST };
+		for _ in 0..40 {
+			e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+		}
+		let drawn = |e: &Reed| (e.vs[0].lbo, e.vs[0].ltg, e.vs[0].lnn);
+		let first = drawn(&e);
+		// a fast slide: 3 semitones a block, up an octave and back, the same note
+		for k in 1..=8 {
+			c.pitch = 60.0 + 3.0 * (if k <= 4 { k } else { 8 - k }) as f32;
+			e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+			assert_eq!(drawn(&e), first, "block {k} of the slide");
+		}
+		// released, still ringing: a new note a quarter tone up
+		c.pressure = 0.0;
+		e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+		assert_eq!(e.vs[0].active, 1);
+		c = NoteControls { pitch: 60.5, pressure: 0.6, starts: 2, ..NOTE_AT_REST };
+		e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+		assert_ne!(drawn(&e), first, "the new note drew its own");
 	}
 }
