@@ -75,8 +75,9 @@ same design is what the plugins show in a DAW, drawn natively (`DESIGN.md`).
 - A true-peak limiter at -1 dBTP is always on after the level (1.4 ms look-ahead, inter-sample peaks
   by 4x oversampling). Below its ceiling it passes the samples exactly.
 - A hard ceiling at 0 dBFS after it.
-- An engine whose output isn't finite, or passes awva's bound (2: the output is nominal +-1), is muted
-  and reset at once. A package's engine that does it is stopped until you choose another engine.
+- An engine whose own output isn't finite, or passes awva's bound (16, the conformance contract's
+  loudest: the output is nominal +-1), is muted and reset at once, checked before the effects. A
+  package's engine that does it is stopped until you choose another engine.
 - The OS's volume applies after all of this.
 
 ## Your engines: packages (`.awvapkg`, awva-package/2)
@@ -263,7 +264,8 @@ notary password notarytool's own prompt (a profile in the run's temporary keycha
     written and one removed while the core runs), a MIDI burst spread over the engine's steps, MIDI
     1.0 to UMP, ioquay's self-test, exclusive mode's volume, a Bluetooth endpoint's buffer, the
     output chosen (a fake output list); the safety chain (bit-transparent below the ceiling, the
-    true-peak ceiling, the fault mute, the start) and an MPE setup surviving an engine switch are
+    true-peak ceiling, the start), a broken engine's fault, a rate refused, a lost Note Off and an MPE
+    setup surviving an engine switch are
     awva-host's own tests (`cd plugins && cargo test -p awva-host`), and its example
     `catalog_render` plays every built-in engine offline without the core (`ci/app.sh`);
   - `ioquay-sys`: its declarations are bindgen's from ioquay's headers, with their layout checks; the
