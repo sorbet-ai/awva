@@ -98,6 +98,7 @@ dependencies = [
  "awva-ep",
  "awva-host",
  "awva-modal",
+ "awva-package",
  "awva-reed",
  "awva-sine",
  "awva-va",
