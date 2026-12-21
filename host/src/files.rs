@@ -17,8 +17,10 @@ pub fn read(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 }
 
 /// written whole and durably: into a temporary file of its own beside it (<path>.<process>-<n>.tmp:
-/// two writers never share one), synced to the disk, then renamed over path (its folder made); Err:
-/// not written, path as it was
+/// two writers never share one), synced to the disk (macOS: F_FULLFSYNC, std's sync_all), then
+/// renamed over path (its folder made), and on unix the folder synced too, which holds the rename
+/// (Windows has no folder to sync: NTFS journals the rename); Err: not written, path as it was, or
+/// (unix) written but the folder not synced
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 	static N: AtomicU32 = AtomicU32::new(0);
 	if let Some(d) = path.parent() {
@@ -32,7 +34,10 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 	if r.is_err() {
 		let _ = std::fs::remove_file(&tmp);
 	}
-	r
+	r?;
+	#[cfg(unix)]
+	std::fs::File::open(path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")))?.sync_all()?;
+	Ok(())
 }
 
 /// the names in a folder of everything but its folders, sorted (none: it can't be read)
