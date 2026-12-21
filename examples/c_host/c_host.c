@@ -5,7 +5,8 @@
  *
  *   c_host COMPONENT_DIR [ENGINE [OUT.wav]]      e.g.  c_host build/sdk/components va va.wav
  *
- * It loads the engine's library at run time, checks the ABI, lists the presets and parameters,
+ * It loads the engine's library at run time (component/include/nsc/load.h: the library, its
+ * nsc_entry, the descriptor's magic and ABI), lists the presets and parameters,
  * plays a short MIDI 2.0 phrase it builds itself (three notes, each with its own pitch glide and
  * pressure swell), says when each note has ended, and writes a 32-bit float WAV. It prints
  * "hash <FNV-1a 64 of the samples>" and fails if the output is silent or not finite.
@@ -16,19 +17,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "nsc/nsc.h"
+#include "nsc/load.h"
 
 /* written for ABI 9: nsc_event.note_id and ended() (2), short_name (3), max_events (4), nsc_config and process() at any frame count (5), nsc_param.label, hover and icon (6), nsc_desc.mono (7), load_values (8), nsc_voice.starts (9: process_voices() only, which this host doesn't use) */
 _Static_assert(NSC_ABI == 9, "c_host follows ABI 9");
 
 #if defined(_WIN32)
-#include <windows.h>
 #define LIB_EXT ".dll"
 #elif defined(__APPLE__)
-#include <dlfcn.h>
 #define LIB_EXT ".dylib"
 #else
-#include <dlfcn.h>
 #define LIB_EXT ".so"
 #endif
 
@@ -36,25 +34,7 @@ _Static_assert(NSC_ABI == 9, "c_host follows ABI 9");
 #define VOICES 10
 #define SECONDS 5
 
-/* ---- 1. loading the library: one exported function, nsc_entry() --------------------------- */
-
-static nsc_entry_fn load_entry(const char* path) {
-#if defined(_WIN32)
-	HMODULE lib = LoadLibraryA(path);
-	return lib ? (nsc_entry_fn)(void*)GetProcAddress(lib, "nsc_entry") : NULL;
-#else
-	void* lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-	return lib ? (nsc_entry_fn)dlsym(lib, "nsc_entry") : NULL;
-#endif
-}
-
-/* The host owns the engine's memory: three regions, zero-filled and 64-byte aligned. */
-static void* region(uint32_t bytes, void** raw) {
-	*raw = calloc(1, (size_t)bytes + 64);
-	return *raw ? (void*)(((uintptr_t)*raw + 63) & ~(uintptr_t)63) : NULL;
-}
-
-/* ---- 2. MIDI 2.0 messages (Universal MIDI Packets, message type 4: two words) -------------- */
+/* ---- 1. MIDI 2.0 messages (Universal MIDI Packets, message type 4: two words) -------------- */
 
 /* word 0: type 4, group 0, status, channel 0, then the note and one more byte. Every event also
  * carries a note id: on a Note On, the host's own id for the note (ended() hands it back when the
@@ -102,7 +82,7 @@ static int phrase(int b, nsc_event* ev) {
 	return n;
 }
 
-/* ---- 3. the output ---------------------------------------------------------------------------- */
+/* ---- 2. the output ---------------------------------------------------------------------------- */
 
 static void put32(FILE* f, uint32_t v) { fwrite(&v, 4, 1, f); }
 static void put16(FILE* f, uint16_t v) { fwrite(&v, 2, 1, f); }
@@ -137,27 +117,46 @@ int main(int argc, char** argv) {
 	char path[1024];
 	snprintf(path, sizeof path, "%s/%s%s", argv[1], engine, LIB_EXT);
 
-	/* load it and check what it is */
-	const nsc_entry_fn entry = load_entry(path);
-	const nsc_component* c = entry ? entry() : NULL;
-	if (!c || c->desc->magic != NSC_MAGIC || c->desc->abi != NSC_ABI || c->desc->channels < 1 || c->desc->channels > 2) {
-		fprintf(stderr, "%s: no component of ABI %d\n", path, NSC_ABI);
+	/* load it and check what it is: one exported function, nsc_entry(), and its descriptor */
+	nsc_library lib;
+	const int loaded = nsc_load(path, &lib);
+	if (loaded == -1) {
+		fprintf(stderr, "%s: can't load the library (no such file, or it doesn't load here: another OS or CPU, a missing dependency)\n", path);
 		return 2;
 	}
+	if (loaded == -2) {
+		fprintf(stderr, "%s: a library, but it exports no nsc_entry: not an awva component\n", path);
+		return 2;
+	}
+	if (loaded != 0) {
+		fprintf(stderr, "%s: nsc_entry gives no component of ABI %d (none, no descriptor, or another ABI)\n", path, NSC_ABI);
+		return 2;
+	}
+	const nsc_component* c = lib.c;
 	const nsc_desc* d = c->desc;
+	if (d->channels < 1 || d->channels > 2) {
+		fprintf(stderr, "%s: %d output channels (a component has 1 or 2)\n", path, (int)d->channels);
+		nsc_unload(&lib);
+		return 2;
+	}
 	printf("%s (%s): %s\n", d->name, d->uid, d->summary);
 	for (int i = 0; i < d->num_presets; i++) printf("  preset %d: %s\n", i, d->presets[i].name);
 	for (int i = 0; i < d->num_params; i++)
 		printf("  param %08x %-12s %-10s %g .. %g\n", (unsigned)d->params[i].id, d->params[i].name, d->params[i].group, d->params[i].min, d->params[i].max);
 
-	/* an instance: the memory it asks for, then init() */
-	void *raw_state, *raw_stream, *raw_bulk;
-	void* state = region(d->hot_bytes, &raw_state);
-	void* stream = region(d->stream_bytes, &raw_stream);
-	void* bulk = region(d->bulk_bytes, &raw_bulk);
-	if (!state || !stream || !bulk) return 2;
+	/* an instance: the memory it asks for (the host's: three regions, zero-filled and 64-byte
+	 * aligned), then init() */
+	nsc_instance in;
+	if (nsc_instance_new(c, &in) != 0) {
+		fprintf(stderr, "out of memory\n");
+		return 2;
+	}
+	void* const state = in.state;
 	const nsc_config config = {SR, 0, VOICES}; /* 48 kHz, MIDI every block, 10 voices */
-	if (c->init(state, stream, bulk, &config) != 0) return 2;
+	if (c->init(state, in.stream, in.bulk, &config) != 0) {
+		fprintf(stderr, "%s: init() refused %d Hz\n", path, SR);
+		return 2;
+	}
 
 	/* play: one process() per 32-frame block (any count would do), with that block's events */
 	const uint32_t blocks = SECONDS * SR / NSC_BLOCK, frames = blocks * NSC_BLOCK;
@@ -167,10 +166,13 @@ int main(int argc, char** argv) {
 	for (uint32_t b = 0; b < blocks; b++) {
 		for (int ch = 0; ch < d->channels; ch++) chan[ch] = out + (size_t)ch * frames + (size_t)b * NSC_BLOCK;
 		c->process(state, NSC_BLOCK, ev, phrase((int)b, ev), chan);
-		/* the notes that have ended (released, and their sound has died away) */
-		int32_t ended[VOICES];
-		const int32_t n = c->ended(state, ended, VOICES);
-		for (int32_t i = 0; i < n; i++) printf("  note %d ended at %.2f s\n", (int)ended[i], (double)(b + 1) * NSC_BLOCK / SR);
+		/* the notes that have ended (released, and their sound has died away): drained, ended()
+		 * called again while it fills the array */
+		int32_t ended[VOICES], n;
+		do {
+			n = c->ended(state, ended, VOICES);
+			for (int32_t i = 0; i < n; i++) printf("  note %d ended at %.2f s\n", (int)ended[i], (double)(b + 1) * NSC_BLOCK / SR);
+		} while (n == VOICES);
 	}
 
 	/* check it, hash it (FNV-1a 64 over the float bits), write it (the first channel) */
@@ -187,8 +189,7 @@ int main(int argc, char** argv) {
 	if (!write_wav(wav, out, frames)) return 2;
 	printf("wrote %s: %u frames, rms %.4f\nhash %016llx\n", wav, (unsigned)frames, sqrt(energy / frames), (unsigned long long)h);
 	free(out);
-	free(raw_state);
-	free(raw_stream);
-	free(raw_bulk);
+	nsc_instance_free(&in);
+	nsc_unload(&lib);
 	return finite && energy > 1e-6 ? 0 : 1; /* fail if silent or broken */
 }
