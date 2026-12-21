@@ -2,17 +2,36 @@
 // SPDX-License-Identifier: Apache-2.0
 // The small shared units of dsp/: dspmath.h, svf.h, params.h.
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 
 #include "doctest/doctest.h"
 #include "awva/dspmath.h"
 #include "awva/params.h"
 #include "awva/svf.h"
 
-TEST_CASE("dspmath: fastpow2 (p >= 0, as the engines use it) and tan0 approximate exp2 and tan") {
-	for (int k = 0; k <= 87; k++) {
-		const float p = 0.137f * static_cast<float>(k);
+TEST_CASE("dspmath: fastpow2 holds its error for any p, and tan0 approximates tan") {
+	// (before: p - trunc(p) as the fraction, +328 cents at p = -0.5 and a jump at -1)
+	for (int k = -1260; k < 1270; k++) { // (-125.99 .. 126.91)
+		const float p = 0.1f * static_cast<float>(k) + 0.0137f;
 		CAPTURE(p);
 		CHECK(std::fabs(awva::fastpow2(p) / std::exp2(p) - 1.0f) < 1e-4f);
+	}
+	CHECK(awva::fastpow2(-1000.0f) == awva::fastpow2(-126.0f)); // (clamped)
+	CHECK(awva::fastpow2(1000.0f) == awva::fastpow2(127.0f));
+	CHECK(awva::fastpow2(NAN) == awva::fastpow2(-126.0f));
+	// for p >= 0 (every pitch an engine plays: fastpow2(pitch / 12)) bit for bit the truncating one
+	const auto truncating = [](float p) {
+		const int whole = static_cast<int>(p);
+		const float frac = p - static_cast<float>(whole);
+		const uint32_t b = static_cast<uint32_t>((1 << 23) * (p + 121.2740575f + 27.7280233f / (4.84252568f - frac) - 1.49012907f * frac));
+		float v;
+		std::memcpy(&v, &b, sizeof v);
+		return v;
+	};
+	for (int k = 0; k <= 200000; k++) {
+		const float p = static_cast<float>(k) * (13.0f / 200000.0f); // (pitch 0 .. 156)
+		REQUIRE(awva::fastpow2(p) == truncating(p));
 	}
 	for (int k = 1; k < 30; k++) {
 		const float a = 0.01f * static_cast<float>(k);
