@@ -86,22 +86,9 @@ The app reads them from:
 - Windows: `%APPDATA%\awva\engines\`
 - macOS: `~/Library/Application Support/awva/engines/`
 
-**The container** (awva's `component/include/nsc/package.h`, read and written by the crate `rust/awva-package`):
-
-| part | |
-|---|---|
-| header, 64 B | `'NSCP'`, format 1, the NSC_ABI, the schema hash, the section table's place, the size, CRCs |
-| section table | 48 B per section: kind, tag, offset, size, crc32 |
-| kind 1, manifest | JSON, below |
-| kind 2, image | tag = target: `x86_64-windows`, `arm64-macos`, `x86_64-macos`, `x86_64-linux`, `armv7em-fpv5-d16-softfp`. A 256 B module header, then (Arm only) the relocations, then the image: on a PC the DLL / dylib / so as it is |
-| kind 3, preset | tag = the file's stem (`01-soprano`), the `awva-preset/1` JSON |
-
-**The manifest:**
-
-```json
-{"format": "awva-package/2", "label": "brass v3", "id": "brass", "awva": "<commit>",
- "abi": 8, "images": ["x86_64-windows", "armv7em-fpv5-d16-softfp"], ...nsc_manifest's fields}
-```
+**The format** is awva's [docs/packages.md](../docs/packages.md): the container
+(`component/include/nsc/package.h`, read and written by the crate `rust/awva-package`), the image
+targets and the manifest. What the app makes of the manifest:
 
 - `label`: the name the app lists it by. The engine's title and version come from its image.
 - `awva`: the awva commit the images are built on. It must be the commit this app is built from

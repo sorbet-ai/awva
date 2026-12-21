@@ -46,7 +46,7 @@ macOS images are thin, one per tag.
   "awva": "543e6ed",
   "id": "brass",
   "uid": "com.sorbet-ai.awva.brass",
-  "abi": 4,
+  "abi": 9,
   "version": "543e6ed",
   "schema_hash": "1a2b3c4d",
   "...": "the rest of nsc_manifest's fields: name, short_name, summary, the regions, params, presets",
