@@ -77,7 +77,14 @@ pub fn engine(name_or_path: &str) -> Result<Engine, String> {
 		let why = |e: LoadError| format!("the component library {name_or_path}: {e}");
 		// SAFETY: an engine library: loading runs its initialisers, as any host's nsc_load does
 		let lib = unsafe { Library::open(Path::new(name_or_path)) }.ok_or(LoadError::NoLibrary).map_err(why)?;
-		let c = lib.component().map_err(why)?;
+		let c = match lib.component() {
+			Ok(c) => c,
+			Err(e) => {
+				// SAFETY: refused: nothing of it is used (nsc_load closes it too)
+				unsafe { lib.close() };
+				return Err(why(e));
+			}
+		};
 		let source = std::path::absolute(name_or_path).map_or_else(|_| name_or_path.to_string(), |p| p.display().to_string());
 		return Ok(Engine { c, source, linked: None, conformance: library_conformance(lib) });
 	}

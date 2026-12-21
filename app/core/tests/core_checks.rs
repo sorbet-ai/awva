@@ -89,7 +89,8 @@ fn write_awvapkg(out: &Path, manifest: &Manifest, images: &[(&str, &Path)], pres
 			channels: d.channels,
 			colour: d.colour,
 			schema_hash: d.schema_hash,
-			id: c.id().into(),
+			// (the manifest's: an image of another engine is the loader's to find)
+			id: manifest.id.clone(),
 			uid: text(d.uid).into(),
 			version: c.version().into(),
 			..Default::default()
@@ -147,6 +148,13 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 	b[mid] ^= 0x5a; // (a byte of the image)
 	std::fs::write(root.join("broken-crc.awvapkg"), &b).expect("written");
 	std::fs::write(root.join("broken-format.awvapkg"), b"{\"format\": \"awva-package/1\"}").expect("written");
+	// an image of va (a byte longer: a copy of its own) in a package that says it is sine
+	let other = scratch.join(format!("va-other{LIBRARY_SUFFIX}"));
+	let mut b = read(lib);
+	b.push(0);
+	std::fs::write(&other, &b).expect("written");
+	let other_copy = format!("{:08x}-{}{LIBRARY_SUFFIX}", crc32(0, &b), b.len());
+	write_awvapkg(&root.join("broken-id.awvapkg"), &manifest("not sine", "sine", pin), &[(tag, &other)], &[]);
 
 	// (a copy of an image no package has any more: removed by the scan)
 	let folders = Folders { images: scratch.join("images"), ..Folders::new(builtin, &root) };
@@ -181,6 +189,13 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 	assert!(
 		matches!(&e.component, Err(Refused::Load(LoadError::Awva(base))) if base == "1726a05"),
 		"an image built on another awva is refused unloaded: {:?}",
+		e.component
+	);
+	let e = cat.find("package:broken-id").expect("listed");
+	assert!(
+		matches!(&e.component, Err(Refused::Load(LoadError::Id { image, manifest })) if image == "va" && manifest == "sine")
+			&& !images.join(&other_copy).exists(),
+		"an image of another engine than its manifest's is refused, its library closed: its copy removed by the scan ({:?})",
 		e.component
 	);
 	for k in ["package:broken-target", "package:broken-engine", "package:broken-crc", "package:broken-format"] {

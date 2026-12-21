@@ -7,7 +7,7 @@
 //! and loaded from there.
 //!
 //! A library stays loaded for the process: an instance may play from it as long as the process
-//! runs, so a component is `'static`. The same file loaded again is the same component (the OS
+//! runs, so a component is `'static`; a refused one is closed. The same file loaded again is the same component (the OS
 //! keeps one copy of a library a process), so an image's copy, named by its content, is loaded once.
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -70,10 +70,23 @@ impl fmt::Display for LoadError {
 
 impl std::error::Error for LoadError {}
 
-/// a component library opened and checked (nsc_load); it stays loaded for the process
+/// a component library opened and checked (nsc_load): it stays loaded for the process; a refused one
+/// is closed
 pub fn library(path: &Path) -> Result<Component, LoadError> {
+	open(path, |_| Ok(()))
+}
+
+/// the library at path, its component checked, then by `accept`: kept for the process, or closed
+/// when refused (nsc_load: what a refused library is never used again)
+fn open(path: &Path, accept: impl FnOnce(Component) -> Result<(), LoadError>) -> Result<Component, LoadError> {
 	// SAFETY: an engine library: loading runs its initialisers, as any host's nsc_load does
-	unsafe { Library::open(path) }.ok_or(LoadError::NoLibrary)?.component()
+	let lib = unsafe { Library::open(path) }.ok_or(LoadError::NoLibrary)?;
+	let c = lib.component().and_then(|c| accept(c).map(|()| c));
+	if c.is_err() {
+		// SAFETY: refused: nothing of it is used (its component is dropped with the Err)
+		unsafe { lib.close() };
+	}
+	c
 }
 
 /// the image tag of this computer in a package ("x86_64-windows", "arm64-macos", ...): its
@@ -109,10 +122,7 @@ pub fn package(pkg: &Package, images: &Path) -> Result<Option<(Component, PathBu
 	if files::read(&copy, img.code.len()).ok().as_deref() != Some(img.code) {
 		files::write(&copy, img.code).map_err(|_| LoadError::Copy)?;
 	}
-	let c = library(&copy)?;
-	if c.id() != m.id {
-		return Err(LoadError::Id { image: c.id().into(), manifest: m.id.clone() });
-	}
+	let c = open(&copy, |c| if c.id() == m.id { Ok(()) } else { Err(LoadError::Id { image: c.id().into(), manifest: m.id.clone() }) })?;
 	Ok(Some((c, copy)))
 }
 

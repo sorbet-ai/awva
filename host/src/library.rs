@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Sorbet AI
 // SPDX-License-Identifier: Apache-2.0
 //! A shared library opened for the process, and a component library's component (nsc.h's
-//! nsc_entry, as nsc/load.h's nsc_load: nsc_entry called, the magic and the ABI checked). A library
-//! is never closed: what it holds (a component, a plugin's entry) is `'static`.
+//! nsc_entry: called, the magic and the ABI checked). A library a host keeps is never closed: what
+//! it holds (a component, a plugin's entry) is `'static`; one it refuses is closed (load::library,
+//! as nsc/load.h's nsc_load).
 use std::ffi::{CString, c_void};
 use std::path::Path;
 
@@ -11,8 +12,7 @@ use awva_component::abi::NscComponent;
 use crate::component::Component;
 use crate::load::LoadError;
 
-/// A shared library, open for the rest of the process
-#[derive(Clone, Copy)]
+/// A shared library, open for the rest of the process (dropped, it stays open), or until closed
 pub struct Library(*mut c_void);
 
 // SAFETY: a library's handle, never closed; the OS's calls on it are thread-safe
@@ -37,6 +37,14 @@ impl Library {
 		// SAFETY: an open library's handle, a NUL-terminated name
 		let p = unsafe { os::symbol(self.0, &name) };
 		(!p.is_null()).then_some(p)
+	}
+	/// the library closed (its reference: the OS unloads it with its last one)
+	///
+	/// # Safety
+	/// Nothing of the library's is in use or used after: no component, symbol or data of it
+	pub unsafe fn close(self) {
+		// SAFETY: as the caller's
+		unsafe { os::close(self.0) }
 	}
 	/// the library's component (nsc_entry's), checked
 	pub fn component(&self) -> Result<Component, LoadError> {
@@ -65,6 +73,7 @@ mod os {
 	unsafe extern "C" {
 		fn dlopen(path: *const c_char, flags: c_int) -> *mut c_void;
 		fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+		fn dlclose(handle: *mut c_void) -> c_int;
 	}
 
 	pub unsafe fn open(path: &Path) -> *mut c_void {
@@ -75,6 +84,10 @@ mod os {
 	pub unsafe fn symbol(h: *mut c_void, name: &CStr) -> *mut c_void {
 		// SAFETY: an open library's handle
 		unsafe { dlsym(h, name.as_ptr()) }
+	}
+	pub unsafe fn close(h: *mut c_void) {
+		// SAFETY: an open library's handle, closed once
+		unsafe { dlclose(h) };
 	}
 }
 
@@ -88,6 +101,7 @@ mod os {
 	unsafe extern "system" {
 		fn LoadLibraryW(path: *const u16) -> *mut c_void;
 		fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+		fn FreeLibrary(module: *mut c_void) -> i32;
 	}
 
 	pub unsafe fn open(path: &Path) -> *mut c_void {
@@ -98,6 +112,10 @@ mod os {
 	pub unsafe fn symbol(h: *mut c_void, name: &CStr) -> *mut c_void {
 		// SAFETY: an open module's handle
 		unsafe { GetProcAddress(h, name.as_ptr()) }
+	}
+	pub unsafe fn close(h: *mut c_void) {
+		// SAFETY: an open module's handle, freed once
+		unsafe { FreeLibrary(h) };
 	}
 }
 
