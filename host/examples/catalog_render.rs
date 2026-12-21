@@ -2,16 +2,18 @@
 //! and a folder of packages, each played offline for half a second at its default sound, a line
 //! each: its key, its name and its peak (or why it was refused, or didn't play).
 //!
-//!     cargo run -p awva-host --example catalog_render -- <built-in engines folder> [<packages folder>]
+//!     cargo run -p awva-host --example catalog_render -- <built-in engines folder> [<packages folder> <images folder>]
 use awva_host::{Catalog, Folders, Offline, Render, TimedUmp, ump};
 
 const RATE: i32 = 48_000;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
 	let mut args = std::env::args().skip(1);
-	let builtin = args.next().ok_or("usage: catalog_render <built-in engines folder> [<packages folder>]")?;
+	let usage = "usage: catalog_render <built-in engines folder> [<packages folder> <images folder>]";
+	let builtin = args.next().ok_or(usage)?;
 	let folders = match args.next() {
-		Some(packages) => Folders::new(builtin, packages),
+		// (the packages' images copied out into a folder of the caller's)
+		Some(packages) => Folders::new(builtin, packages, args.next().ok_or(usage)?),
 		None => Folders::builtin(builtin),
 	};
 	let catalog = Catalog::scan(&folders);

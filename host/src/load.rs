@@ -118,7 +118,7 @@ pub fn package(pkg: &Package, images: &Path) -> Result<Option<(Component, PathBu
 	if !img.relocs.is_empty() {
 		return Err(LoadError::Relocations { tag });
 	}
-	let copy = images.join(format!("{:08x}-{}{LIBRARY_SUFFIX}", img.crc(), img.code.len()));
+	let copy = images.join(copy_name(img.crc(), img.code.len()));
 	if files::read(&copy, img.code.len()).ok().as_deref() != Some(img.code) {
 		files::write(&copy, img.code).map_err(|_| LoadError::Copy)?;
 	}
@@ -126,9 +126,32 @@ pub fn package(pkg: &Package, images: &Path) -> Result<Option<(Component, PathBu
 	Ok(Some((c, copy)))
 }
 
+/// an image's copy's file name: "<its crc, 8 hex digits>-<its length><LIBRARY_SUFFIX>"
+fn copy_name(crc: u32, len: usize) -> String {
+	format!("{crc:08x}-{len}{LIBRARY_SUFFIX}")
+}
+
+/// the name is an image's copy's (copy_name's): the only files of the images folder a scan removes
+pub(crate) fn is_copy(name: &str) -> bool {
+	let Some((crc, len)) = name.strip_suffix(LIBRARY_SUFFIX).and_then(|n| n.split_once('-')) else { return false };
+	crc.len() == 8
+		&& crc.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+		&& !len.is_empty()
+		&& len.bytes().all(|b| b.is_ascii_digit())
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn only_an_images_copy_is_named_as_one() {
+		assert!(is_copy(&copy_name(0x0123_abcd, 4096)));
+		for name in ["notes.txt", "0123abcd-4096.tmp", "0123ABCD-4096", "123abcd-4096", "0123abcd-", "0123abcd-40x6", "va"] {
+			assert!(!is_copy(&format!("{name}{LIBRARY_SUFFIX}")), "{name}");
+		}
+		assert!(!is_copy(&format!("{}.123-0.tmp", copy_name(1, 2))), "a copy being written");
+	}
 
 	#[test]
 	fn a_missing_library_and_one_without_the_entry_are_refused() {

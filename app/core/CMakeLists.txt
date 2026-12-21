@@ -46,7 +46,7 @@ add_custom_target(awva_app_rust ALL
 add_custom_target(awva_app ALL DEPENDS awva_app_engines awva_app_rust)
 
 add_test(NAME app.smoke COMMAND "${AWVA_APP_OUT}/awva_app_cli${_exe}" smoke --engine builtin:va --seconds 3 --probe "${CMAKE_CURRENT_BINARY_DIR}/smoke.wav"
-  --builtin "${AWVA_APP_OUT}/engines" --engines "${CMAKE_CURRENT_BINARY_DIR}/no-packages")
+  --builtin "${AWVA_APP_OUT}/engines" --engines "${CMAKE_CURRENT_BINARY_DIR}/no-packages" --images "${CMAKE_CURRENT_BINARY_DIR}/images")
 set_tests_properties(app.smoke PROPERTIES LABELS app)
 foreach(v IN LISTS AWVA_ENGINES)
   if(APPLE)

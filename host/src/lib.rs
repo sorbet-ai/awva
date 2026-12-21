@@ -52,7 +52,7 @@ pub use awva_component::midi::ump;
 /// the engine package (.awvapkg): read and checked
 pub use awva_package::Package;
 pub use blocks::Blocks;
-pub use catalog::{Catalog, Entry, Folders, Preset, Refused};
+pub use catalog::{Catalog, Entry, Folders, Packages, Preset, Refused};
 pub use component::{Component, cstr, text};
 pub use instance::{InitError, Instance, PresetError, PresetLoad, View};
 pub use library::Library;

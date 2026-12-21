@@ -7,6 +7,8 @@
 //   --hidden             no window, the core alone (smoke runs on someone's machine)
 //   --engines-dir DIR    the packages folder (default: %APPDATA%\awva\engines,
 //                        ~/Library/Application Support/awva/engines)
+//   --images-dir DIR     where the packages' images are copied out (default: awva's cache; smoke
+//                        runs give their own)
 //   --probe-wav FILE     every output sample, after the safety chain, also into FILE (float WAV)
 //   --exit-after S       quit after S seconds, with a status line (smoke runs)
 // A run with --no-audio or --hidden keeps nothing of the user's (no data folder: their settings and
@@ -23,6 +25,7 @@ pub struct Args {
 	pub no_midi: bool,
 	pub hidden: bool,
 	pub engines_dir: Option<String>,
+	pub images_dir: Option<String>,
 	pub probe_wav: Option<String>,
 	pub exit_after: Option<f64>,
 }
@@ -36,6 +39,7 @@ impl Args {
 			no_midi: a.iter().any(|x| x == "--no-midi"),
 			hidden: a.iter().any(|x| x == "--hidden"),
 			engines_dir: value("--engines-dir"),
+			images_dir: value("--images-dir"),
 			probe_wav: value("--probe-wav"),
 			exit_after: value("--exit-after").and_then(|s| s.parse().ok()),
 		}
@@ -48,6 +52,7 @@ impl Args {
 			no_midi: self.no_midi,
 			data_dir: (!self.no_audio && !self.hidden).then(paths::data_dir),
 			engines_dir: self.engines_dir.as_ref().map(PathBuf::from),
+			images_dir: self.images_dir.as_ref().map(PathBuf::from),
 			probe_wav: self.probe_wav.as_ref().map(PathBuf::from),
 			..Default::default()
 		}
@@ -69,7 +74,8 @@ mod tests {
 			let o = options(a);
 			assert!(o.data_dir.is_none(), "{a:?}: no data folder, nothing of the user's written");
 		}
-		let o = options(&["--engines-dir", "pk", "--probe-wav", "p.wav", "--no-midi"]);
-		assert!(o.engines_dir == Some(PathBuf::from("pk")) && o.probe_wav == Some(PathBuf::from("p.wav")) && o.no_midi && !o.no_audio);
+		let o = options(&["--engines-dir", "pk", "--images-dir", "im", "--probe-wav", "p.wav", "--no-midi"]);
+		assert!(o.engines_dir == Some(PathBuf::from("pk")) && o.images_dir == Some(PathBuf::from("im")));
+		assert!(o.probe_wav == Some(PathBuf::from("p.wav")) && o.no_midi && !o.no_audio);
 	}
 }

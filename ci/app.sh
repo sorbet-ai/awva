@@ -134,12 +134,12 @@ esac
 echo "::group::smoke run of the bundle (no audio device, no MIDI, no window)"
 rm -rf "$tmp"
 mkdir -p "$tmp/none"
-"$exe" --no-audio --no-midi --hidden --exit-after 3 --probe-wav "$tmp/probe.wav" --engines-dir "$tmp/none" | tee "$tmp/smoke.txt"
+"$exe" --no-audio --no-midi --hidden --exit-after 3 --probe-wav "$tmp/probe.wav" --engines-dir "$tmp/none" --images-dir "$tmp/images" | tee "$tmp/smoke.txt"
 test -s "$tmp/probe.wav"
 # the line it prints at --exit-after: it ran the whole time, and no engine faulted
 grep -q ', 0 faults,' "$tmp/smoke.txt" || { echo "no '0 faults' status line: it quit early, or an engine faulted" >&2; exit 1; }
 # the CLI in the bundle finds the built-in engines beside it
-"$cli" list --engines "$tmp/none" | tee "$tmp/cli_list.txt"
+"$cli" list --engines "$tmp/none" --images "$tmp/images" | tee "$tmp/cli_list.txt"
 grep -q '"key":"builtin:va"' "$tmp/cli_list.txt" || { echo "awva_app_cli in the bundle lists no built-in engines" >&2; exit 1; }
 echo "::endgroup::"
 echo "app archives: ${made[*]}"

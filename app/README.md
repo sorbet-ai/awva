@@ -150,12 +150,15 @@ checkout gives a package that plays bit for bit as the built-in engine.
 ## Running
 
 ```
-awva [--no-audio] [--no-midi] [--hidden] [--engines-dir DIR] [--probe-wav FILE] [--exit-after S]
+awva [--no-audio] [--no-midi] [--hidden] [--engines-dir DIR] [--images-dir DIR] [--probe-wav FILE] [--exit-after S]
 ```
 
 - `--no-audio`: no audio device; the core's null sink asks for audio in real time instead.
 - `--no-midi`: no MIDI port is opened.
 - `--hidden`: no window, the core alone (no display needed; no Dock icon on macOS).
+- `--engines-dir DIR`: the packages folder (default: awva's, in the user's data folder).
+- `--images-dir DIR`: where the packages' images are copied out and loaded from (default: awva's
+  cache; a scan removes the copies no package has any more, nothing else). Tests and CI give their own.
 - `--probe-wav FILE`: every output sample, after the safety chain, also written to FILE (32-bit float).
 - `--exit-after S`: quit after S seconds.
 

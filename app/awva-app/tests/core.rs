@@ -28,6 +28,8 @@ fn start(engines_dir: &std::path::Path) -> Core {
 		"midi": false,
 		"builtin_dir": builtin,
 		"engines_dir": engines_dir,
+		// (the packages' images: a folder of the test's, removed with it)
+		"images_dir": engines_dir.join("images"),
 		"simulate_devices": [
 			{"id": "spk", "name": "Speakers", "bus": "builtin"},
 			{"id": "buds", "name": "Buds", "bus": "bluetooth"},

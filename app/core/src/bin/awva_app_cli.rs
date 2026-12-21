@@ -6,14 +6,14 @@
 //
 //   awva_app_cli version
 //       the awva commit it's built on and the component ABI it loads: {"awva": "<commit>", "abi": N}
-//   awva_app_cli list [--engines DIR] [--builtin DIR]
+//   awva_app_cli list [--engines DIR] [--images DIR] [--builtin DIR]
 //       the catalog (built-in engines and packages) as JSON
-//   awva_app_cli smoke [--engine KEY] [--seconds S] [--probe OUT.wav] [--engines DIR] [--builtin DIR]
+//   awva_app_cli smoke [--engine KEY] [--seconds S] [--probe OUT.wav] [--engines DIR] [--images DIR] [--builtin DIR]
 //       the live path with the null sink: the core started (no audio device, no MIDI ports), the
 //       MPE controller stream sent in real time through Core::ump() (the same rings, timestamps and
 //       frames as a port's messages), the output tapped to OUT.wav; checks that it sounds and that
 //       no sample passes the limiter's ceiling
-//   awva_app_cli check --engine KEY [--against KEY] [--engines DIR] [--builtin DIR]
+//   awva_app_cli check --engine KEY [--against KEY] [--engines DIR] [--images DIR] [--builtin DIR]
 //       an engine as the app would play it: listed and playable (else its reason, exit 1), every
 //       preset rendered offline (the MPE controller phrase, 3 s, 0 dB): finite, sounding, its peak
 //       and RMS; with --against another engine (e.g. builtin:<id>), every preset compared sample
@@ -22,6 +22,9 @@
 //       the MPE controller stream rendered offline through the same Player and safety chain
 //   awva_app_cli devices
 //       the default output's offer, and every output listed (opens no stream, plays nothing)
+// --engines: the packages folder (default the user's); --images: where the packages' images are
+// copied out (default awva's cache, which a scan keeps: it removes the copies no package has any
+// more); smoke runs and CI give their own.
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -30,7 +33,7 @@ use awva_core::{Core, builtin_dir, output_devices, output_offer};
 use awva_host::abi::NSC_ABI;
 use awva_host::load::AWVA_COMMIT;
 use awva_host::offline::mpe_controller_performance;
-use awva_host::paths::{cache_dir, data_dir};
+use awva_host::paths::{self, cache_dir};
 use awva_host::safety::CEILING;
 use awva_host::wav::write_wav;
 use awva_host::{Catalog, Folders, Offline, Render};
@@ -59,10 +62,11 @@ impl Args {
 		let v = self.get(name, "");
 		if v.is_empty() { def } else { PathBuf::from(v) }
 	}
-	/// the core's options: the null sink, no MIDI, no data folder (nothing of the user's written)
+	/// the core's options: the null sink, no MIDI, no data folder (the user's settings and audio log
+	/// untouched)
 	fn options(&self, probe: Option<PathBuf>) -> serde_json::Value {
 		let mut o = json!({"no_audio": true, "midi": false});
-		for (flag, key) in [("--engines", "engines_dir"), ("--builtin", "builtin_dir")] {
+		for (flag, key) in [("--engines", "engines_dir"), ("--images", "images_dir"), ("--builtin", "builtin_dir")] {
 			let v = self.get(flag, "");
 			if !v.is_empty() {
 				o[key] = v.into();
@@ -137,7 +141,8 @@ fn smoke(a: &Args) -> ExitCode {
 }
 
 fn catalog(a: &Args) -> Catalog {
-	Catalog::scan(&Folders::new(a.path("--builtin", builtin_dir()), a.path("--engines", data_dir().join("engines"))))
+	let packages = a.path("--engines", paths::packages_dir());
+	Catalog::scan(&Folders::new(a.path("--builtin", builtin_dir()), packages, a.path("--images", paths::images_dir())))
 }
 
 fn check(a: &Args) -> ExitCode {

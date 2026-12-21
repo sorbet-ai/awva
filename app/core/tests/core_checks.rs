@@ -157,8 +157,8 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 	write_awvapkg(&root.join("broken-id.awvapkg"), &manifest("not sine", "sine", pin), &[(tag, &other)], &[]);
 
 	// (a copy of an image no package has any more: removed by the scan)
-	let folders = Folders { images: scratch.join("images"), ..Folders::new(builtin, &root) };
-	let images = &folders.images;
+	let images = &scratch.join("images");
+	let folders = Folders::new(builtin, &root, images);
 	let stale = images.join(format!("00000000-0{LIBRARY_SUFFIX}"));
 	std::fs::create_dir_all(images).expect("a folder");
 	std::fs::write(&stale, b"an old image").expect("written");
@@ -216,7 +216,9 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 	);
 
 	// the core on this folder: the package plays, its preset selects
-	let mut core = start(serde_json::json!({"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": root}));
+	let mut core = start(
+		serde_json::json!({"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": root, "images_dir": scratch.join("images")}),
+	);
 	assert!(core.select_engine("package:va-fit").is_ok(), "the core plays a presets-only package");
 	let s = core.sound().expect("a sound");
 	assert!(s.preset == 0 && !s.heroes.is_empty(), "the sound: its preset and heroes");
@@ -248,12 +250,20 @@ fn package_checks(builtin: &Path, scratch: &Path) {
 	refreshed(&mut core);
 
 	// a package written while the core runs: listed at the next refresh, by itself; one being
-	// written (<name>.awvapkg.tmp) never
+	// written (<name>.awvapkg.tmp), or anything else that is no package of the folder's, changes
+	// nothing (no scan)
 	let g0 = core.status().catalog;
 	let tmp = root.join("va-iter9.awvapkg.tmp");
 	write_awvapkg(&tmp, &manifest("half written", "va", ""), &[], &[("01-fit", &preset)]);
-	refreshed(&mut core);
-	assert!(!core.catalog().iter().any(|e| e.label == "half written"), "a package being written (.tmp) isn't listed");
+	std::fs::create_dir_all(root.join("unzipped")).expect("a folder");
+	std::fs::write(root.join("unzipped/notes.awvapkg"), b"below the folder").expect("written");
+	core.midi_refresh();
+	std::thread::sleep(Duration::from_millis(200));
+	core.midi_refresh();
+	assert!(
+		core.status().catalog == g0 && !core.catalog().iter().any(|e| e.label == "half written"),
+		"a package being written (.tmp), or a file below the folder, isn't listed and makes no scan"
+	);
 	std::fs::rename(&tmp, root.join("va-iter9.awvapkg")).expect("renamed");
 	refreshed(&mut core);
 	assert!(
@@ -317,8 +327,7 @@ fn refreshed(core: &mut Core) {
 /// half second to the last one (a part cycle at the ends, and where the window falls, would move it).
 fn held_note_rms(builtin: &Path, scratch: &Path, sim_db: Option<f64>, name: &str) -> f64 {
 	let wav = scratch.join(name);
-	let mut o =
-		serde_json::json!({"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": scratch.join("none"), "probe_wav": wav});
+	let mut o = serde_json::json!({"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": scratch.join("none"), "images_dir": scratch.join("images"), "probe_wav": wav});
 	if let Some(db) = sim_db {
 		o["simulate_volume_db"] = db.into();
 	}
@@ -372,7 +381,7 @@ fn fake_endpoint(
 	ask: bool,
 ) -> (awva_core::AudioInfo, awva_core::LatencyInfo) {
 	let mut core = start(serde_json::json!({
-		"no_audio": true, "midi": false, "data_dir": data, "builtin_dir": builtin, "engines_dir": scratch.join("none"),
+		"no_audio": true, "midi": false, "data_dir": data, "builtin_dir": builtin, "engines_dir": scratch.join("none"), "images_dir": scratch.join("images"),
 		"simulate_bus": bus, "simulate_wake_ms": wake_ms,
 	}));
 	core.select_engine("builtin:sine").expect("sine plays");
@@ -453,7 +462,7 @@ fn output_device_checks(builtin: &Path, scratch: &Path) {
 	let list = serde_json::json!([{"id": "speakers", "name": "Speakers", "bus": "builtin"}, {"id": "usb-dac", "name": "USB DAC", "bus": "usb"}, {"id": "buds", "name": "Buds", "bus": "bluetooth"}]);
 	let start_on = |devices: Value| {
 		let mut c = start(serde_json::json!({
-			"no_audio": true, "midi": false, "data_dir": data, "builtin_dir": builtin, "engines_dir": scratch.join("none"), "simulate_devices": devices,
+			"no_audio": true, "midi": false, "data_dir": data, "builtin_dir": builtin, "engines_dir": scratch.join("none"), "images_dir": scratch.join("images"), "simulate_devices": devices,
 		}));
 		c.select_engine("builtin:sine").expect("sine plays");
 		c
@@ -553,7 +562,7 @@ fn rate_checks(builtin: &Path, scratch: &Path) {
 	let wav = scratch.join("rates.wav");
 	let o = |probe: bool| {
 		let mut o = serde_json::json!({
-			"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": scratch.join("none"), "simulate_devices": list,
+			"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": scratch.join("none"), "images_dir": scratch.join("images"), "simulate_devices": list,
 			"simulate_open_ms": 100, "null_period": 1024,
 		});
 		if probe {
@@ -610,7 +619,7 @@ fn setup_kept_checks(builtin: &Path, scratch: &Path) {
 	let wav = scratch.join("setup.wav");
 	for (what, then) in [("a Panic", None), ("a rate change", Some("dac"))] {
 		let mut core = start(serde_json::json!({
-			"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": scratch.join("none"), "probe_wav": wav,
+			"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": scratch.join("none"), "images_dir": scratch.join("images"), "probe_wav": wav,
 			"simulate_devices": [{"id": "spk", "name": "Speakers", "bus": "other", "rate": 48000}, {"id": "dac", "name": "DAC", "bus": "usb", "rate": 44100}],
 		}));
 		core.select_engine("builtin:sine").expect("sine plays");
@@ -635,7 +644,7 @@ fn setup_kept_checks(builtin: &Path, scratch: &Path) {
 /// is lost with the rest, and no note hangs (the notes ended); the port plays again after it
 fn overflow_checks(builtin: &Path, scratch: &Path) {
 	let mut core = start(serde_json::json!({
-		"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": scratch.join("none"),
+		"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": scratch.join("none"), "images_dir": scratch.join("images"),
 	}));
 	core.select_engine("builtin:sine").expect("sine plays");
 	let mut w = vec![0x2091_3c64]; // (Note On, member channel 2)
@@ -664,7 +673,7 @@ fn saved_sound_checks(builtin: &Path, scratch: &Path) {
 	let alpha = String::from_utf8(inst.save_preset("Alpha")).expect("text");
 	inst.set_param(0, c.params()[0].max);
 	let beta = String::from_utf8(inst.save_preset("Beta")).expect("text");
-	let o = serde_json::json!({"no_audio": true, "midi": false, "data_dir": data, "builtin_dir": builtin, "engines_dir": root});
+	let o = serde_json::json!({"no_audio": true, "midi": false, "data_dir": data, "builtin_dir": builtin, "engines_dir": root, "images_dir": scratch.join("images")});
 	write_awvapkg(&root.join("pk.awvapkg"), &manifest("pk", "va", ""), &[], &[("02-beta", &beta)]);
 	let mut core = start(o.clone());
 	core.select_engine("package:pk").expect("the package plays");
@@ -700,8 +709,7 @@ fn data_folder_checks(builtin: &Path, scratch: &Path) {
 	std::fs::create_dir_all(&data).expect("a folder");
 	let held = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(data.join("awva.lock")).expect("the lock file");
 	held.try_lock().expect("the folder held");
-	let o =
-		serde_json::json!({"no_audio": true, "midi": false, "data_dir": data, "builtin_dir": builtin, "engines_dir": scratch.join("none")});
+	let o = serde_json::json!({"no_audio": true, "midi": false, "data_dir": data, "builtin_dir": builtin, "engines_dir": scratch.join("none"), "images_dir": scratch.join("images")});
 	let r = Core::start(&Options::from_json(&o)).err();
 	assert_eq!(r, Some(Error::Held), "a data folder another process holds");
 	drop(held);
@@ -716,7 +724,9 @@ fn data_folder_checks(builtin: &Path, scratch: &Path) {
 
 /// a master level that is NaN (the API's, the CLI's --master-db nan): silence, said as -60 dB
 fn nan_level_checks(builtin: &Path, scratch: &Path) {
-	let mut core = start(serde_json::json!({"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": scratch.join("none")}));
+	let mut core = start(
+		serde_json::json!({"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": scratch.join("none"), "images_dir": scratch.join("images")}),
+	);
 	core.set_master_db(f32::NAN).expect("a level");
 	let db = core.status().master_db;
 	core.stop();
@@ -731,7 +741,7 @@ fn default_output_checks(builtin: &Path, scratch: &Path) {
 	let list =
 		serde_json::json!([{"id": "speakers", "name": "Speakers", "bus": "builtin"}, {"id": "usb-dac", "name": "USB DAC", "bus": "usb"}]);
 	let mut core = start(serde_json::json!({
-		"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": scratch.join("none"), "simulate_devices": list,
+		"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": scratch.join("none"), "images_dir": scratch.join("images"), "simulate_devices": list,
 	}));
 	core.select_engine("builtin:sine").expect("sine plays");
 	core.set_master_db(0.0).expect("the level set");
@@ -765,7 +775,7 @@ fn default_output_checks(builtin: &Path, scratch: &Path) {
 /// instance alive: the UI's view of it is read)
 fn stalled_audio_checks(builtin: &Path, scratch: &Path) {
 	let mut core = start(serde_json::json!({
-		"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": scratch.join("none"),
+		"no_audio": true, "midi": false, "builtin_dir": builtin, "engines_dir": scratch.join("none"), "images_dir": scratch.join("images"),
 		"simulate_bus": "usb", "simulate_wake_ms": 10000,
 	}));
 	core.select_engine("builtin:sine").expect("sine plays");

@@ -5,7 +5,8 @@
 //! its presets. A package with an image for this computer plays its own engine (load::package: its
 //! image copied out, named by its content, into the images folder); a package of presets only
 //! plays the built-in engine its manifest names. A scan lists every file, the ones refused with
-//! why; the images' copies no package has any more are removed.
+//! why; the images' copies no package has any more are removed (the images folder is the host's
+//! to give: the app's is awva's cache, a test's or CI's its own).
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -16,7 +17,6 @@ use crate::component::{Component, text};
 use crate::files;
 use crate::instance::{Instance, PresetError};
 use crate::load::{self, LIBRARY_SUFFIX, LoadError};
-use crate::paths;
 use crate::player::MAX_VOICES;
 
 /// the folders a catalog is scanned from
@@ -24,21 +24,28 @@ use crate::player::MAX_VOICES;
 pub struct Folders {
 	/// the built-in engines: every component library in it
 	pub builtin: PathBuf,
-	/// the user's packages: every <name>.awvapkg in it (None: built-ins only)
-	pub packages: Option<PathBuf>,
-	/// where packages' images are copied out to and loaded from (the catalog's: a copy no package
-	/// has any more is removed)
+	/// the user's packages (None: built-ins only)
+	pub packages: Option<Packages>,
+}
+
+/// a folder of packages, and the folder their images are copied out to
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Packages {
+	/// every <name>.awvapkg in it
+	pub folder: PathBuf,
+	/// the images' copies (load::package), each named by its content; the catalog's own: a scan
+	/// removes the copies no package has any more, nothing else (another's file, a copy being written)
 	pub images: PathBuf,
 }
 
 impl Folders {
-	/// the built-ins and the packages, the images copied out into awva's cache (paths::cache_dir())
-	pub fn new(builtin: impl Into<PathBuf>, packages: impl Into<PathBuf>) -> Folders {
-		Folders { packages: Some(packages.into()), ..Folders::builtin(builtin) }
+	/// the built-ins and the packages, their images copied out into images
+	pub fn new(builtin: impl Into<PathBuf>, packages: impl Into<PathBuf>, images: impl Into<PathBuf>) -> Folders {
+		Folders { builtin: builtin.into(), packages: Some(Packages { folder: packages.into(), images: images.into() }) }
 	}
 	/// the built-ins only
 	pub fn builtin(builtin: impl Into<PathBuf>) -> Folders {
-		Folders { builtin: builtin.into(), packages: None, images: paths::cache_dir().join("engines") }
+		Folders { builtin: builtin.into(), packages: None }
 	}
 }
 
@@ -136,16 +143,16 @@ impl Entry {
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
 	entries: Vec<Entry>,
-	/// the packages folder, as the scan began (files::stamp)
+	/// the packages folder, as the scan began (its stamp)
 	packages: Option<(PathBuf, String)>,
 }
 
 impl Catalog {
 	/// the built-ins, then the packages, each listed (the ones refused with why); the images' copies
 	/// no package has any more removed (one a library still holds stays: Windows keeps a loaded
-	/// library's file)
+	/// library's file), and nothing else of the images folder
 	pub fn scan(f: &Folders) -> Catalog {
-		let packages = f.packages.as_ref().map(|p| (p.clone(), stamp(p)));
+		let packages = f.packages.as_ref().map(|p| (p.folder.clone(), stamp(&p.folder)));
 		let mut entries: Vec<Entry> = Vec::new();
 		for file in files::names(&f.builtin) {
 			let Some(stem) = file.strip_suffix(LIBRARY_SUFFIX) else { continue };
@@ -154,18 +161,18 @@ impl Catalog {
 			let key = format!("builtin:{stem}");
 			entries.push(Entry { key, label: "built in".into(), source: file, component, presets, refused: Vec::new() });
 		}
-		let mut copies = Vec::new();
-		if let Some((dir, _)) = &packages {
-			for file in files::names(dir) {
+		if let Some(p) = &f.packages {
+			let mut copies = Vec::new();
+			for file in files::names(&p.folder) {
 				let Some(name) = package_name(&file) else { continue };
-				let e = package(name, &dir.join(&file), &f.images, &entries, &mut copies);
+				let e = package(name, &p.folder.join(&file), &p.images, &entries, &mut copies);
 				entries.push(e);
 			}
-		}
-		for file in files::names(&f.images) {
-			let path = f.images.join(file);
-			if !copies.contains(&path) {
-				let _ = std::fs::remove_file(path);
+			for file in files::names(&p.images) {
+				let path = p.images.join(&file);
+				if load::is_copy(&file) && !copies.contains(&path) {
+					let _ = std::fs::remove_file(path);
+				}
 			}
 		}
 		Catalog { entries, packages }
@@ -199,10 +206,7 @@ fn stamp(dir: &Path) -> String {
 		}
 		let m = std::fs::metadata(dir.join(&file)).ok();
 		let size = m.as_ref().map_or(0, |m| m.len());
-		let time = m
-			.and_then(|m| m.modified().ok())
-			.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-			.map_or(0, |d| d.as_nanos());
+		let time = m.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
 		s.push_str(&format!("{file}:{size}:{time};"));
 	}
 	s
@@ -320,13 +324,33 @@ mod tests {
 		let packages = d.join("engines");
 		std::fs::create_dir_all(packages.join("unzipped/.git")).expect("folders");
 		std::fs::write(packages.join("a.awvapkg"), b"not a package").expect("written");
-		let cat = Catalog::scan(&Folders { images: d.join("images"), ..Folders::new(d.join("builtin"), &packages) });
+		let cat = Catalog::scan(&Folders::new(d.join("builtin"), &packages, d.join("images")));
 		std::fs::write(packages.join("unzipped/.git/index"), b"a change below").expect("written");
 		std::fs::write(packages.join("notes.txt"), b"not a package").expect("written");
 		std::fs::write(packages.join("b.awvapkg.123-0.tmp"), b"being written").expect("written");
 		assert!(!cat.stale(), "files below the folder, or not packages, change nothing");
 		std::fs::write(packages.join("a.awvapkg"), b"another package").expect("written");
 		assert!(cat.stale(), "a package changed");
+		let _ = std::fs::remove_dir_all(&d);
+	}
+
+	#[test]
+	fn a_scan_removes_only_the_images_copies_no_package_has() {
+		let d = scratch("images");
+		let images = d.join("images");
+		std::fs::create_dir_all(&images).expect("a folder");
+		let stale = format!("00000000-12{LIBRARY_SUFFIX}");
+		let others = ["notes.txt", "settings.json", &format!("{stale}.4242-0.tmp"), &format!("va{LIBRARY_SUFFIX}")];
+		for name in others.iter().chain([&stale.as_str()]) {
+			std::fs::write(images.join(name), b"a file").expect("written");
+		}
+		let _ = Catalog::scan(&Folders::new(d.join("builtin"), d.join("engines"), &images));
+		let left = files::names(&images);
+		let mut kept: Vec<String> = others.iter().map(|s| s.to_string()).collect();
+		kept.sort();
+		assert_eq!(left, kept, "a copy no package has removed, nothing else: another's file, a copy being written");
+		let _ = Catalog::scan(&Folders::builtin(d.join("builtin")));
+		assert_eq!(files::names(&images), kept, "a scan of the built-ins only touches no images folder");
 		let _ = std::fs::remove_dir_all(&d);
 	}
 }

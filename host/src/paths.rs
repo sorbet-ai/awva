@@ -32,3 +32,13 @@ pub fn cache_dir() -> PathBuf {
 		env_dir("XDG_CACHE_HOME").unwrap_or_else(|| home().join(".cache")).join("awva")
 	}
 }
+
+/// the user's packages (.awvapkg): data_dir()/engines
+pub fn packages_dir() -> PathBuf {
+	data_dir().join("engines")
+}
+
+/// the packages' images copied out (catalog::Packages::images): cache_dir()/engines
+pub fn images_dir() -> PathBuf {
+	cache_dir().join("engines")
+}

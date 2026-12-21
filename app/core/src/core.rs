@@ -44,7 +44,7 @@ use awva_host::abi::NSC_BLOCK;
 use awva_host::catalog::{Catalog, Entry, Folders, Preset};
 use awva_host::files;
 use awva_host::fx;
-use awva_host::paths::data_dir;
+use awva_host::paths;
 use awva_host::player::{Engine, Player, RateError};
 use awva_host::safety::{START_DEFAULT_DB, START_MAX_DB, master_db};
 use awva_host::wav::WavWriter;
@@ -57,12 +57,16 @@ pub struct Options {
 	pub no_audio: bool,
 	/// the user's packages (default: %APPDATA%\awva\engines, ~/Library/Application Support/awva/engines)
 	pub engines_dir: Option<PathBuf>,
+	/// where the packages' images are copied out to and loaded from, the catalog's own folder (a
+	/// scan removes its copies no package has any more): default awva's cache (paths::images_dir());
+	/// tests and CI give one of their own, so they never touch the user's
+	pub images_dir: Option<PathBuf>,
 	/// the built-in engines (default: engines/ beside the executable; macOS: ../Resources/engines)
 	pub builtin_dir: Option<PathBuf>,
 	/// the folder the core keeps the user's files in: its settings (settings.json) and audio log
 	/// (audio.log), held by this process alone while it runs (awva.lock). The app's own runs give the
 	/// user's (awva_host::paths::data_dir()); None: nothing kept (tests, the CLI, smoke runs: no file
-	/// of the user's written)
+	/// of the user's written, with images_dir one of their own)
 	pub data_dir: Option<PathBuf>,
 	/// every output sample as it goes to the device (after the safety chain and, in exclusive mode,
 	/// the Windows volume) into this WAV (float 32)
@@ -82,7 +86,7 @@ pub struct Options {
 
 impl Options {
 	/// from a JSON object (the tests' and the CLI's way to say them): "no_audio", "engines_dir",
-	/// "builtin_dir", "data_dir", "probe_wav", "midi" (false: none), "null_period"; with the feature
+	/// "images_dir", "builtin_dir", "data_dir", "probe_wav", "midi" (false: none), "null_period"; with the feature
 	/// "testing", "simulate_volume_db", "simulate_bus", "simulate_wake_ms", "simulate_open_ms",
 	/// "simulate_devices": [{"id","name","bus","rate"}...]
 	pub fn from_json(o: &Value) -> Self {
@@ -90,6 +94,7 @@ impl Options {
 		Self {
 			no_audio: flag_of(o, "no_audio", false),
 			engines_dir: path("engines_dir").filter(|p| !p.as_os_str().is_empty()),
+			images_dir: path("images_dir").filter(|p| !p.as_os_str().is_empty()),
 			builtin_dir: path("builtin_dir").filter(|p| !p.as_os_str().is_empty()),
 			data_dir: path("data_dir").filter(|p| !p.as_os_str().is_empty()),
 			probe_wav: path("probe_wav").filter(|p| !p.as_os_str().is_empty()),
@@ -584,11 +589,12 @@ impl Core {
 	fn begin(&mut self, o: &Options) {
 		self.data_dir.clone_from(&o.data_dir);
 		self.settings = self.data_dir.as_deref().map(|d| Settings::read(&d.join("settings.json"))).unwrap_or_default();
-		let packages = o.engines_dir.clone().unwrap_or_else(|| data_dir().join("engines"));
+		let packages = o.engines_dir.clone().unwrap_or_else(paths::packages_dir);
 		if self.data_dir.is_some() {
 			make_dirs(&packages); // (the app's: the folder the user puts packages in)
 		}
-		self.folders = Folders::new(o.builtin_dir.clone().unwrap_or_else(builtin_dir), packages);
+		let images = o.images_dir.clone().unwrap_or_else(paths::images_dir);
+		self.folders = Folders::new(o.builtin_dir.clone().unwrap_or_else(builtin_dir), packages, images);
 		self.catalog = Catalog::scan(&self.folders);
 
 		self.no_audio = o.no_audio;
@@ -718,7 +724,7 @@ impl Core {
 	}
 	/// the packages folder the core scans
 	pub fn engines_dir(&self) -> &Path {
-		self.folders.packages.as_deref().unwrap_or(Path::new("")) // (the core's always has one)
+		self.folders.packages.as_ref().map_or(Path::new(""), |p| &p.folder) // (the core's always has one)
 	}
 	/// the built-in engines' folder
 	pub fn builtin_dir(&self) -> &Path {
