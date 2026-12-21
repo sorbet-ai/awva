@@ -18,8 +18,9 @@
 //!   6. reverb  Dattorro plate (size 0.87): pre-delay, low cut, 4 input diffusers, figure-eight
 //!      tank whose allpasses and long delays are modulated by two slow LFOs (smooth tail,
 //!      persistent modes within ~1.5 dB of ideal diffuse noise), damping, RT60 decay
-//!   7. out     stereo width (M/S), level, look-ahead soft-knee limiter (knee 3.6, peaks <= 4.4 at
-//!      the engines' scale, 16 samples = 0.33 ms latency for the whole output), final clamp at 4.5
+//!   7. out     stereo width (M/S), level, look-ahead soft-knee limiter (knee 3.2, peaks <= 4.0 at
+//!      the engines' scale, 0 dBFS out; 16 samples = 0.33 ms latency for the whole output), final
+//!      clamp at 4.0: the output never passes full scale, on every host (CEILING)
 //!
 //! Delay and reverb run at half rate between 6-coefficient polyphase IIR half-band filters
 //! (passband to 10.2 kHz at 48.8 kHz, 74 dB image/alias rejection): half the CPU and memory. The
@@ -1268,8 +1269,8 @@ impl Core {
 				dgn = (b2 - b1) * (1.0 / LSEG as f32);
 			}
 			gn += dgn;
-			out_l[n] = clamp(gn * self.l[n], -4.5, 4.5) * SCALE;
-			out_r[n] = clamp(gn * self.r[n], -4.5, 4.5) * SCALE;
+			out_l[n] = clamp(gn * self.l[n], -CEILING, CEILING) * SCALE;
+			out_r[n] = clamp(gn * self.r[n], -CEILING, CEILING) * SCALE;
 		}
 		self.lim_g0 = g2;
 		self.lim_b = b2;
@@ -1791,7 +1792,7 @@ fn interpolate(stages: &mut [HbState], y: &[f32], out: &mut [f32; BLOCK]) {
 		x[..len].copy_from_slice(&u[..len]);
 	}
 	for (o, &v) in out.iter_mut().zip(&x) {
-		*o = clamp(v, -4.5 * SCALE, 4.5 * SCALE);
+		*o = clamp(v, -CEILING * SCALE, CEILING * SCALE);
 	}
 }
 
@@ -1804,10 +1805,14 @@ fn drive_shape(d: f32) -> [f32; 5] {
 	[k, (1.0 + 0.3 * d) / k, b, b - 0.14814815 * b * b * b, fmin(d * 5.0, 1.0)]
 }
 
+/// the output's ceiling at the engines' scale: x SCALE is 1, 0 dBFS (the limiter's peak, the final
+/// clamp). (It was 4.4 and a clamp at 4.5: up to 1.125, +1 dBFS, past full scale.)
+pub const CEILING: f32 = 1.0 / SCALE;
+
 fn limiter_gain(peak: f32) -> f32 {
-	// soft knee from 3.6, output peak never above 4.4
-	const K: f32 = 3.6;
-	const C: f32 = 0.8;
+	// soft knee from K, output peak never above K + C = CEILING
+	const K: f32 = 3.2;
+	const C: f32 = CEILING - K;
 	if peak <= K {
 		return 1.0;
 	}

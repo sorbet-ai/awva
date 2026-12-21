@@ -140,18 +140,18 @@ fn fuzz(f: &mut Fx, _: usize, r: &mut Rng) {
 fn renders_are_pinned() {
 	let scen: [(&str, u64, &dyn Fn() -> u64); 10] = [
 		("defaults", 0x4738b430d58e45b1, &|| run(&mut Owned::new(48000), 1200, 1, 0.5, |_, _, _| {}).0),
-		("all_on", 0x4ef8723da9392e08, &|| {
+		("all_on", 0x62cda9cebd63fb0d, &|| {
 			let mut f = Owned::new(48000);
 			all_on(&mut f);
 			run(&mut f, 1200, 2, 0.9, |_, _, _| {}).0
 		}),
-		("fuzz", 0xb081ef332b7ba448, &|| run(&mut Owned::new(48000), 3000, 3, 1.0, fuzz).0),
+		("fuzz", 0x0bd1410b054bbee7, &|| run(&mut Owned::new(48000), 3000, 3, 1.0, fuzz).0),
 		("rate_11025", 0x894c32cfd9b6b5e9, &|| {
 			let mut f = Owned::new(11025);
 			all_on(&mut f);
 			run(&mut f, 400, 4, 0.5, |_, _, _| {}).0
 		}),
-		("rate_44100", 0x1c03c50d2f9c59a0, &|| {
+		("rate_44100", 0xaca921d2e8739b7a, &|| {
 			let mut f = Owned::new(44100);
 			all_on(&mut f);
 			run(&mut f, 400, 5, 0.5, |_, _, _| {}).0
@@ -166,7 +166,7 @@ fn renders_are_pinned() {
 			all_on(&mut f);
 			run(&mut f, 400, 7, 0.5, |_, _, _| {}).0
 		}),
-		("delay_jumps", 0x47ee89f83d9c3b3f, &|| {
+		("delay_jumps", 0x402982e0d85a3316, &|| {
 			let mut f = Owned::new(48000);
 			f.set_param(idx("dlmix"), 0.5);
 			f.set_param(idx("dlfb"), 0.8);
@@ -187,7 +187,7 @@ fn renders_are_pinned() {
 			})
 			.0
 		}),
-		("bypass_reset", 0x326f3f96b394d70c, &|| {
+		("bypass_reset", 0x822bf1f3560631f5, &|| {
 			let mut f = Owned::new(48000);
 			all_on(&mut f);
 			run(&mut f, 1500, 9, 0.6, |f, b, _| {
@@ -211,7 +211,7 @@ fn renders_are_pinned() {
 			})
 			.0
 		}),
-		("loud", 0x0e85ab98880eaf5a, &|| {
+		("loud", 0x731e4f4a3785c66a, &|| {
 			let mut f = Owned::new(48000);
 			for (n, v) in [("drive", 1.0), ("level", 2.0), ("dlmix", 1.0), ("dlfb", 0.95), ("rvmix", 1.0), ("rvdecay", 15.0)] {
 				f.set_param(idx(n), v);
@@ -260,9 +260,23 @@ fn random_writes_over_noise_and_silence_stay_finite_and_bounded() {
 	let mut f = Owned::new(48000);
 	let (_, peak, bad) = run(&mut f, 8 * 48000 / BLOCK, 7, 4.0, fuzz);
 	assert_eq!(bad, 0);
-	// the limiter's ceiling and the final clamp (4.5 at the engines' scale)
-	assert!(peak <= 4.5 * SCALE, "{peak}");
+	// the limiter's ceiling and the final clamp: full scale, 0 dBFS
+	assert!(peak <= 1.0, "{peak}");
 	assert_eq!(f.guard_trips(), 0);
+}
+
+#[test]
+fn a_loud_input_at_full_level_meets_the_ceiling_and_never_passes_full_scale() {
+	// (final arch-cross 13: the ceiling was 4.4 at the engines' scale and the clamp 4.5, up to 1.125
+	// out, +1 dBFS: a DAW got it unclipped, Virtual hard-clipped it)
+	for rate in [48000, 96000, 192000] {
+		let mut f = Owned::new(rate);
+		f.set_param(idx("level"), 2.0);
+		f.set_param(idx("drive"), 1.0);
+		let (_, peak, bad) = run(&mut f, 600, 11, 16.0, |_, _, _| {});
+		// (at 48 kHz the noise meets the ceiling; above, its part over 20 kHz is filtered out)
+		assert!(bad == 0 && peak <= 1.0 && (rate != 48000 || peak > 0.97), "{rate}: peak {peak} (0 dBFS is 1)");
+	}
 }
 
 #[test]
@@ -550,7 +564,7 @@ fn every_rate_in_the_range_plays_and_others_are_refused() {
 				f.process(&[f32::NAN; BLOCK], &mut l, &mut rr);
 			}
 		});
-		assert!(bad == 0 && peak <= 4.5 * SCALE, "{rate}: {bad} not finite, peak {peak}");
+		assert!(bad == 0 && peak <= 1.0, "{rate}: {bad} not finite, peak {peak}");
 		let v: Vec<f32> = (0..NPARAM).map(|i| f.param(i)).collect();
 		assert!(f.set_rate(44100) && !f.set_rate(MAX_RATE + 1));
 		assert_eq!((0..NPARAM).map(|i| f.param(i)).collect::<Vec<_>>(), v);

@@ -328,7 +328,7 @@ golden.va.p4.midi2 b0a242e47a818421
 golden.va.p4.mpe 6466d58d6e94c4e5
 golden.va.p4.sensor e46d083550b74ee8
 golden.va.p5.default 58987c3138530577
-golden.va.p5.fx da6e1f8e20234577
+golden.va.p5.fx 1ae4251f1d0add39
 golden.va.p5.midi2 50fcc5bfd907b634
 golden.va.p5.mpe ce511c6cbe575fe3
 golden.va.p5.sensor 96e018a3997750e7
