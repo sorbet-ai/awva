@@ -7,10 +7,11 @@
 //!   MainThread   presets, state, the editor, the host's rescans (state.rs, ports.rs, gui.rs)
 //!   Audio        an active plugin's audio thread: notes, blocks, process() (audio.rs)
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use awva_host::abi::NscDesc;
+use awva_host::float::AtomicF32;
 use awva_host::player::Engine;
 use awva_host::{Component, Consumer, InitError, Instance, Producer, View, fx, ring, text};
 use clack_extensions::params::{HostParams, ParamRescanFlags};
@@ -24,15 +25,8 @@ pub const VENDOR: &str = "Sorbet AI";
 /// the plugins' version: awva's (Cargo.toml)
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// f32 values in atomics (a value as its bits; NaN: none)
-pub fn load_f32(a: &AtomicU32) -> f32 {
-	f32::from_bits(a.load(Ordering::Acquire))
-}
-pub fn store_f32(a: &AtomicU32, v: f32) {
-	a.store(v.to_bits(), Ordering::Release)
-}
-fn nan_values(n: usize) -> Box<[AtomicU32]> {
-	(0..n).map(|_| AtomicU32::new(f32::NAN.to_bits())).collect()
+fn nan_values(n: usize) -> Box<[AtomicF32]> {
+	(0..n).map(|_| AtomicF32::new(f32::NAN)).collect()
 }
 
 /// A sound loaded on the main thread (a preset, a preset file, a state), as the thread that plays
@@ -133,14 +127,14 @@ pub struct Shared<'a> {
 	gui: Mutex<Producer<GuiEv>>,
 	/// the editor's values not yet applied (NaN: none): set with its change, cleared when the audio
 	/// thread (or the flush) applies it
-	pub gui_val: Box<[AtomicU32]>,
+	pub gui_val: Box<[AtomicF32]>,
 	/// a preset the editor chose, for the main thread to load (-1: none)
 	gui_preset: AtomicI32,
 	/// the next CLAP note's id in the component (nsc_event.note_id; ours, as a host's may be -1)
 	pub next_token: AtomicI32,
 	/// the master effects' values (awva-host's fx: the board's parameters), by index: the plugin
 	/// keeps them here for every thread, the audio thread's effect takes the ones that changed
-	pub fx: Box<[AtomicU32]>,
+	pub fx: Box<[AtomicF32]>,
 }
 
 impl<'a> PluginShared<'a> for Shared<'a> {}
@@ -167,7 +161,7 @@ impl<'a> Shared<'a> {
 			gui_val: nan_values(n),
 			gui_preset: AtomicI32::new(-1),
 			next_token: AtomicI32::new(0),
-			fx: fx::defaults().iter().map(|&v| AtomicU32::new(v.to_bits())).collect(),
+			fx: fx::defaults().iter().map(|&v| AtomicF32::new(v)).collect(),
 			home: Mutex::new(Some(Live { engine, gui: gui_rx })),
 		})
 	}
@@ -221,7 +215,7 @@ impl<'a> Shared<'a> {
 	/// a value as the host should see it: the editor's not yet applied, then a waiting load's,
 	/// then the instance's
 	pub fn value(&self, k: usize) -> f64 {
-		let g = load_f32(&self.gui_val[k]);
+		let g = self.gui_val[k].load();
 		if !g.is_nan() {
 			return g as f64;
 		}
@@ -251,12 +245,12 @@ impl<'a> Shared<'a> {
 	}
 	/// the master effects' values now
 	pub fn fx_values(&self) -> [f32; fx::COUNT] {
-		std::array::from_fn(|i| load_f32(&self.fx[i]))
+		std::array::from_fn(|i| self.fx[i].load())
 	}
 	/// an effect's value, by the effect's write rule (NaN: not written)
 	pub fn set_fx(&self, i: usize, v: f32) {
 		if let Some(w) = fx::stored_value(i, v) {
-			store_f32(&self.fx[i], w);
+			self.fx[i].store(w);
 		}
 	}
 	/// a parameter change, into the instance (its thread's)
@@ -342,7 +336,7 @@ impl<'a> Shared<'a> {
 	/// the editor's thread: parameter k's value v (settled), shown as the value until the audio
 	/// thread applies it (gui_drain)
 	pub fn gui_set(&self, k: usize, v: f32) {
-		store_f32(&self.gui_val[k], v);
+		self.gui_val[k].store(v);
 		if !self.gui_push(clap_sys::events::CLAP_EVENT_PARAM_VALUE, self.c().params()[k].id, v as f64) {
 			self.gui_shown(k, v); // (dropped: never applied)
 		}
@@ -361,7 +355,7 @@ impl<'a> Shared<'a> {
 	/// the editor's value v of parameter k no longer shown (applied, or dropped), unless the editor
 	/// has set another since
 	fn gui_shown(&self, k: usize, v: f32) {
-		let _ = self.gui_val[k].compare_exchange(v.to_bits(), f32::NAN.to_bits(), Ordering::AcqRel, Ordering::Acquire);
+		let _ = self.gui_val[k].compare_exchange(v, f32::NAN);
 	}
 	/// the thread that has what plays (the audio thread, or the flush while inactive): the editor's
 	/// changes applied, and told to the host, at frame 0; true if there were any

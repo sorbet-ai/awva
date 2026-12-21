@@ -37,12 +37,13 @@ use crate::json::flag_of;
 #[cfg(feature = "testing")]
 use crate::json::{num_of, str_of};
 use crate::midi::{MidiIn, SLOTS, midi1_to_ump};
-use crate::platform::{AtomicF32, builtin_dir, make_dirs, now_ns};
+use crate::platform::{builtin_dir, make_dirs, now_ns};
 use crate::settings::Settings;
 use crate::spread::StepSpread;
 use awva_host::abi::NSC_BLOCK;
 use awva_host::catalog::{Catalog, Entry, Folders, Preset};
 use awva_host::files;
+use awva_host::float::AtomicF32;
 use awva_host::fx;
 use awva_host::paths;
 use awva_host::player::{Engine, Player, RateError};

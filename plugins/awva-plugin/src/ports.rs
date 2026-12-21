@@ -130,7 +130,7 @@ impl PluginMainThreadParams for MainThread<'_> {
 			return Some(s.mono_value());
 		}
 		if let Some(k) = fx::index_of(id.get()) {
-			return Some(crate::plugin::load_f32(&s.fx[k]) as f64);
+			return Some(s.fx[k].load() as f64);
 		}
 		s.index_of(id.get()).map(|i| s.value(i))
 	}

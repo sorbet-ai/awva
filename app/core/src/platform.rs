@@ -5,7 +5,6 @@
 // executable's folder. (awva's folders of the user's and the files kept in them are awva-host's:
 // paths, files.)
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 
 /// a monotonic clock, the one MIDI and audio timestamps are on (ioquay's: QueryPerformanceCounter,
 /// mach_absolute_time's, CLOCK_MONOTONIC)
@@ -30,30 +29,4 @@ pub fn builtin_dir() -> PathBuf {
 pub fn make_dirs(path: &Path) -> bool {
 	let _ = std::fs::create_dir_all(path);
 	path.is_dir()
-}
-
-/// an f32 in an atomic, for the figures the audio thread gives the UI
-pub struct AtomicF32(std::sync::atomic::AtomicU32);
-
-impl AtomicF32 {
-	pub const fn new(v: f32) -> Self {
-		Self(std::sync::atomic::AtomicU32::new(v.to_bits()))
-	}
-	pub fn load(&self) -> f32 {
-		f32::from_bits(self.0.load(Ordering::Relaxed))
-	}
-	pub fn store(&self, v: f32) {
-		self.0.store(v.to_bits(), Ordering::Relaxed)
-	}
-	pub fn swap(&self, v: f32) -> f32 {
-		f32::from_bits(self.0.swap(v.to_bits(), Ordering::Relaxed))
-	}
-	/// the larger of it and v
-	pub fn max(&self, v: f32) {
-		let _ = self.0.try_update(Ordering::Relaxed, Ordering::Relaxed, |c| (v > f32::from_bits(c)).then_some(v.to_bits()));
-	}
-	/// the smaller of it and v
-	pub fn min(&self, v: f32) {
-		let _ = self.0.try_update(Ordering::Relaxed, Ordering::Relaxed, |c| (v < f32::from_bits(c)).then_some(v.to_bits()));
-	}
 }

@@ -12,6 +12,7 @@
 //!   3. a hard ceiling at 0 dBFS, should anything get past.
 //!
 //! The OS's own volume comes after all of this (WASAPI shared mode, CoreAudio).
+use crate::float::{clamp, max, min};
 
 pub const MASTER_MIN_DB: f32 = -60.0;
 pub const MASTER_MAX_DB: f32 = 6.0;
@@ -27,26 +28,6 @@ pub fn master_db(db: f32) -> f32 {
 
 pub fn db_to_gain(db: f32) -> f32 {
 	if db <= MASTER_MIN_DB { 0.0 } else { 10.0f32.powf(db / 20.0) }
-}
-
-/// std::min / std::max / std::clamp of C++ (for floats: the comparisons as they are written)
-#[inline]
-fn min(a: f32, b: f32) -> f32 {
-	if b < a { b } else { a }
-}
-#[inline]
-fn max(a: f32, b: f32) -> f32 {
-	if a < b { b } else { a }
-}
-#[inline]
-fn clamp(v: f32, lo: f32, hi: f32) -> f32 {
-	if v < lo {
-		lo
-	} else if hi < v {
-		hi
-	} else {
-		v
-	}
 }
 
 /// the look-ahead window (1.3 ms at 48 kHz)

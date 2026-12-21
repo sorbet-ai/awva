@@ -11,6 +11,7 @@ use awva_component::abi::{NSC_BLOCK, NSC_MODE_KEEP_DENORMALS, NscGlobals, NscVoi
 
 use crate::catalog::Preset;
 use crate::component::Component;
+use crate::float::{max, min};
 use crate::instance::{InitError, Instance, PresetError};
 use crate::player::{Engine, MAX_VOICES, Player};
 use crate::safety::DELAY;
@@ -176,24 +177,6 @@ impl<'e> Offline<'e> {
 	}
 }
 
-/// std::clamp for ints
-fn clampi(v: i32, lo: i32, hi: i32) -> i32 {
-	if v < lo {
-		lo
-	} else if hi < v {
-		hi
-	} else {
-		v
-	}
-}
-/// std::min / std::max for doubles (as C++ writes them)
-fn mind(a: f64, b: f64) -> f64 {
-	if b < a { b } else { a }
-}
-fn maxd(a: f64, b: f64) -> f64 {
-	if a < b { b } else { a }
-}
-
 /// The MPE stream a typical expressive MPE controller sends over USB MIDI: an MPE Configuration
 /// Message on channel 1 (RPN 6, the voices), the bend range on every member channel (RPN 0, 48
 /// semitones), then per note on its own member channel from channel 2: the pitch bend first, the Note
@@ -228,8 +211,8 @@ pub fn mpe_controller_performance(rate: i32, seconds: f64) -> Vec<TimedUmp> {
 	// with a glide on the third and vibrato on the last; the controller's update rate is about 1 kHz
 	let keys = [62, 66, 69, 74];
 	let on_s = [0.10, 0.55, 1.00, 1.45];
-	let len_s = [1.20, 1.10, 1.00, maxd(1.2, seconds - 1.75)];
-	let bend14 = |semis: f64| clampi((semis * (8192.0 / range) + 8192.0 + 0.5) as i32, 0, 16383);
+	let len_s = [1.20, 1.10, 1.00, max(1.2, seconds - 1.75)];
+	let bend14 = |semis: f64| ((semis * (8192.0 / range) + 8192.0 + 0.5) as i32).clamp(0, 16383);
 	let ratef = rate as f64;
 	for n in 0..voices as usize {
 		let ch = 1 + n as i32;
@@ -244,12 +227,12 @@ pub fn mpe_controller_performance(rate: i32, seconds: f64) -> Vec<TimedUmp> {
 		while f < off {
 			let t = (f - on) as f64 / ratef;
 			let big_t = (off - on) as f64 / ratef;
-			let env = mind(1.0, t / 0.08) * mind(1.0, (big_t - t) / 0.15);
-			let p = clampi(((0.35 + 0.45 * env + 0.1 * (6.0 * t).sin()) * 127.0 * env + 0.5) as i32, 0, 127);
-			let y = clampi((64.0 + 64.0 * 0.4 * (1.3 * t + n as f64).sin() + 0.5) as i32, 0, 127);
+			let env = min(1.0, t / 0.08) * min(1.0, (big_t - t) / 0.15);
+			let p = (((0.35 + 0.45 * env + 0.1 * (6.0 * t).sin()) * 127.0 * env + 0.5) as i32).clamp(0, 127);
+			let y = ((64.0 + 64.0 * 0.4 * (1.3 * t + n as f64).sin() + 0.5) as i32).clamp(0, 127);
 			let mut semis = 0.0;
 			if n == 2 && t > 0.4 {
-				semis = mind(2.0, (t - 0.4) * 4.0); // a glide up a tone
+				semis = min(2.0, (t - 0.4) * 4.0); // a glide up a tone
 			}
 			if n == 3 && t > 0.3 {
 				semis = 0.25 * (2.0 * 3.14159265358979 * 5.5 * (t - 0.3)).sin(); // vibrato

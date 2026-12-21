@@ -10,9 +10,9 @@
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use awva_host::float::AtomicF32;
 use baseview::dpi::{LogicalSize, PhysicalSize, Size};
 use baseview::{
 	Event, EventStatus, HandlerError, MouseButton, MouseEvent, ScrollDelta, TimerHandle, Window, WindowContext, WindowHandler,
@@ -30,17 +30,17 @@ pub const PIXELS: bool = cfg!(not(target_os = "macos"));
 
 /// the host's scale (pixels a point; Windows and Linux), shared with the window's thread
 #[derive(Clone)]
-pub struct Scale(Arc<AtomicU32>);
+pub struct Scale(Arc<AtomicF32>);
 
 impl Scale {
 	pub fn new(v: f64) -> Scale {
-		Scale(Arc::new(AtomicU32::new((v as f32).to_bits())))
+		Scale(Arc::new(AtomicF32::new(v as f32)))
 	}
 	pub fn set(&self, v: f64) {
-		self.0.store((v as f32).to_bits(), Ordering::Release);
+		self.0.store(v as f32);
 	}
 	pub fn get(&self) -> f32 {
-		f32::from_bits(self.0.load(Ordering::Acquire))
+		self.0.load()
 	}
 }
 
