@@ -80,10 +80,8 @@ const GLIDE_S: f32 = 0.010;
 /// the voices (arrays sized by it)
 pub const MAX_VOICES: usize = 10;
 
-// delay lines (bulk memory): main bore up to a period (cone, flute) or half a period (cylinder) of
-// the lowest note (MIDI 20: 1881 samples at 48 kHz), short line for the cone apex / the flute's
-// jet. Like brass, these lines live in bulk memory. Allow the full duration at 192 kHz
-// on desktop (480 KiB for 10 voices), keeping the board allocation at 120 KiB.
+// The main bore uses the bulk region and the shorter apex or jet uses the stream region.
+// Both hold the full delay at 192 kHz on desktop and 48 kHz on the board.
 const MAIN48: usize = 2048;
 const SHORT48: usize = 1024;
 const BORE_SCALE: usize = if DELAY_RATE == 48_000 { 1 } else { 4 };
@@ -506,12 +504,15 @@ const VOICE_ZERO: VoiceState = VoiceState {
 	lrng: 0,
 };
 
-/// The delay lines, 24 KB a voice (12 KB in a board module): the bulk region the host gives the
-/// engine
+/// Long bore lines for ten voices, 320 KiB on desktop and 80 KiB on the board.
 #[repr(C)]
 pub struct BulkMemory {
 	main: [[f32; MAIN_LEN]; MAX_VOICES],
-	/// the short tube
+}
+
+/// Short lines for ten voices, 160 KiB on desktop and 40 KiB on the board.
+#[repr(C)]
+pub struct StreamMemory {
 	tube: [[f32; SHORT_LEN]; MAX_VOICES],
 }
 
@@ -534,6 +535,7 @@ pub struct Wind {
 	/// p[INSTRUMENT] as an index: INSTRUMENTS, tune::CORR
 	instrument: usize,
 	/// the host's (init)
+	stream: *mut StreamMemory,
 	bulk: *mut BulkMemory,
 	sr: f32,
 	/// as set (presets, live edits)
@@ -1510,14 +1512,15 @@ unsafe impl Engine for Wind {
 		..Conformance::DEFAULT
 	};
 	// (init() leaves the delay lines to the blocks after it: a voice's are cleared before it plays,
-	// one silent voice's a block; so the bulk region's bytes after init are what they were, and the
+	// one silent voice's a block; so the regions' bytes after init are what they were, and the
 	// sound is as over zeros)
-	type Stream = ();
+	type Stream = StreamMemory;
 	type Bulk = BulkMemory;
 
 	// (the regions are the host's, valid until the next init: the Engine contract)
 	#[allow(clippy::not_unsafe_ptr_arg_deref)]
-	fn init(&mut self, _stream: *mut (), bulk: *mut BulkMemory, sample_rate: i32, voices: usize) {
+	fn init(&mut self, stream: *mut StreamMemory, bulk: *mut BulkMemory, sample_rate: i32, voices: usize) {
+		self.stream = stream;
 		self.bulk = bulk;
 		self.sr = sample_rate as f32;
 		self.inv_sr = 1.0 / self.sr;
@@ -1585,18 +1588,18 @@ unsafe impl Engine for Wind {
 			shake: self.shake,
 			vph: self.vph,
 		};
-		// SAFETY: the host's bulk region (init)
-		let b = unsafe { &mut *self.bulk };
+		// SAFETY: the host lends separate stream and bulk regions until the next init
+		let (b, short) = unsafe { (&mut *self.bulk, &mut *self.stream) };
 		let nv = self.nvoices;
 		for (v, ((s, c), (main, tube))) in
-			self.vs[..nv].iter_mut().zip(&self.vc[..nv]).zip(b.main.iter_mut().zip(b.tube.iter_mut())).enumerate()
+			self.vs[..nv].iter_mut().zip(&self.vc[..nv]).zip(b.main.iter_mut().zip(short.tube.iter_mut())).enumerate()
 		{
 			process_voice(s, c, &ctx, v, main, tube, &mut self.mix, &mut self.nmix);
 		}
 		// one silent voice's lines cleared a block (reset_voice leaves them), so a voice that wakes
 		// finds them clear and no block clears them all
 		if let Some(v) = self.vs[..nv].iter().position(|s| !s.clean) {
-			clear_lines(&mut self.vs[v], &mut b.main[v], &mut b.tube[v]);
+			clear_lines(&mut self.vs[v], &mut b.main[v], &mut short.tube[v]);
 		}
 
 		// shared output stage: radiation highpass, brightness lowpass, formants, breath bus
@@ -1737,10 +1740,11 @@ mod tests {
 	#[test]
 	fn flute_speaks_in_a_short_note() {
 		for rate in [22050, 48000, 96000] {
-			// SAFETY: plain data, zeroed is a value (the Engine contract); the bulk region
+			// SAFETY: plain data, zeroed is a value (the Engine contract).
 			let mut e: std::boxed::Box<Wind> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			let mut stream: std::boxed::Box<StreamMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
 			let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
-			e.init(core::ptr::null_mut(), &mut *bulk, rate, 1);
+			e.init(&mut *stream, &mut *bulk, rate, 1);
 			e.set_preset(8);
 			let mut c = NoteControls { pitch: 60.0, starts: 1, pressure: 0.05, gate: 1, ..NOTE_AT_REST };
 			let mut out = [0.0; BLOCK];
@@ -1769,8 +1773,9 @@ mod tests {
 	fn sax_and_flute_hold_the_release_velocity_until_the_next_breath() {
 		// SAFETY: plain data, zeroed is a value (the Engine contract).
 		let mut e: std::boxed::Box<Wind> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		let mut stream: std::boxed::Box<StreamMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
 		let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
-		e.init(core::ptr::null_mut(), &mut *bulk, 48000, 1);
+		e.init(&mut *stream, &mut *bulk, 48000, 1);
 		for preset in [2, 3, 4, 5, 8] {
 			e.set_preset(preset);
 			let mut out = [0.0; BLOCK];
@@ -1796,10 +1801,11 @@ mod tests {
 	#[test]
 	fn flute_strike_shapes_the_attack_then_yields_to_pressure() {
 		let play = |strike: f32| {
-			// SAFETY: plain data, zeroed is a value (the Engine contract); the bulk region
+			// SAFETY: plain data, zeroed is a value (the Engine contract).
 			let mut e: std::boxed::Box<Wind> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			let mut stream: std::boxed::Box<StreamMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
 			let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
-			e.init(core::ptr::null_mut(), &mut *bulk, 48000, 1);
+			e.init(&mut *stream, &mut *bulk, 48000, 1);
 			e.set_preset(8);
 			let mut c = NoteControls { pitch: 72.0, starts: 1, pressure: 0.625, pressure_rate: strike, gate: 1, ..NOTE_AT_REST };
 			let mut out = [0.0; BLOCK];
@@ -1823,10 +1829,11 @@ mod tests {
 	/// opens the edge once, leaving the air column and sustained pressure alone.
 	#[test]
 	fn flute_retongues_on_a_strike_but_not_a_pressure_ramp() {
-		// SAFETY: plain data, zeroed is a value (the Engine contract); the bulk region
+		// SAFETY: plain data, zeroed is a value (the Engine contract).
 		let mut e: std::boxed::Box<Wind> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		let mut stream: std::boxed::Box<StreamMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
 		let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
-		e.init(core::ptr::null_mut(), &mut *bulk, 48000, 1);
+		e.init(&mut *stream, &mut *bulk, 48000, 1);
 		e.set_preset(8);
 		let mut c = NoteControls { pitch: 72.0, starts: 1, pressure: 0.6, pressure_rate: 0.47, gate: 1, ..NOTE_AT_REST };
 		let mut out = [0.0; BLOCK];
@@ -1855,8 +1862,9 @@ mod tests {
 	fn flute_soft_repeats_keep_the_fundamental() {
 		// SAFETY: plain data, zeroed is a value (the Engine contract).
 		let mut e: std::boxed::Box<Wind> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		let mut stream: std::boxed::Box<StreamMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
 		let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
-		e.init(core::ptr::null_mut(), &mut *bulk, 48000, 1);
+		e.init(&mut *stream, &mut *bulk, 48000, 1);
 		e.set_preset(8);
 		let mut out = [0.0; BLOCK];
 		let mut first = 0.0;
@@ -1913,8 +1921,9 @@ mod tests {
 	fn flute_air_stays_even_below_the_speaking_pressure() {
 		// SAFETY: plain data, zeroed is a value (the Engine contract).
 		let mut e: std::boxed::Box<Wind> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		let mut stream: std::boxed::Box<StreamMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
 		let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
-		e.init(core::ptr::null_mut(), &mut *bulk, 48000, 1);
+		e.init(&mut *stream, &mut *bulk, 48000, 1);
 		e.set_preset(8);
 		e.p[LIFE] = 0.52;
 		e.ps[LIFE] = 0.52;
@@ -1959,10 +1968,11 @@ mod tests {
 	#[test]
 	fn flute_recovers_after_the_tone_fades_with_the_key_held() {
 		for rate in [48000, 96000, 192000] {
-			// SAFETY: plain data, zeroed is a value (the Engine contract); the bulk region
+			// SAFETY: plain data, zeroed is a value (the Engine contract).
 			let mut e: std::boxed::Box<Wind> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			let mut stream: std::boxed::Box<StreamMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
 			let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
-			e.init(core::ptr::null_mut(), &mut *bulk, rate, 1);
+			e.init(&mut *stream, &mut *bulk, rate, 1);
 			e.set_preset(8);
 			let mut out = [0.0; BLOCK];
 			let mut blow = |pressure: f32| {
@@ -1984,10 +1994,11 @@ mod tests {
 	#[test]
 	fn the_dc_blocker_has_its_corner_at_every_rate() {
 		let corner = |rate: i32| {
-			// SAFETY: plain data, zeroed is a value (the Engine contract); the bulk region
+			// SAFETY: plain data, zeroed is a value (the Engine contract).
 			let mut e: std::boxed::Box<Wind> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			let mut stream: std::boxed::Box<StreamMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
 			let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
-			e.init(core::ptr::null_mut(), &mut *bulk, rate, 1);
+			e.init(&mut *stream, &mut *bulk, rate, 1);
 			e.dc1 = 1.0; // (a step held in the blocker: it decays at its pole)
 			let mut out = [0.0f32; BLOCK];
 			let blocks = 8;
@@ -2013,10 +2024,11 @@ mod tests {
 	#[test]
 	fn a_new_note_is_the_count_not_the_pitch() {
 		for preset in 0..NUM_PRESETS as i32 {
-			// SAFETY: plain data, zeroed is a value (the Engine contract); the bulk region
+			// SAFETY: plain data, zeroed is a value (the Engine contract).
 			let mut e: std::boxed::Box<Wind> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			let mut stream: std::boxed::Box<StreamMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
 			let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
-			e.init(core::ptr::null_mut(), &mut *bulk, 48000, 1);
+			e.init(&mut *stream, &mut *bulk, 48000, 1);
 			e.set_preset(preset);
 			(e.p[LIFE], e.ps[LIFE]) = (1.0, 1.0);
 			let mut c = NOTE_AT_REST;
@@ -2051,20 +2063,32 @@ mod tests {
 		}
 	}
 
+	/// Striso runs ten voices. Virtual has twice the board's capacity per region.
+	#[test]
+	fn delay_lines_fit_separate_host_regions() {
+		let scale = if DELAY_RATE == 48_000 { 1 } else { 2 };
+		assert!(core::mem::size_of::<StreamMemory>() <= scale * 100 * 1024);
+		assert!(core::mem::size_of::<BulkMemory>() <= scale * 160 * 1024);
+	}
+
 	/// A switch to the engine clears no delay line in init (the board's block budget): a voice clears
 	/// its own when it wakes, and the blocks after init one silent voice's each; so the engine plays
-	/// the same bits over a bulk region another engine left (bytes of 0x5a, a NaN's) as over zeros,
+	/// the same bits over regions another engine left (bytes of 0x5a, a NaN's) as over zeros,
 	/// ten notes at once in the first block too
 	#[test]
 	fn init_leaves_the_lines_to_the_blocks_and_plays_as_over_zeros() {
 		for preset in 0..NUM_PRESETS as i32 {
 			let play = |fill: u8| {
-				// SAFETY: plain data, zeroed is a value (the Engine contract); the bulk region of any bytes
+				// SAFETY: plain data, zeroed is a value (the Engine contract); both regions allow any bytes
 				let mut e: std::boxed::Box<Wind> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+				let mut stream: std::boxed::Box<StreamMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
 				let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
 				// SAFETY: plain f32 data: any bytes are a value
-				unsafe { core::ptr::write_bytes(&mut *bulk as *mut BulkMemory, fill, 1) };
-				e.init(core::ptr::null_mut(), &mut *bulk, 48000, MAX_VOICES);
+				unsafe {
+					core::ptr::write_bytes(&mut *bulk as *mut BulkMemory, fill, 1);
+					core::ptr::write_bytes(&mut *stream as *mut StreamMemory, fill, 1);
+				}
+				e.init(&mut *stream, &mut *bulk, 48000, MAX_VOICES);
 				e.set_preset(preset);
 				assert!(e.vs.iter().all(|s| !s.clean), "init clears no line");
 				let mut vc = [NOTE_AT_REST; MAX_VOICES];

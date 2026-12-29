@@ -93,9 +93,9 @@ Default: the value after `init()` (preset 0). The id is the component ABI's (FNV
 | channels | 1 (mono) |
 | CPU | 62.5 instructions a voice and frame (Cortex-M7 (FPv5-D16), gcc -O3, instructions counted under QEMU: 10 voices at 48 kHz, the engine's worst preset) |
 | tail | silent and idle within 2 s of the last release |
-| hot (the engine object) | 3.55469 KB (3640 bytes) (on a 64-bit host) |
-| stream (StreamMemory) | none |
-| bulk (BulkMemory) | 480 KB |
+| hot (the engine object) | 3.5625 KB (3648 bytes) (on a 64-bit host) |
+| stream (StreamMemory) | 160 KB |
+| bulk (BulkMemory) | 320 KB |
 
 <!-- awva_docs: end -->
 

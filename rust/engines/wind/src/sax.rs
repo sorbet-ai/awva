@@ -77,9 +77,10 @@ mod tests {
 	fn soft_notes_speak_before_an_early_bend() {
 		// SAFETY: plain data, zeroed is a value (the Engine contract).
 		let mut e: Box<Wind> = unsafe { Box::new_zeroed().assume_init() };
+		let mut stream: Box<StreamMemory> = unsafe { Box::new_zeroed().assume_init() };
 		let mut bulk: Box<BulkMemory> = unsafe { Box::new_zeroed().assume_init() };
 		for preset in 2..=5 {
-			e.init(core::ptr::null_mut(), &mut *bulk, 48000, 1);
+			e.init(&mut *stream, &mut *bulk, 48000, 1);
 			e.set_preset(preset);
 			let pitch = e.low_note + 9.0;
 			let mut c = NoteControls { pitch, pressure_rate: 0.22, starts: 1, gate: 1, ..NOTE_AT_REST };
@@ -108,8 +109,9 @@ mod tests {
 		let energy = |strike| {
 			// SAFETY: plain data, zeroed is a value (the Engine contract).
 			let mut e: Box<Wind> = unsafe { Box::new_zeroed().assume_init() };
+			let mut stream: Box<StreamMemory> = unsafe { Box::new_zeroed().assume_init() };
 			let mut bulk: Box<BulkMemory> = unsafe { Box::new_zeroed().assume_init() };
-			e.init(core::ptr::null_mut(), &mut *bulk, 48000, 1);
+			e.init(&mut *stream, &mut *bulk, 48000, 1);
 			e.set_preset(4);
 			let mut c = NoteControls { pitch: 57.0, pressure: 0.625, pressure_rate: strike, starts: 1, gate: 1, ..NOTE_AT_REST };
 			let mut out = [0.0; BLOCK];
@@ -139,9 +141,10 @@ mod tests {
 	fn growl_follows_individual_pressure_but_motion_is_shared() {
 		// SAFETY: plain data, zeroed is a value (the Engine contract).
 		let mut e: Box<Wind> = unsafe { Box::new_zeroed().assume_init() };
+		let mut stream: Box<StreamMemory> = unsafe { Box::new_zeroed().assume_init() };
 		let mut bulk: Box<BulkMemory> = unsafe { Box::new_zeroed().assume_init() };
 		for preset in 2..=5 {
-			e.init(core::ptr::null_mut(), &mut *bulk, 48000, 2);
+			e.init(&mut *stream, &mut *bulk, 48000, 2);
 			e.set_preset(preset);
 			let low = NoteControls { pitch: e.low_note + 12.0, pressure: 0.6, starts: 1, gate: 1, ..NOTE_AT_REST };
 			let high = NoteControls { pressure: 1.0, pitch: low.pitch + 7.0, ..low };
