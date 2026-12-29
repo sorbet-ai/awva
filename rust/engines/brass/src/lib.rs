@@ -11,7 +11,8 @@
 //!            harmonic-rich pulse). The oscillator is the pitch master, so the voice is always in
 //!            tune with `note` and can never jump registers or squeal. Lip life: a little pitch
 //!            jitter (~3 cents), breath turbulence that is modulated by the lip opening
-//!            (pulse-synchronous noise), and at a tongued attack a short "blat": a pitch scoop from
+//!            (pulse-synchronous noise), a free air stream at soft entries and fades, and at a
+//!            tongued attack a short "blat": a pitch scoop from
 //!            below, a burst of irregular buzz (random FM), a brighter lip pulse, an overshoot and a
 //!            tongue noise "t".
 //!   bore     a waveguide loop one period long (two half-period delay lines in bulk memory:
@@ -53,14 +54,15 @@
 //!   release    the lips stop, the bore rings out briefly (pedal lengthens the tail a little)
 //!   timbre     open presets: brighter / darker (lips and bell; the horn's hand). Mute presets: wah
 //!              (harmon: above 0 = open "wow", below 0 = closed "wu"; plunger: below 0 closes it)
-//!   shake      flutter tongue
+//!   shake      flutter tongue: short interruptions of the airflow relax the lips and darken
+//!              the bell. The roll quickens with pressure and varies with lip jitter.
 //!   life       (a dial) micro-randomness, never a vibrato: every note a little different (a start
 //!              pitch offset of a few cents that settles, brightness, accent and tongue noise), and
 //!              a tiny broadband pitch, level, brightness and breath-noise flicker, each voice its own
 //!   growl      pushed past growl_from the player sings into the instrument (growl.rs: a rough
 //!              voice in the air supply, a valve upstream of the lips): sample by sample the lip
 //!              pulses follow the mouth pressure in strength, opening (the closure) and a little in
-//!              rate, and their nonlinear shape roughens the note. Separate from the flutter tongue
+//!              phase, and their nonlinear shape roughens the note. Separate from the flutter tongue
 //!              (shake). growl 0: no voice
 //!
 //! Cost (per voice-sample): lips 38 instructions (59 with the section's second player), bore +
@@ -417,6 +419,9 @@ struct VoiceState {
 	starts: u32,
 	/// release speed latch
 	vneg: f32,
+	/// remaining tongue impulse while a new breath builds
+	strike: f32,
+	held: bool,
 	/// delay line write index
 	w: u32,
 	/// second steepening stage: read delay
@@ -476,6 +481,8 @@ const VOICE_ZERO: VoiceState = VoiceState {
 	gv: growl::VOICE_ZERO,
 	starts: 0,
 	vneg: 0.0,
+	strike: 0.0,
+	held: false,
 	w: 0,
 	ds: 0.0,
 	ws: 0,
@@ -618,6 +625,8 @@ fn reset_voice(s: &mut VoiceState, bore: &mut [[f32; BLEN]; 2]) {
 	s.bn = 0.0;
 	s.dr = 0.0;
 	s.vneg = 0.0;
+	s.strike = 0.0;
+	s.held = false;
 	s.vib_env = 0.0;
 	s.lpo = 0.0;
 	s.lbo = 0.0;
@@ -924,10 +933,16 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 	let pres = fmin(fmax(cc.pressure, 0.0), 1.5);
 	// (a released note's rate is never positive: NoteControls; negative values set the release speed)
 	let pressure_rate = fmin(fmax(cc.pressure_rate, -1.0), 1.0);
+	let held = pres > 0.0;
+	let connected = held && s.held;
+	s.held = held;
 	let vp1 = fmax(pressure_rate - 0.02, 0.0);
 	let mut vplev = fmin(pp[TONGUE] * vp1 / (0.4 + vp1), 1.0);
+	// A controller can strike hard with almost no breath, then swell. Below a
+	// quarter pressure the air available for the tongue burst falls with it.
+	let air_gate = fmin(4.0 * pres, 1.0);
+	vplev *= air_gate;
 	let note = fmin(fmax(cc.pitch, 0.0), 132.0);
-	let held = pres > 0.0;
 	let mut start = false;
 	if s.active == 0 {
 		if !held && vplev <= 0.0 {
@@ -944,7 +959,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 	// without it is the same note slid or bent
 	let new_note = start || cc.starts != s.starts;
 	s.starts = cc.starts;
-	if new_note && !start && held {
+	if new_note && !start && connected {
 		s.acc = fmax(s.acc, pp[SLUR]); // legato change: a small articulation
 	}
 	if new_note {
@@ -956,6 +971,9 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 	// brightness, ~50 ms breath noise). Off (life 0): the voice as without it.
 	let life = fmin(fmax(pp[LIFE], 0.0), 1.0);
 	let life_on = life > 0.0;
+	// The original saturating response crowded soft and hard attacks
+	// together. Give the player room to articulate at constant breath.
+	vplev *= 1.0 + life * (1.74 * vp1 - 0.84);
 	let (mut l_cents, mut l_oct, mut l_lv, mut l_nz) = (0.0f32, 0.0f32, 1.0f32, 1.0f32);
 	if life_on {
 		if new_note {
@@ -980,7 +998,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 		l_cents = life * (s.lpo + 1.6 * s.lnf + 1.2 * s.lns);
 		l_oct = life * (s.lbo + 0.12 * s.lbr);
 		l_lv = 1.0 + 0.05 * life * s.llv;
-		l_nz = fmax(1.0 + 0.35 * life * s.lnz, 0.0);
+		l_nz = fmax(1.0 + 0.21 * life * s.lnz, 0.0);
 		vplev = fmin(vplev * (1.0 + life * (s.lac - 1.0)), 1.0);
 	}
 	let by = fmin(fmax(cc.timbre, -1.0), 1.0);
@@ -1030,7 +1048,15 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 	let pair_on = pp[PAIR] > 0.001;
 	// section: the two players sit symmetrically around the note, each with its own jitter
 	let half_det = if pair_on { 0.005 * fmin(fmax(pp[DETUNE], 0.0), 50.0) * fmin(pp[PAIR], 1.0) } else { 0.0 };
-	let nlip = nloop - pp[SCOOP] * s.sc + 0.01 * pp[JITTER] * s.jn + pp[BLAT] * acc0 * acc0 * s.bn - half_det;
+	// The lip settles into the slot as it seals. Blow through the note
+	// and the pitch steadies, ease off the pressure and it falls away.
+	let seal = fmin(4.0 * s.amp, 1.0);
+	let loose = life * (1.0 - seal);
+	// The lips can center a quiet sustained pitch before they seal fully.
+	// Keep the fall into silence and the tongue's attack scoop.
+	let sag = loose / (1.0 + 50.0 * s.amp);
+	let nlip =
+		nloop - pp[SCOOP] * (s.sc + 0.58 * sag) + 0.01 * pp[JITTER] * (1.0 + loose) * s.jn + pp[BLAT] * acc0 * acc0 * s.bn - half_det;
 	let fmax_ = 0.45 * e.sr;
 	let f0 = fmin(note_freq(nlip), fmax_);
 	let inc1 = (f0 * e.ph_scale) as u32 | 1;
@@ -1067,6 +1093,9 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 	// no resonance where the bore's halves can't hold the period (below MIDI ~19.5 at 48 kHz)
 	let dcap = bore_max(24, e.x48);
 	g = fmin(g, 0.95) * fmin(fmax((2040.0 * (dcap / 1000.0) - p0) * (0.01 / e.x48), 0.0), 1.0);
+	// Leaking air at the lips reduces the reflected wave during the growl.
+	let rough = if growl_on { fmin(0.9, s.gv.sp * fmax(pp[GROWL], 0.0)) } else { 0.0 };
+	g *= 1.0 - 0.14 * rough;
 	let geff = g * lpmag;
 	let d1t = fmin(fmax(0.5 * dtot, 0.5), dcap);
 	let d2t = fmin(fmax(dtot - d1t, 1.0), dcap);
@@ -1091,8 +1120,21 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 	let fr = fmin(fmax(pp[RAD_HZ], 10.0), 4000.0);
 	let gr = math::tan(e.pi_sr * fr);
 	let grn = gr / (1.0 + gr);
-	let cq = fmin(fmax(pp[CUP_Q], 0.3), 8.0);
-	let fcup = fmin(fmax(pp[CUP_HZ], 50.0), fmin(8000.0, max_hz(e.sr)));
+	// Lip tension briefly eases after the initial attack, then recovers as the
+	// player's air steadies. vib_env measures time since this note began.
+	let settling = fmin(s.vib_env * 6.0, 1.0) * fmax(1.0 - 1.75 * s.vib_env, 0.0);
+	let cq = fmin(fmax(pp[CUP_Q] * (1.0 + life * (0.4 - seal)), 0.3), 8.0);
+	// The lip position in the cup changes with the breath, the tongue and timbre.
+	let lip_y = pp[LIP_TILT] * y;
+	let support = fsqrt(fmin(s.amp, 1.0));
+	// When blowing softly up high, the lip still has to close and the
+	// mouthpiece resonance stays above the fundamental. Ease the extra
+	// tension away as the normal bright pulse takes over.
+	let high = fmin(fmax((note - 54.0) / 22.0, 0.0), 1.0);
+	let soft = life * fmin(fmax((0.76 - support) * 1.9, 0.0), 1.0);
+	let focus = soft * (0.25 + 0.75 * high);
+	let seat = 0.9 * focus + life * (1.05 * (support - 0.62) + 0.55 * s.acc + 0.105 * s.lns - 0.39 * settling);
+	let fcup = fmin(fmax(pp[CUP_HZ] * (1.0 + 0.8 * lip_y + seat), 50.0), fmin(8000.0, max_hz(e.sr)));
 	let cupc0 = svf_pade(e.pi_sr * fcup, cq);
 	let cupc = SvfCoef { a: cupc0.a, ga: cupc0.ga, g2a: cupc0.g2a, k: 1.0 / cq };
 	let cup_g = fmin(fmax(pp[CUP_G], 0.0), 6.0) / cq; // band-pass (peak gain Q) -> boost cup_g
@@ -1116,20 +1158,46 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 	if pressure_rate > 0.1 {
 		s.vneg = 0.0;
 	}
-	if held && pressure_rate < 0.0 {
+	// Sensors can report a falling pressure before release. MIDI Note Off
+	// supplies the negative rate on the block where pressure is already zero.
+	if pressure_rate < 0.0 {
 		s.vneg = fmax(s.vneg, -pressure_rate);
 	}
 	let ped = fmin(fmax(e.sustain, 0.0), 1.0);
 	let rel_tc = fmax(pp[REL] + pp[REL_PED] * ped * ped, 0.004) / (1.0 + 3.0 * s.vneg);
 	let fac = 1.0 - e.ctrl_dt / (if held { 0.03 } else { rel_tc });
 	let fac_acc = 1.0 - e.ctrl_dt / fmax(if life_on { pp[ACC_T] * (1.0 + life * (s.lat - 1.0)) } else { pp[ACC_T] }, 0.005);
+	// A MIDI strike can precede the breath. Keep a decaying accent in
+	// reserve until pressure catches up. Never retrigger noise or scoop.
+	if new_note || !connected || pressure_rate < 0.0 {
+		s.strike = 0.0;
+	}
+	let accent = fmax(vplev, s.strike * air_gate);
+	s.strike = if held && air_gate < 1.0 && s.vib_env < 1.6 * 0.040 {
+		let impulse = fmin(vplev / fmax(air_gate, 0.001), 1.0);
+		fmax(s.strike, impulse) * (1.0 - 8.0 * e.block_dt)
+	} else {
+		0.0
+	};
 	let t_noise = if life_on { pp[T_NOISE] * (1.0 + life * (s.ltn - 1.0)) } else { pp[T_NOISE] };
 	let fac_sc = 1.0 - e.ctrl_dt / fmax(0.6 * pp[ACC_T], 0.005);
 	let fac_tn = 1.0 - e.ctrl_dt / 0.006;
 	let pc = pres * (pp[PC_A] + pp[PC_B] * pres);
+	// Zero aftertouch on a held key still supplies 1/127. Let the air
+	// fall away there while keeping the note active for a new swell.
+	let pc = if pres < 3.0 / 127.0 {
+		let edge = fmin(0.5 * (3.0 - 127.0 * pres), 1.0);
+		pc * (1.0 - 0.97 * edge * edge)
+	} else {
+		pc
+	};
 	// lip closure: soft -> loud; the narrowest pulse is limited for high notes (bandwidth)
 	let cmax = fmin(fmax(0.85 - (note - 84.0) * 0.035, -0.6), 0.85);
-	let (lip_lo, lip_d, lip_y) = (pp[LIP_SOFT], pp[LIP_LOUD] - pp[LIP_SOFT], pp[LIP_TILT] * y);
+	// Small variations in the player's support change the harmonic balance
+	// along with the level. The two registers don't close equally hard.
+	let tension = life * (0.061 * s.llv + 0.034 * s.lbr + 0.009 * fmin(fmax(note - 64.0, -12.0), 18.0));
+	let lip_d = pp[LIP_LOUD] - pp[LIP_SOFT];
+	let lip_lo = pp[LIP_SOFT] + tension + 0.84 * lip_d * focus;
 	let c_knee = fmin(pp[LIP_LOUD], cmax - 0.1);
 	let c_span = cmax - c_knee;
 	let c_span_inv = 1.0 / c_span;
@@ -1138,20 +1206,42 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 	let tone_lo = fmin(fmax(pp[TONE_HZ], 100.0), 16000.0);
 	let tq = fmin(fmax(pp[TONE_Q], 0.5), 4.0);
 	let shake = e.shake * fmax(pp[FLUTTER], 0.0);
-	let flut_inc = pp[FLUT_HZ] * e.ctrl_dt;
+	// A rolling tongue spends more time open than closed. The rate follows the
+	// air supply and the voice's existing low-passed jitter, independently of pitch.
+	let roll = 1.0 + shake * (0.28 * (pres - 0.65) + 0.065 * s.jn + life * (0.115 * s.llv + 0.065 * s.lnf));
+	let flut_inc = pp[FLUT_HZ] * e.ctrl_dt * fmin(fmax(roll, 0.5), 1.5);
+	// Contact with the palate varies from stroke to stroke. A softer
+	// breath still supports the pitch when the tongue briefly lifts.
+	let contact = 1.0 + life * fmin(fmax(-0.12 + 0.28 * s.lbr - 0.17 * s.lnz, -0.59), 0.0);
+	// Air can pass between pulses while the lips are barely vibrating. A
+	// softer embouchure lets more through. Taper it below the trumpet's
+	// register where radiation already attenuates the pitched component.
+	let air = pp[BREATH] * l_nz * fmin(fl / 260.0, 1.0) * (1.0 - lip_y);
 
 	// ---- control rate: breath level, accent, lip closure, tone ----------------------------------
 	{
 		let (mut lv1, mut lv2, mut amp, mut acc, mut tn, mut sc, mut fph) = (s.lv1, s.lv2, s.amp, s.acc, s.tn, s.sc, s.flut_ph);
 		let lc = e.lv_c;
 		for cv in b.ctrl.iter_mut() {
-			acc = fmax(acc * fac_acc, vplev);
+			acc = fmax(acc * fac_acc, accent);
 			sc = fmax(sc * fac_sc, vplev);
 			tn = fmax(tn * fac_tn, vplev);
-			let (_, ls) = svf_tick(fmin(pc + pp[ACC_AMP] * acc, 2.0), &mut lv1, &mut lv2, &lc);
+			// Lifting during the attack also cuts off the accent's air supply.
+			let drive = if held { fmin(pc + pp[ACC_AMP] * acc, 2.0) } else { 0.0 };
+			let (_, ls) = svf_tick(drive, &mut lv1, &mut lv2, &lc);
 			amp = fmax(fmax(ls, 0.0), amp * fac);
-			// brightness level: ~ breath pressure (sqrt of the level), plus the strike accent
-			let lb = fmin(fsqrt(amp) + pp[ACC_BRIGHT] * acc, 1.5);
+			fph += flut_inc;
+			if fph >= 1.0 {
+				fph -= 1.0;
+			}
+			let tongue = 0.5 + 0.5 * psin(fph);
+			let closure = fmin(shake * contact * tongue * tongue * tongue, 1.0);
+			let flow = amp * (1.0 - closure);
+			// The interruption acts before lip closure and radiation, so the
+			// bright partials fade faster than the fundamental on each cycle.
+			let blowing = fsqrt(flow);
+			let buzz = blowing * fmax(1.0 - life * (1.37 * fmax(0.8 - blowing, 0.0) + 0.31 * settling), 0.0);
+			let lb = fmin(buzz + pp[ACC_BRIGHT] * acc, 1.5);
 			// lip closure: linear in lb up to lip_loud, then saturating smoothly towards cmax
 			let mut c = fmax(lip_lo + lip_d * lb + lip_y, -2.0);
 			if c > c_knee {
@@ -1165,18 +1255,27 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 			} else {
 				(0.0, 0.0)
 			};
-			fph += flut_inc;
-			if fph >= 1.0 {
-				fph -= 1.0;
-			}
-			let am = 1.0 - shake * (0.5 + 0.5 * psin(fph));
-			let ft = fmin(tone_lo * exp2s(pp[TONE_DYN] * (lb - 1.0) + tone_y), fmin(16000.0, max_hz(e.sr)));
+			let ft = fmin(tone_lo * exp2s(pp[TONE_DYN] * (lb - 1.0) + tone_y + 0.48 * focus), fmin(16000.0, max_hz(e.sr)));
 			let tcf = svf_pade(e.pi_sr * fmax(ft, 40.0), tq);
-			cv[0] = amp * am * pnorm * (0.5 / a1); // the fundamental follows the breath level
+			let voiced = 1.0 - life * fmax(1.0 - flow * 7.5, 0.0);
+			// A soft tongue lets the buzzing lips build more gradually than
+			// a firm release. Keep airflow during this brief attack.
+			let opening = 1.0 - life * fmax(1.0 - 14.0 * s.vib_env - 1.8 * acc, 0.0);
+			let voiced = voiced * opening;
+			cv[0] = flow * voiced * pnorm * (0.5 / a1);
 			cv[1] = c;
 			cv[2] = inv;
 			cv[3] = mean + pairlv * mean2;
-			cv[4] = t_noise * tn * tn;
+			// Air leads the tone on a swell. As the lips seal, leave the
+			// pulse-synchronous noise. Flutter briefly opens this path again.
+			let seal_air = fmax(1.0 - (0.86 + 0.18 * y) * soft * fmin(18.0 * flow, 1.0), 0.0);
+			let leak = seal_air * fmax(1.0 - 1.3 * blowing, 0.0) + life * (1.0 - opening);
+			let rush = (0.52 + life) * fmax(pc - amp, 0.0) + life * fmax(amp - pc, 0.0) * (1.0 - acc);
+			// The turbulent puff follows the reopening edge. Its gain joins
+			// smoothly at the wrap and vanishes while the tongue is still.
+			let reopening = fmax(1.0 - 16.0 * (fph - 0.5) * (fph - 0.5), 0.0);
+			let release = closure * (1.0 + 1.9 * life * reopening);
+			cv[4] = t_noise * tn * tn + air * (flow * ((4.2 + 5.5 * life) * leak * leak + release) + rush);
 			cv[5] = inv2 * pairlv;
 			cv[6] = fmin(c + 0.12, cmax);
 			cv[7] = tcf.a;
@@ -1202,9 +1301,29 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 	{
 		let (mut pa, mut pb, mut ia, mut ib, mut nr) = (s.ph, s.ph2, s.inc, s.inc2, s.nrng);
 		let lsoft = pp[LIP_SOFT];
+		// Opening and closing take unequal fractions of one cycle. Their sum is one
+		// period so both mean flow and playing pitch stay fixed as the seal tightens.
+		// Limit asymmetry on high notes. The section's second player retains the
+		// symmetric pulse, so the pair does not acquire a common phase shift.
+		let skew = fmin(life * (0.28 + 0.64 * support + 0.53 * lip_y + 0.28 * s.acc), 0.52) * fmin(e.sr * 0.027 / f0, 1.0);
+		let rise = 4.0 / (1.0 + skew);
+		let fall = 4.0 / (1.0 - skew);
+		let aperture = |phase: u32| {
+			if !life_on {
+				return lip_cos(phase);
+			}
+			let x = phase as i32 as f32 * 2.3283064e-10 - 0.5 * skew;
+			let t = 1.0 - x.abs() * if x < 0.0 { rise } else { fall };
+			let ps = t * (2.0 - t.abs());
+			ps * (0.775 + 0.225 * ps.abs())
+		};
 		let gch = if growl_on { s.gv.chan } else { 1.0 }; // the lips' breath noise grows with the growl
+		// A comparable lip delay occupies more of each cycle in the upper register.
+		let delay = fmin(0.125 + fl * 0.00032, 0.31) * 4294967296.0;
 		let [mut sg, mut c, mut inv, mut mn, mut tnl, mut inv2, mut cb, ..] = s.ctrl_prev;
-		let br = if life_on { pp[BREATH] * l_nz } else { pp[BREATH] };
+		// The bell attenuates pedal tones more than the turbulent air. Taper
+		// the pulse noise too, so it cannot mask the low note's periodicity.
+		let br = if life_on { pp[BREATH] * l_nz * fmin(fl / 130.0, 1.0) } else { pp[BREATH] };
 		let src = b.src.as_chunks_mut::<CTRL>().0;
 		let hum = b.hum.as_chunks::<CTRL>().0;
 		for ((cur, sk), hk) in b.ctrl.iter().zip(src.iter_mut()).zip(hum) {
@@ -1214,7 +1333,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 			let (dinv2, dcb) = ((cur[5] - inv2) * r, (cur[6] - cb) * r);
 			if growl_on {
 				// as below (both players; the second is silent when solo), with the voice on the
-				// breath: the pulses' strength and opening follow it, their rate a little
+				// breath: the pulses' strength and opening follow it, their phase a little
 				for (o, &mh) in sk.iter_mut().zip(hk) {
 					sg += dsg;
 					c += dc;
@@ -1226,12 +1345,15 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 					ia = ia.wrapping_add(d_a as u32);
 					ib = ib.wrapping_add(d_b as u32);
 					let lo = 1.0 - mh;
-					pa = pa.wrapping_add(ia.wrapping_sub((0.03 * lo * ia as f32) as i32 as u32));
-					pb = pb.wrapping_add(ib.wrapping_sub((0.03 * lo * ib as f32) as i32 as u32));
+					// Retard the lip pulse by a fraction of a cycle. Offsetting the read
+					// phase leaves the average pitch intact even on a long growl.
+					pa = pa.wrapping_add(ia);
+					pb = pb.wrapping_add(ib);
+					let lag = (lo * delay) as u32;
 					let ch = c - 0.5 * lo * fmax(c - lsoft, 0.0);
 					let cbh = cb - 0.5 * lo * fmax(cb - lsoft, 0.0);
-					let cs = lip_cos(pa);
-					let cs2 = lip_cos(pb);
+					let cs = aperture(pa.wrapping_sub(lag));
+					let cs2 = lip_cos(pb.wrapping_sub(lag));
 					// (a wider pulse at the same peak: (1 - c) / (1 - ch), so the voice only takes level away)
 					let w1 = (1.0 - c) / fmax(1.0 - ch, 0.05);
 					let w2 = (1.0 - cb) / fmax(1.0 - cbh, 0.05);
@@ -1255,7 +1377,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 					ib = ib.wrapping_add(d_b as u32);
 					pa = pa.wrapping_add(ia);
 					pb = pb.wrapping_add(ib);
-					let cs = lip_cos(pa);
+					let cs = aperture(pa);
 					let cs2 = lip_cos(pb);
 					let h = fmax(cs - c, 0.0);
 					let h2 = fmax(cs2 - cb, 0.0);
@@ -1274,7 +1396,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 					tnl += dtn;
 					ia = ia.wrapping_add(d_a as u32);
 					pa = pa.wrapping_add(ia);
-					let cs = lip_cos(pa);
+					let cs = aperture(pa);
 					let h = fmax(cs - c, 0.0);
 					let u = h * h * inv;
 					nr = nr.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -1308,6 +1430,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, b: &mut Bufs, b
 	let rx = 1.0 + rq * rq;
 	let rx4 = fsqrt(fsqrt(rx));
 	let mut gain = fmin(fmax(pp[GAIN], 0.0), 8.0) * fmin(rx4 * fsqrt(rx4), 2.5);
+	gain *= 1.0 + 0.53 * rough;
 	if life_on {
 		gain *= l_lv;
 	}
@@ -1392,9 +1515,9 @@ impl Brass {
 		self.update_derived();
 	}
 	fn process_global(&mut self) {
-		// shaking -> flutter depth: peak hold with ~0.4 s decay, then smoothed
+		// Bridge short gaps between shake peaks, then let a clean note follow.
 		let sh = fmin(fmax(self.g.motion.accel_g - 1.1, 0.0), 1.0);
-		self.shake_pk = fmax(sh, self.shake_pk * (1.0 - self.block_dt * 2.5));
+		self.shake_pk = fmax(sh, self.shake_pk * (1.0 - self.block_dt * 12.0));
 		self.shake += self.st.shake * (self.shake_pk - self.shake);
 	}
 }
@@ -1690,6 +1813,224 @@ mod tests {
 			assert_eq!(bad, 0, "{rate} Hz, preset {preset}, growl {growl} {rough}: the first bad root {first}");
 			assert_eq!(nonfinite, 0, "{rate} Hz, preset {preset}, growl {growl} {rough}");
 		}
+	}
+
+	#[test]
+	fn flutter_changes_lip_closure_then_clears_for_the_next_note() {
+		let (mut e, mut bulk) = engine();
+		e.init(core::ptr::null_mut(), &mut *bulk, 48000, 1);
+		let c = NoteControls { pitch: 67.0, pressure: 0.72, gate: 1, starts: 1, ..NOTE_AT_REST };
+		let mut g = INSTRUMENT_AT_REST;
+		let mut out = [0.0f32; BLOCK];
+		g.motion.accel_g = 2.5;
+		let (mut lo, mut hi) = (1.0f32, -2.0f32);
+		for i in 0..600 {
+			e.process(&[c], &g, &mut out);
+			if i >= 300 {
+				let lip = e.vs[0].ctrl_prev[1];
+				lo = lo.min(lip);
+				hi = hi.max(lip);
+			}
+		}
+		assert!(hi - lo > 0.3, "lip range {lo}..{hi}");
+		for _ in 0..525 {
+			e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+		}
+		assert!(e.shake < 0.05);
+	}
+
+	/// Flutter on a quiet held note should vary the air cut from stroke
+	/// to stroke without moving the lip oscillator off the playing pitch.
+	#[test]
+	fn soft_flutter_varies_the_cut_but_not_the_pitch() {
+		let (mut straight, mut a) = engine();
+		let (mut rolling, mut b) = engine();
+		straight.init(core::ptr::null_mut(), &mut *a, 48000, 1);
+		rolling.init(core::ptr::null_mut(), &mut *b, 48000, 1);
+		for e in [&mut straight, &mut rolling] {
+			e.p[LIFE] = 0.69;
+			e.ps[LIFE] = 0.69;
+			e.p[FLUTTER] = 0.98;
+			e.ps[FLUTTER] = 0.98;
+		}
+		let c = NoteControls { pitch: 65.0, pressure: 0.17, gate: 1, starts: 1, ..NOTE_AT_REST };
+		let mut g = INSTRUMENT_AT_REST;
+		g.motion.accel_g = 2.2;
+		let mut out = [0.0; BLOCK];
+		let (mut lo, mut hi) = (1.0f32, 0.0f32);
+		for i in 0..2400 {
+			straight.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+			rolling.process(&[c], &g, &mut out);
+			let r = &rolling.vs[0];
+			let s = &straight.vs[0];
+			assert_eq!(s.ph, r.ph);
+			if i >= 600 && (0.24..0.26).contains(&r.flut_ph) {
+				let gain = r.ctrl_prev[0] / s.ctrl_prev[0];
+				lo = lo.min(gain);
+				hi = hi.max(gain);
+			}
+		}
+		assert!(lo < 0.08 && hi > 0.16 && hi < 0.7, "closure gain {lo}..{hi}");
+	}
+
+	#[test]
+	fn soft_trumpet_centers_after_the_tongue_attack() {
+		for rate in [44100, 48000, 96000] {
+			let (mut e, mut bulk) = engine();
+			e.init(core::ptr::null_mut(), &mut *bulk, rate, 1);
+			e.p[LIFE] = 0.69;
+			e.ps[LIFE] = 0.69;
+			let mut held = |pressure| {
+				e.reset();
+				let mut c = NoteControls { pitch: 65.0, pressure, pressure_rate: 0.45, gate: 1, starts: 1, ..NOTE_AT_REST };
+				let mut sum = 0.0;
+				for i in 0..rate as usize / BLOCK {
+					e.process(&[c], &INSTRUMENT_AT_REST, &mut [0.0; BLOCK]);
+					c.pressure_rate = 0.0;
+					if i == 0 {
+						assert!(e.vs[0].sc > 0.0);
+					}
+					if i * BLOCK >= rate as usize / 3 {
+						sum += e.vs[0].inc as f64;
+					}
+				}
+				sum
+			};
+			// Same player and note, only breath pressure differs. The center
+			// of the quiet sustain should be within five cents of the firm one.
+			let ratio = held(0.145) / held(0.52);
+			assert!((ratio - 1.0).abs() < 0.00289, "rate {rate}, ratio {ratio}");
+		}
+	}
+
+	#[test]
+	fn midi_pressure_reaches_the_growl_without_accumulating_pitch_error() {
+		let (mut clear, mut a) = engine();
+		let (mut rough, mut b) = engine();
+		clear.init(core::ptr::null_mut(), &mut *a, 48000, 1);
+		rough.init(core::ptr::null_mut(), &mut *b, 48000, 1);
+		clear.p[GROWL] = 0.0;
+		clear.ps[GROWL] = 0.0;
+		let mut c = NoteControls { pitch: 62.0, pressure: 0.7, gate: 1, starts: 1, ..NOTE_AT_REST };
+		let (mut x, mut y) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
+		let mut delta = 0.0f32;
+		for i in 0..1200 {
+			if i == 300 {
+				c.pressure = 1.0;
+			}
+			clear.process(&[c], &INSTRUMENT_AT_REST, &mut x);
+			rough.process(&[c], &INSTRUMENT_AT_REST, &mut y);
+			assert_eq!(clear.vs[0].ph, rough.vs[0].ph);
+			if i < 300 {
+				assert_eq!(x, y);
+			} else {
+				for (a, b) in x.iter().zip(y) {
+					delta = delta.max((a - b).abs());
+				}
+			}
+		}
+		assert!(delta > 0.01);
+	}
+
+	/// Half-period addition cancels a sine and keeps the even harmonics.
+	/// Also check a full cycle, so extra hiss alone cannot pass this test.
+	#[test]
+	fn quiet_upper_trumpet_keeps_a_periodic_buzz() {
+		for rate in [44100, 48000, 96000] {
+			let (mut e, mut bulk) = engine();
+			e.init(core::ptr::null_mut(), &mut *bulk, rate, 1);
+			let c = NoteControls { pitch: 76.0, pressure: 0.2, gate: 1, starts: 1, ..NOTE_AT_REST };
+			let mut out = [0.0; BLOCK];
+			let mut ring = [0.0; 256];
+			let period = rate as f32 / note_freq(c.pitch);
+			let full = (period + 0.5) as usize;
+			let half = (0.5 * period + 0.5) as usize;
+			let (mut energy, mut even, mut error) = (0.0, 0.0, 0.0);
+			for block in 0..rate as usize / (2 * BLOCK) {
+				e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+				for (i, x) in out.iter().enumerate() {
+					let t = block * BLOCK + i;
+					if t > rate as usize / 5 {
+						let a = x + ring[(t - half) & 255];
+						let b = x - ring[(t - full) & 255];
+						energy += x * x;
+						even += a * a;
+						error += b * b;
+					}
+					ring[t & 255] = *x;
+				}
+			}
+			assert!(even > 0.75 * energy && error < 0.13 * energy, "{rate} Hz: {energy}, {even}, {error}");
+		}
+	}
+
+	/// The MIDI host converts Note On velocity to a positive pressure rate.
+	#[test]
+	fn trumpet_velocity_shapes_the_attack_at_fixed_pressure() {
+		let energy = |velocity| {
+			let (mut e, mut bulk) = engine();
+			e.init(core::ptr::null_mut(), &mut *bulk, 48000, 1);
+			let mut c =
+				NoteControls { pitch: 64.0, velocity, pressure_rate: velocity, pressure: 0.625, gate: 1, starts: 1, ..NOTE_AT_REST };
+			let mut out = [0.0; BLOCK];
+			let mut sums = [0.0; 2];
+			for block in 0..(12000 / BLOCK) {
+				e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+				c.pressure_rate = 0.0;
+				if block * BLOCK < 2400 || block * BLOCK >= 9600 {
+					sums[usize::from(block * BLOCK >= 9600)] += out.iter().map(|x| x * x).sum::<f32>();
+				}
+			}
+			sums
+		};
+		let soft = energy(0.25);
+		let hard = energy(0.82);
+		assert!(hard[0] > soft[0] * 1.3, "{soft:?} {hard:?}");
+		assert!((0.75..1.33).contains(&(hard[1] / soft[1])), "{soft:?} {hard:?}");
+	}
+
+	#[test]
+	fn a_single_strike_reaches_the_rising_breath_then_clears() {
+		for rate in [44100, 48000, 96000, 192000] {
+			let attack = |velocity: f32| {
+				let (mut e, mut bulk) = engine();
+				e.init(core::ptr::null_mut(), &mut *bulk, rate, 1);
+				let mut c = NoteControls { pitch: 65.0, velocity, pressure_rate: velocity, gate: 1, starts: 1, ..NOTE_AT_REST };
+				let mut out = [0.0; BLOCK];
+				let mut energy = 0.0;
+				for block in 0..rate as usize / (10 * BLOCK) {
+					let t = (block * BLOCK) as f32 / rate as f32;
+					c.pressure = 0.07 + 0.34 * (t / 0.045).min(1.0);
+					e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+					c.pressure_rate = 0.0;
+					if t > 0.050 {
+						assert_eq!(e.vs[0].strike, 0.0);
+						assert!(e.vs[0].tn < 0.001);
+					}
+					energy += out.iter().map(|s| s * s).sum::<f32>();
+				}
+				energy
+			};
+			let (soft, hard) = (attack(0.21), attack(0.88));
+			assert!(hard > 1.4 * soft, "{rate} Hz: {soft}, {hard}");
+		}
+	}
+
+	#[test]
+	fn a_released_key_does_not_turn_a_soft_repeat_into_a_slur() {
+		let (mut e, mut bulk) = engine();
+		e.init(core::ptr::null_mut(), &mut *bulk, 48000, 1);
+		let mut c = NoteControls { pitch: 64.0, pressure: 0.04, pressure_rate: 0.85, gate: 1, starts: 1, ..NOTE_AT_REST };
+		let mut out = [0.0; BLOCK];
+		e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+		assert!(e.vs[0].strike > 0.2);
+		(c.gate, c.pressure, c.pressure_rate) = (0, 0.0, -0.3);
+		e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+		assert_eq!(e.vs[0].strike, 0.0);
+		let prior = e.vs[0].acc;
+		(c.gate, c.starts, c.pressure, c.pressure_rate) = (1, 2, 0.25, 0.0);
+		e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+		assert!(e.vs[0].acc <= prior);
 	}
 
 	/// the shake's envelope follows in the same time at every rate (the per-block steps given at

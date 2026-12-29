@@ -14,6 +14,8 @@
 //                   Controller 3 (Pitch 7.25, absolute); plus the
 //                   channel's pitch bend x the bend range (an MPE member channel) or the
 //                   instrument's bend (any other channel: +-2 semitones)
+//   per-note bend   Per-Note Pitch Bend adds an offset to that pitch (MIDI 2.0 only).
+//                   Registered Controller 0/7 sets its range in 7.25 semitones (default +-48).
 //   pressure        Poly Pressure (that note), Channel Pressure    the same / 127
 //                   (its channel's notes): u32 / (2^32 - 1) x the channel's sensor range
 //   pressure_rate   Assignable Per-Note Controller 1 (a sensor's   (the strike, below)
@@ -23,6 +25,7 @@
 //                   2 (a sensor's, bipolar x the sensor range), CC74 (bipolar), CC1
 //   sustain         CC64                                           CC64 / 127
 //   motion          Assignable Controllers 0x10 (accel_g: u32 x 4) and 0x14 .. 0x16 (spin, bipolar)
+//                   CC16 on channel 1 (MIDI 1.0 or 2.0): acceleration from 1.0 to 2.4 g
 //   sensor range    Assignable Controller 1 (unsigned 4.28: 1.0 = 0x10000000, 1 .. 16): the full
 //                   scale of the channel's pressures and of its sensor controllers (a controller
 //                   with headroom above MIDI's full pressure declares it, as MPE declares a bend range)
@@ -118,6 +121,7 @@ enum Opcode : uint8_t {
 	op_assignable_pnc = 0x1,
 	op_registered_controller = 0x2,
 	op_assignable_controller = 0x3,
+	op_per_note_pitch_bend = 0x6,
 	op_note_off = 0x8,
 	op_note_on = 0x9,
 	op_poly_pressure = 0xa,
@@ -250,7 +254,7 @@ private:
 		bool queued = false;
 		uint8_t pending = 0;
 		uint32_t age = 0;
-		float abs_pitch = 0, pitch = 69.0f, pres = 0, rate = 0, timbre = 0, velocity = 0, release = 0;
+		float abs_pitch = 0, note_bend = 0, pitch = 69.0f, pres = 0, rate = 0, timbre = 0, velocity = 0, release = 0;
 	};
 
 	[[nodiscard]] static float clampf(float x, float lo, float hi) { return x > hi ? hi : (x < lo ? lo : x); }
@@ -276,10 +280,11 @@ private:
 			if (slot_[s].channel == channel && slot_[s].key == key) return s;
 		return -1;
 	}
-	// a slot's pitch: its key, the instrument's bend and its channel's (or its own, absolute)
+	// A per-note bend offsets either the key with its channel bend or an absolute tuning.
 	[[nodiscard]] float pitch_of(int s) const {
 		const Slot& m = slot_[s];
-		return m.absolute ? m.abs_pitch + bend_ : m.key + bend_ + (member(m.channel) ? chan_bend_[m.channel] : 0.0f);
+		const float base = m.absolute ? m.abs_pitch + bend_ : m.key + bend_ + (member(m.channel) ? chan_bend_[m.channel] : 0.0f);
+		return base + m.note_bend;
 	}
 	void set_pitch(int s) {
 		slot_[s].pitch = pitch_of(s);
@@ -321,6 +326,8 @@ private:
 					if (channel == 0 && d2 <= 15) set_members(d2);
 					h.zone_configured(channel, d2);
 				}
+			} else if (d1 == 16 && channel == 0) {
+				h.set_accel(1.0f + 1.4f * ((float)d2 * (1.0f / 127.0f)));
 			} else if (d1 == 64) {
 				h.set_sustain((float)d2 * (1.0f / 127.0f));
 			}
@@ -338,7 +345,7 @@ private:
 			return;
 		}
 		const bool note_data = op == op_note_on || op == op_poly_pressure || op == op_channel_pressure || op == op_registered_pnc || op == op_assignable_pnc ||
-		    (op == op_pitch_bend && member(channel)) || (op == op_control_change && (d1 == 1 || d1 == 74));
+		    op == op_per_note_pitch_bend || (op == op_pitch_bend && member(channel)) || (op == op_control_change && (d1 == 1 || d1 == 74));
 		if (note_data) {
 			if (h.echoed(channel)) return;
 			switch (op) {
@@ -346,6 +353,14 @@ private:
 			case op_poly_pressure: pressure(channel, d1, unsigned32(w1, range_[channel])); break;
 			case op_channel_pressure: pressure(channel, -1, unsigned32(w1, range_[channel])); break;
 			case op_pitch_bend: bend(h, channel, bipolar32(w1)); break;
+			case op_per_note_pitch_bend: {
+				const int s = find(channel, d1);
+				if (s >= 0) {
+					slot_[s].note_bend = bipolar32(w1, note_bend_range_[channel]);
+					set_pitch(s);
+				}
+				break;
+			}
 			case op_registered_pnc:
 				if (d2 == RPNC_PITCH) { // Pitch 7.25: the note's absolute pitch
 					const int s = find(channel, d1);
@@ -387,6 +402,8 @@ private:
 			} else if (d1 == 0 && i7 == 6) {
 				if (channel == 0 && top <= 15) set_members(top);
 				h.zone_configured(channel, top);
+			} else if (d1 == 0 && i7 == 7) {
+				note_bend_range_[channel] = pitch725(w1);
 			}
 		} else if (op == op_assignable_controller && d1 == 0) {
 			if (i7 == ac_sensor_range) {
@@ -397,6 +414,8 @@ private:
 			} else if (i7 >= ac_spin && i7 < ac_spin + 3) {
 				h.set_spin(i7 - ac_spin, bipolar32(w1));
 			}
+		} else if (op == op_control_change && d1 == 16 && channel == 0) {
+			h.set_accel(1.0f + 1.4f * unsigned32(w1));
 		} else if (op == op_control_change && d1 == 64) {
 			h.set_sustain(unsigned32(w1));
 		} else if (op == op_pitch_bend) {
@@ -440,6 +459,7 @@ private:
 		m.key = (uint8_t)key;
 		m.age = ++age_;
 		m.absolute = false;
+		m.note_bend = 0.0f;
 		m.own_timbre = false;
 		m.sensor = false;
 		m.pressure = chan_pres_set_[channel]; // MPE: the pressure sent before the Note On
@@ -527,6 +547,7 @@ private:
 	int members_ = 15;
 	float bend_ = 0.0f;        // the instrument's bend (semitones)
 	float chan_bend_[16] = {}; // semitones, member channels
+	float note_bend_range_[16] = {48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48};
 	float chan_timbre_[16] = {};
 	float chan_pres_[16] = {};
 	bool chan_pres_set_[16] = {};

@@ -422,6 +422,33 @@ mod tests {
 	}
 
 	#[test]
+	fn motion_cc_is_global_on_channel_one_only() {
+		let mut m = pc(2);
+		send(&mut *m, &[&[0x91, 60, 88], &[0xb1, 74, 32], &[0xb0, 64, 127]]);
+		let n = m.voices()[0];
+		send(&mut *m, &[&[0xb1, 16, 127]]);
+		assert_eq!(m.globals().motion.accel_g, 1.0);
+		for value in 0..=127 {
+			send(&mut *m, &[&[0xb0, 16, value]]);
+			close(m.globals().motion.accel_g, 1.0 + 1.4 * value as f32 / 127.0);
+		}
+		assert!(m.ump(0x40b1_1000, 0));
+		m.step();
+		close(m.globals().motion.accel_g, 2.4);
+		assert!(m.ump(0x40b0_1000, 0x8000_0000));
+		m.step();
+		close(m.globals().motion.accel_g, 1.7);
+		assert!(m.ump(0x4030_0010, 0xc000_0000));
+		m.step();
+		close(m.globals().motion.accel_g, 3.0);
+		send(&mut *m, &[&[0xb0, 16, 0]]);
+		assert_eq!(m.globals().motion.accel_g, 1.0);
+		assert_eq!(m.globals().sustain, 1.0);
+		let after = m.voices()[0];
+		assert_eq!((after.pitch, after.timbre, after.pressure, after.starts), (n.pitch, n.timbre, n.pressure, n.starts));
+	}
+
+	#[test]
 	fn midi2_per_note_timbre_on_one_channel_which_cc74_then_leaves_alone() {
 		// Registered Per-Note Controller 74 (brightness), or a sensor's Assignable 2
 		let mut m = pc(4);

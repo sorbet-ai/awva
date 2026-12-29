@@ -19,6 +19,12 @@ These are `awva::NoteControls` (`dsp/include/awva/controls.h`).
 
 The instrument's controls (`awva::InstrumentControls`) are `sustain` (CC64, 0 .. 1) and, from a host with a motion sensor, `motion.accel_g` (the acceleration's magnitude in g, 1 at rest) and `motion.spin[3]` (the angular rate about each axis, -1 .. 1). Each engine page lists which of them the engine reads.
 
+## Motion without a sensor
+
+AWVA maps CC16 on channel 1 to the instrument's motion input. This mapping works with MIDI 1.0, MPE and MIDI 2.0. Turn the control up for trumpet flutter, wind growl or bow motion on instruments that use it. All active voices share this gesture. CC16 on other channels is ignored.
+
+Zero means rest (1 g). Full scale means 2.4 g. The most recent CC16 or MIDI 2.0 acceleration message sets the value, which persists across notes. Send zero after the gesture. A host with live motion data can also update the same input.
+
 ## From MPE
 
 The lower zone: member channels 2 .. 1 + members. An MCM (RPN 6 on channel 1) sets the number of members, at most 15; there are 15 at the start.
@@ -29,6 +35,7 @@ The lower zone: member channels 2 .. 1 + members. An MCM (RPN 6 on channel 1) se
 | the member channel's pitch bend × the bend range (RPN 0) | added to `pitch` |
 | channel pressure (or poly pressure) | `pressure` (a held note's pressure never drops to 0) |
 | CC74 | `timbre` |
+| CC16 on channel 1 | instrument motion, 0 .. 127 maps to 1 .. 2.4 g |
 | note off and its velocity | `release`, and `pressure_rate` < 0 |
 
 ## From plain MIDI 1.0
@@ -54,6 +61,7 @@ The same mapping, at MIDI 2.0's resolution:
 - **Pressures and controllers** are 32 bits; full scale is `pressure` = 1.0.
 - **Pitch bend and CC74** are bipolar by the specification: the centre 0x80000000 is exactly 0, and each side is scaled to its own end.
 - **Registered Per-Note Controller 3** (Pitch 7.25) sets a note's own absolute pitch.
+- **Per-Note Pitch Bend** (status `0x6`) offsets the held note's pitch, including any tuning from Controller 3. Send it after Note On. Each new note starts centered at `0x80000000`. AWVA defaults to ±48 semitones. Registered Controller 0/7 sets the range for subsequent bends on that channel in 7.25 fixed-point semitones, independently of the MPE range.
 - **Registered Per-Note Controller 74** sets a note's own `timbre`; the channel's CC74 then leaves that note alone.
 - **Registered Controllers** 0 and 6 are the bend range and the MCM; CC64 is `sustain`.
 - **Assignable Controllers 0x10 and 0x14 .. 0x16** are the motion: `motion.accel_g` (unsigned 32 x 4 g) and `motion.spin[0..2]` (bipolar).

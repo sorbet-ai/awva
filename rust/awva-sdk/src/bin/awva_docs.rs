@@ -54,9 +54,14 @@ const INPUTS: [(u32, &str, &str, &str); 8] = [
 		input::ACCEL,
 		"acceleration",
 		"`motion.accel_g`, the acceleration's magnitude in g (1 at rest)",
-		"a host's motion sensor (not from MIDI yet)",
+		"CC16 on channel 1, a host's motion sensor or MIDI 2.0 Assignable Controller 0x10",
 	),
-	(input::SPIN, "spin", "`motion.spin[3]`, the angular rate about each axis, -1 .. 1", "a host's gyroscope (not from MIDI yet)"),
+	(
+		input::SPIN,
+		"spin",
+		"`motion.spin[3]`, the angular rate about each axis, -1 .. 1",
+		"a host's gyroscope or AWVA MIDI 2.0 Assignable Controllers 0x14 to 0x16",
+	),
 ];
 
 /// printf's %g (6 digits), as the pages have always written numbers

@@ -8,7 +8,7 @@ use std::path::Path;
 
 use awva_component::abi::{NSC_BLOCK, NSC_PARAM_CONTINUOUS, NSC_PARAM_STEPS, NscParam};
 use awva_component::dsp::{INSTRUMENT_AT_REST, ParamDesc, ParamKind, ParamText, write_param};
-use awva_host::{Component, Instance, Offline, Render, Tap, TimedUmp, cstr, text};
+use awva_host::{Component, Instance, Offline, Render, Tap, TimedUmp, cstr, text, ump};
 use awva_sdk::engines::LINKED;
 
 const RATE: i32 = 48000;
@@ -209,13 +209,67 @@ fn glides_arrive_an_edit_after_a_preset_given_its_time_sounds_as_the_values_load
 /// blocks of an engine (its own samples) from MIDI 1.0 in UMP at frames
 fn play(c: Component, events: &[(u64, u32)], blocks: usize) -> Vec<f32> {
 	let ev: Vec<TimedUmp> = events.iter().map(|&(frame, w0)| TimedUmp { frame, w: [w0, 0, 0, 0] }).collect();
+	play_ump(c, &ev, blocks)
+}
+
+fn play_ump(c: Component, ev: &[TimedUmp], blocks: usize) -> Vec<f32> {
 	let how = Render { voices: VOICES, keep_denormals: true, tap: Tap::Engine, ..Render::default() };
-	let mut o = Offline::new(c, &how, &ev).expect("it plays");
+	let mut o = Offline::new(c, &how, ev).expect("it plays");
 	let (mut l, mut r) = (Vec::new(), Vec::new());
 	for _ in 0..blocks {
 		o.block(&mut l, &mut r);
 	}
 	l
+}
+
+#[test]
+fn master_motion_cc_reaches_the_same_flutter_as_the_sensor() {
+	let c = component(&awva_brass::awva_brass_full);
+	let render = |motion| {
+		let events = [
+			TimedUmp { frame: 0, w: ump::midi1(0x91, 65, 82) },
+			TimedUmp { frame: 9600, w: motion },
+			TimedUmp { frame: 28800, w: ump::midi1(0xb0, 16, 0) },
+		];
+		play_ump(c, &events, 48000 / NSC_BLOCK)
+	};
+	let clean = render(ump::midi1(0xb0, 16, 0));
+	let roll = render(ump::midi1(0xb0, 16, 127));
+	assert_eq!(clean, render(ump::midi1(0xb1, 16, 127)));
+	assert_eq!(roll, render(ump::control_change(0, 16, u32::MAX)));
+	assert_eq!(roll, render([0x4030_0010, 0xc000_0000, 0, 0]));
+	assert_eq!(roll[..9600], clean[..9600]);
+	let energy = |x: &[f32]| x.iter().map(|s| s * s).sum::<f32>();
+	assert!(energy(&roll[14400..28800]) < 0.92 * energy(&clean[14400..28800]));
+}
+
+/// A hard key strike with no breath must allow a swell from silence. Lifting fast
+/// shortens the ringing note, including when pressure drops to zero in the same block.
+#[test]
+fn trumpet_follows_breath_and_lift_on_mpe_and_midi2() {
+	let c = component(&awva_brass::awva_brass_full);
+	let energy = |x: &[f32]| x.iter().map(|s| s * s).sum::<f32>();
+	for midi2 in [false, true] {
+		let note = |no_breath: bool, fast: bool| {
+			let (on, breath, off) = if midi2 {
+				(ump::note_on(0, 62, u16::MAX), ump::poly_pressure(0, 62, 0), ump::note_off(0, 62, if fast { u16::MAX } else { 0 }))
+			} else {
+				(ump::midi1(0x91, 62, 127), ump::midi1(0xd1, 0, 0), ump::midi1(0x81, 62, if fast { 127 } else { 0 }))
+			};
+			let mut ev = vec![TimedUmp { frame: 0, w: on }];
+			if no_breath {
+				ev.push(TimedUmp { frame: 0, w: breath });
+			}
+			ev.push(TimedUmp { frame: 14400, w: off });
+			play_ump(c, &ev, 24000 / NSC_BLOCK)
+		};
+		let slow = note(false, false);
+		let fast = note(false, true);
+		assert!(slow[..14400] == fast[..14400]);
+		// Compare tails from 40 ms after release, and attacks over the first 100 ms.
+		assert!(energy(&fast[16320..]) < 0.25 * energy(&slow[16320..]), "fast lift, MIDI 2.0: {midi2}");
+		assert!(energy(&note(true, false)[..4800]) < 0.001 * energy(&slow[..4800]), "silent attack, MIDI 2.0: {midi2}");
+	}
 }
 
 #[test]

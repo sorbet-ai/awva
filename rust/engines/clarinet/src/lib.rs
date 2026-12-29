@@ -289,6 +289,8 @@ struct VoiceState {
 	pe: f32,
 	/// mouth pressure at the end of the last block
 	gam: f32,
+	/// Radiated level of the air column, independent of the reed threshold.
+	radiation: f32,
 	// register hole: its flow, the last incoming sum, its openness (0 shut, 1 open) and target
 	q: f32,
 	aprev: f32,
@@ -299,6 +301,7 @@ struct VoiceState {
 	l2: f32,
 	ls: f32,
 	rprev: f32,
+	uprev: f32,
 	/// section B round trip (samples): this block's target, the last block's
 	db: f32,
 	dbp: f32,
@@ -373,6 +376,7 @@ const VOICE_ZERO: VoiceState = VoiceState {
 	x2: 0.0,
 	pe: 0.0,
 	gam: 0.0,
+	radiation: 0.0,
 	q: 0.0,
 	aprev: 0.0,
 	hole: 0.0,
@@ -381,6 +385,7 @@ const VOICE_ZERO: VoiceState = VoiceState {
 	l2: 0.0,
 	ls: 0.0,
 	rprev: 0.0,
+	uprev: 0.0,
 	db: 0.0,
 	dbp: 0.0,
 	nbu: 0,
@@ -631,6 +636,7 @@ fn reset_voice(s: &mut VoiceState, l: Option<Lines>) {
 	s.x2 = 0.0;
 	s.pe = 0.0;
 	s.gam = 0.0;
+	s.radiation = 0.0;
 	s.q = 0.0;
 	s.aprev = 0.0;
 	s.hole = 0.0;
@@ -639,6 +645,7 @@ fn reset_voice(s: &mut VoiceState, l: Option<Lines>) {
 	s.l2 = 0.0;
 	s.ls = 0.0;
 	s.rprev = 0.0;
+	s.uprev = 0.0;
 	s.db = 100.0;
 	s.dbp = 100.0;
 	s.nbu = 50;
@@ -774,15 +781,18 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 	// (a released note's rate is never positive: NoteControls; negative values set the release speed)
 	let pressure_rate = clampr(cc.pressure_rate, -1.0, 1.0);
 	let vp1 = rmax(pressure_rate - 0.02, 0.0);
-	let vplev = rmin(rmax(pp[TONGUE], 0.0) * vp1 / (0.4 + vp1), 1.0);
-	let vnlev = rmin(rmax(pp[TONGUE_NOISE], 0.0) * vp1 / (0.4 + vp1), 1.0);
+	// Gradual tongue motion at a light strike, a quicker opening with a
+	// stronger accent as the player increases attack velocity.
+	let strike = vp1 / (0.43 + vp1);
+	let vplev = rmin(rmax(pp[TONGUE], 0.0) * strike, 1.0);
+	let vnlev = rmin(rmax(pp[TONGUE_NOISE], 0.0) * strike, 1.0);
 	let low = e.low;
 	// a slur changes the fingering over GLIDE_S (NoteGlide: at once, the reed slaps shut once)
 	let mut note = clampr(s.glide.next(cc.pitch, pres > 0.0, e.glide_n), 0.0, 132.0);
 	while note > low + 46.0 {
 		note -= 12.0;
 	}
-	while note < 30.0 {
+	while note < 28.0 {
 		note += 12.0; // (the delay lines' longest bore)
 	}
 	let held = pres > 0.0;
@@ -817,6 +827,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 		s.vneg = 0.0;
 	}
 	if start {
+		s.radiation = 0.0;
 		s.x1 = 0.0;
 		s.x2 = 0.0;
 		s.pe = 0.0;
@@ -858,7 +869,8 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 	s.jn = clampr(s.jn, -4.0, 4.0);
 	e.st.drift.tick(&mut s.dr, block_noise(&mut s.rng));
 	s.dr = clampr(s.dr, -4.0, 4.0);
-	let wob = 1.0 + clampr(pp[WANDER], 0.0, 0.2) * (0.4 * s.jn + 0.8 * s.dr);
+	let wander = clampr(pp[WANDER], 0.0, 0.2);
+	let wob = 1.0 + wander * (0.4 * s.jn + 0.8 * s.dr);
 
 	// the fingering: register by the note re the lowest (the register is kept through bends)
 	if new_note {
@@ -871,14 +883,20 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 		s.trim = 0.0;
 		s.tlast = -1e4;
 	}
-	let cents = pp[TUNE] + pp[EMB_BEND] * tmb;
+	// The jaw follows the breath slowly. Only the player's timbre input
+	// gets the full embouchure bend, even on a very unsettled breath.
+	let jaw = wander * s.dr;
+	let cents = pp[TUNE] + pp[EMB_BEND] * tmb + 10.0 * jaw;
 	let fnote = rmin(note_freq(note) * math::fastpow2(cents * (1.0 / 1200.0)), 0.2 * e.sr); // the note played
 	let f0 = rmin(fnote * math::fastpow2(s.trim * (1.0 / 1200.0)), 0.2 * e.sr); // the bore's aim
 	let w0 = 2.0 * PI * f0 * e.dt;
 	let oct = (note - low - 12.0) * (1.0 / 12.0);
 	// the embouchure: forward firms the lip, the opening H x e (zeta ~ sqrt(H), p_M ~ H)
-	let eo = math::fastpow2(-clampr(pp[EMB], -2.0, 2.0) * tmb);
-	let zeta = clampr(pp[ZETA] * math::fastpow2(pp[ZETA_REG] * oct), 0.02, 2.0) * math::sqrt(eo);
+	let firmness = clampr(pp[EMB], -2.0, 2.0) * clampr(tmb + jaw, -1.0, 1.0);
+	let eo = math::fastpow2(-firmness);
+	// Extend the lowest fingering with its reed opening. Extrapolating the
+	// register law below the bell can close the reed before it speaks.
+	let zeta = clampr(pp[ZETA] * math::fastpow2(pp[ZETA_REG] * rmax(oct, -1.0)), 0.02, 2.0) * math::sqrt(eo);
 	// reed: a two-pole resonator of unit static gain, driven by the last sample's pressure
 	let (ra1, ra2, rb0, hr) = {
 		let wr = 2.0 * PI * clampr(pp[REED_HZ], 300.0, 0.3 * e.sr) * e.dt;
@@ -896,10 +914,20 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 	// the lattice cutoff (a two-pole) and the walls (a one-pole fitted to exp(-alpha(f) L) at f0
 	// and 6 f0, alpha ~ sqrt(f) / r): the round trip D of the fingering
 	let t0 = math::tan(rmin(0.5 * w0, 1.3));
-	let gs = math::tan(e.pi_sr * clampr(pp[LAT_HZ], 100.0, 0.4 * e.sr));
+	// Model the jaw's change in colour in the reflection too, so the length
+	// solver compensates for its phase and each finger can have its own tilt.
+	let gs = math::tan(e.pi_sr * clampr(pp[LAT_HZ] / eo, 100.0, 0.4 * e.sr));
 	let lq = clampr(pp[LAT_Q], 0.3, 0.7071);
 	let lc = svf_from_g(gs, lq);
-	let dfing = s.mode as f32 * 0.5 * e.sr / f0; // the fingering's round trip (samples)
+	// A wide slide can take the vented third resonance outside its
+	// stable range. Fold out a full period of round trip and follow the
+	// same pitch on the shorter tube until the next fingering. Keep the
+	// register, tracking trim and tongue state of the held note.
+	let vented = s.mode == 3 && (new_note || s.hole_t > 0.0);
+	let fold = vented && (note - low < 16.0 || note - low > clampr(pp[ALT_REL], 19.0, 40.0) + 2.0);
+	let open = vented && !fold;
+	let bore_retune = bore_retune || fold;
+	let dfing = (if open { 3.0 } else { 1.0 }) * 0.5 * e.sr / f0; // the fingering's round trip (samples)
 	let (g0, gl_k) = {
 		let lrt = dfing * e.dt * C0; // metres
 		let kw = rmax(pp[WALL], 0.0) * 2.96e-5 / (clampr(pp[BORE_R], 2.0, 30.0) * 0.001) * lrt;
@@ -920,9 +948,12 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 		let rend = cmul(cinv(cx(1.0, wl)), cinv(cx(1.0 - ws * ws, ws / lq)));
 		let rend = cx(-g0 * rend.re, -g0 * rend.im);
 		// register hole: open in the clarion and above
-		s.hole_t = if s.mode > 1 { 1.0 } else { 0.0 };
-		if new_note {
+		s.hole_t = if open { 1.0 } else { 0.0 };
+		if new_note || fold {
 			s.hole = s.hole_t;
+			if fold {
+				s.q = 0.0;
+			}
 		}
 		let tau = clampr(pp[REG_TAU], 0.05, 20.0) * 0.001;
 		let ww = 2.0 * e.sr * t0; // warped
@@ -934,6 +965,12 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 		let deff = dfing + atan2s(-b.rend.im, -b.rend.re) / w0; // (arg of the positive reflection)
 		if bore_retune {
 			s.da = clampr(pp[REG_POS] / C0 * e.sr + 0.5, 2.0, (ALEN - 2) as f32) as i32;
+			// With the vent shut the split is acoustically transparent. Use
+			// spare delay in A for long bass fingerings at high sample rates.
+			if !open {
+				let need = 0.5 * deff - (BLEN - 4) as f32 + 2.0;
+				s.da = clampr(need, s.da as f32, (ALEN - 2) as f32) as i32;
+			}
 			// a short fingering: section A as long as it can be (the hole's place matters only open)
 			let amax = (0.5 * (deff - 4.0)) as i32;
 			if s.da > amax {
@@ -973,7 +1010,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 		// section B can't get any shorter, section A gives it samples back (else the bore stays too
 		// long, flat, with the ear's trim at its end)
 		let mut g = 0;
-		while g < 16 && s.mode == 1 && db <= lim_lo + 1e-3 && s.da > 1 {
+		while g < 16 && !open && db <= lim_lo + 1e-3 && s.da > 1 {
 			s.da -= 1;
 			b.da2 = 2.0 * s.da as f32;
 			db += 2.0;
@@ -987,6 +1024,16 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 		if bore_retune {
 			s.dbp = db;
 			s.nbu = (0.5 * db) as i32;
+		} else {
+			// A series of small moves can exhaust either end of the fractional
+			// delay. Move the junction just far enough to keep the full round
+			// trip playable without restarting the reed or changing register.
+			let down = db - s.nbu as f32;
+			if down < 2.0 {
+				s.nbu = (db - 2.0) as i32;
+			} else if down > lim_hi {
+				s.nbu = lim_hi as i32 - (2.0 * lim_hi - db) as i32;
+			}
 		}
 		// the threshold: zeta (3 gamma - 1) / (2 sqrt(gamma)) = 1 / Zp (the quasi-static reed)
 		let mag = rmin(math::sqrt(gin.re * gin.re + gin.im * gin.im), 0.995);
@@ -1008,7 +1055,8 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 	if pressure_rate > 0.1 {
 		s.vneg = 0.0;
 	}
-	if held && pressure_rate < 0.0 {
+	// MIDI sends the release velocity with pressure already at zero.
+	if pressure_rate < 0.0 {
 		s.vneg = rmax(s.vneg, -pressure_rate);
 	}
 	let ped = clampr(e.sustain, 0.0, 1.0);
@@ -1042,11 +1090,24 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 			// breath -> mouth pressure (amp^p_curve: math::fastpow2(p_curve log2 amp) without libm)
 			let a = rmin(amp + accf, 1.5);
 			let ap = if pcv != 1.0 && a > 1e-6 { math::fastpow2(pcv * log2s(a)) } else { a };
-			bf.gmc[k] = clampr(bg * (g_lo + (g_hi - g_lo) * ap) * wob / eo, 0.0, 1.6);
+			// The player compensates for the changed threshold as the jaw moves.
+			// Scale the extra push, leaving a dark tongued note enough air to start.
+			let drive = g_lo + (g_hi - g_lo) * ap / eo;
+			// A soft attack can spend the whole note just at threshold, especially
+			// with the register vent open. Supply an initial push, then let the
+			// reed's oscillation take over. Follow the smoothed breath into release.
+			let air = clampr((a - 0.006) * 32.0, 0.0, 1.0);
+			let attack = if open { 0.20 } else { 0.15 - 0.10 * clampr(oct, -1.0, 0.25) };
+			let floor = s.gth + attack * (1.0 - 0.62 * sp);
+			let drive = drive + air * rmax(floor - drive, 0.0);
+			bf.gmc[k] = clampr(bg * drive * wob, 0.0, 1.6);
 			bf.gtc[k] = gt;
 			// the "t" and the turbulence before and after the reed speaks
 			bf.tnc[k] = pp[T_NOISE] * tn * tn * (1.0 - tg * sp);
-			bf.brc[k] = br * (bpre + (1.0 - bpre) * sp);
+			// As the player runs out of air the reed stops oscillating, but the
+			// model still supplies threshold pressure. Taper the unvoiced hiss.
+			let supply = rmin(0.22 + 5.0 * a, 1.0);
+			bf.brc[k] = br * (bpre * supply + (1.0 - bpre * supply) * sp);
 		}
 		s.lv1 = lv1;
 		s.lv2 = lv2;
@@ -1080,9 +1141,40 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 	let lay = clampr(pp[LAY], 0.0, 20.0);
 	let tf = clampr(pp[TONGUE_F], 0.0, 5.0);
 	let gain = clampr(pp[GAIN], 0.0, 100.0) * eo;
+	// Some of the asymmetric reed flow is audible directly through the
+	// mouthpiece. The edge comes forward with firmer embouchure and in the
+	// upper register. Keep it out of the loop that sets the pitch.
+	let edge = clampr(0.65 + 0.56 * oct + 1.15 * firmness + 0.52 * s.acc, 0.0, 1.35);
+	// The oscillating reed can hold nearly the same amplitude down to its
+	// threshold, then collapse abruptly. Let the flow shape the radiated
+	// level as well, without starving the feedback loop on soft attacks.
+	let support = rmin(s.amp + s.accf, 1.0);
+	let target = rmin(0.22 + 1.22 * support, 0.98) * (1.0 + 0.20 * s.acc);
+	// Differentiation at the bell favours the high fingerings. Ease the jump
+	// into altissimo on a very soft breath and keep the long tube audible.
+	let quiet = clampr((0.28 - support) * 5.0, 0.0, 1.0);
+	let target = target * (1.0 - quiet * clampr(0.35 * oct, -0.4, 0.37));
+	// At zero aftertouch MIDI holds one pressure step to keep the key down.
+	// Fade the radiated air over the last two steps of smoothed pressure.
+	// Keep the bore ringing internally so a new breath needs no strike.
+	let scaled = |p: f32| p * (pp[PC_A] + p * pp[PC_B]);
+	let minimum = scaled(1.0 / 127.0);
+	let faint = clampr((support - minimum) / rmax(scaled(3.0 / 127.0) - minimum, 1e-6), 0.0, 1.0);
+	let target = target * faint;
+	let mut radiation = if fold { 0.0 } else { s.radiation };
+	let mut uprev = s.uprev;
+	// The vent closing moves the reflection by about half a cycle.
+	// Let that wave settle before bringing the bell back up.
+	let target = if s.mode == 3 && !open { rmin(target, radiation + 160.0 * BLOCK as f32 * e.dt) } else { target };
+	let step = (target - radiation) / BLOCK as f32;
+	s.radiation = target;
 	let mut peak = 0.0f32;
 	// pitch tracker: mouthpiece pressure low-passed (~1.3 f), DC removed, upward zero crossings
 	let a_lp = clampr(2.0 * PI * 1.3 * fnote * e.dt, 0.001, 0.9);
+	// On the folded bass tube the third harmonic can cross zero twice
+	// more in each cycle. Reject those short intervals before they replace
+	// the last good crossing and leave the bend's tuning trim stuck.
+	let min_period = if s.mode == 3 && !open && low == INSTRUMENT_LOW[1] { 0.78 * e.sr / fnote } else { 0.0 };
 	let (mut xlp, mut xhp, mut xprev, mut tlast, mut pprev) = (s.xlp, s.xhp, s.xprev, s.tlast - BLOCK as f32, s.pprev);
 	let mut ncross = 0;
 	let mut per_sum = 0.0f32;
@@ -1118,7 +1210,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 			xhp += k_xhp * (xlp - xhp);
 			{
 				let xc = xlp - xhp;
-				if xprev < 0.0 && xc >= 0.0 {
+				if xprev < 0.0 && xc >= 0.0 && (k * CTRL + j) as f32 - tlast >= min_period {
 					let tc = (k * CTRL + j) as f32 - xc / (xc - xprev);
 					if tlast > -4000.0 {
 						let per = tc - tlast;
@@ -1169,7 +1261,11 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 			w = w.wrapping_add(1) & BMASK;
 			// radiation: the flow through the open end, differentiated
 			let rad = inc - refl;
-			let y = (rad - rprev) * gain;
+			radiation += step;
+			// Differentiate each path before mixing so moving the embouchure
+			// cannot turn the steady part of the air flow into a click.
+			let y = (rad - rprev - edge * (u - uprev)) * gain * radiation;
+			uprev = u;
 			rprev = rad;
 			*o = y;
 			peak = rmax(peak, y.abs());
@@ -1184,6 +1280,7 @@ fn process_voice(s: &mut VoiceState, cc: &NoteControls, e: &Ctx, l: Lines, bf: &
 	s.l2 = l2;
 	s.ls = lsv;
 	s.rprev = rprev;
+	s.uprev = uprev;
 	s.gam = gam;
 	s.w = w;
 	s.nrng = nr;
@@ -1527,6 +1624,227 @@ mod tests {
 		for rate in [11025, 22050, 44100, 96000, 192000] {
 			let t = tau(rate);
 			assert!((t / t48 - 1.0).abs() < 0.02, "{rate} Hz: {t} s against {t48} s");
+		}
+	}
+
+	#[test]
+	fn low_e_keeps_its_full_bore_at_high_rates() {
+		// SAFETY: the engine and its delay lines allow zero initialization.
+		let mut e: std::boxed::Box<Clarinet> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		for rate in [48000, 96000, 192000] {
+			e.init(core::ptr::null_mut(), &mut *bulk, rate, 1);
+			for preset in 0..NUM_PRESETS as i32 {
+				e.set_preset(preset);
+				let c = NoteControls { pitch: 28.0, pressure: 0.8, gate: 1, starts: 1, ..NOTE_AT_REST };
+				let mut out = [0.0; BLOCK];
+				let mut samples = std::vec::Vec::new();
+				for block in 0..rate as usize / (2 * BLOCK) {
+					e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+					if block * BLOCK > rate as usize / 4 {
+						samples.extend_from_slice(&out);
+					}
+				}
+				// The round-trip delay omits the phase of the reed and filters.
+				// Compare the actual waveform one period and half a period apart.
+				let period = (rate as f32 / 41.203 + 0.5) as usize;
+				let error = |lag| samples.iter().zip(&samples[lag..]).map(|(a, b)| (a - b) * (a - b)).sum::<f32>();
+				let (full, half) = (error(period), error(period / 2));
+				assert!(full < 0.4 * half, "{preset} at {rate}: {full} vs {half}");
+			}
+		}
+	}
+
+	#[test]
+	fn connected_steps_keep_the_bore_in_tune() {
+		// SAFETY: zero is a valid initial value for the engine and its delay lines.
+		let mut e: std::boxed::Box<Clarinet> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		for rate in [44100, 48000, 96000, 192000] {
+			e.init(core::ptr::null_mut(), &mut *bulk, rate, 1);
+			for preset in 0..NUM_PRESETS as i32 {
+				e.set_preset(preset);
+				e.reset();
+				let mut out = [0.0; BLOCK];
+				// One breath. Each individual move is small enough that the
+				// solver follows it without reconstructing the delay lines.
+				for step in [0, 2, 5, 8, 11, 12, 15, 19, 17, 12, 7, 0] {
+					let pitch = e.low_note + 8.0 + step as f32;
+					let c = NoteControls { pitch, pressure: 0.57, gate: 1, starts: 1, ..NOTE_AT_REST };
+					let mut samples = std::vec::Vec::new();
+					for block in 0..rate as usize / (3 * BLOCK) {
+						e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+						if block * BLOCK > rate as usize / 5 {
+							samples.extend_from_slice(&out);
+						}
+					}
+					let period = (rate as f32 / note_freq(pitch) + 0.5) as usize;
+					let error = |lag| samples.iter().zip(&samples[lag..]).map(|(a, b)| (a - b) * (a - b)).sum::<f32>();
+					assert!(error(period) < 0.2 * error(period / 2), "preset {preset}, {rate} Hz, note {pitch}");
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn clarion_bends_keep_the_note_and_speak_past_the_break() {
+		// SAFETY: zero is a valid initial value for the engine and its delay lines.
+		let mut e: std::boxed::Box<Clarinet> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		for rate in [24000, 44100, 48000, 96000, 192000] {
+			e.init(core::ptr::null_mut(), &mut *bulk, rate, 1);
+			for preset in 0..NUM_PRESETS as i32 {
+				e.set_preset(preset);
+				for direction in [-1.0, 1.0] {
+					e.reset();
+					let base = e.low_note + 20.0;
+					let mut c = NoteControls { pitch: base, pressure: 0.55, starts: 1, gate: 1, ..NOTE_AT_REST };
+					let mut out = [0.0; BLOCK];
+					for (i, offset) in [0.0, 2.0, 12.0, 0.0].into_iter().enumerate() {
+						let from = c.pitch;
+						let pitch = base + direction * offset;
+						let mut samples = std::vec::Vec::new();
+						for j in 0..rate as usize / (3 * BLOCK) {
+							let t = (j * BLOCK) as f32 / rate as f32;
+							c.pitch = from + (pitch - from) * rmin(t * 10.0, 1.0);
+							e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+							if t >= 0.2 {
+								samples.extend_from_slice(&out);
+							}
+						}
+						assert_eq!(e.vs[0].mode, 3);
+						assert_eq!(e.vs[0].hole_t > 0.0, i < 2);
+						let period = (rate as f32 / note_freq(pitch) + 0.5) as usize;
+						let error = |lag| samples.iter().zip(&samples[lag..]).map(|(a, b)| (a - b) * (a - b)).sum::<f32>();
+						let energy = samples.iter().map(|x| x * x).sum::<f32>() / samples.len() as f32;
+						assert!(energy > 1e-6 && error(period) < 0.2 * error(period / 2), "preset {preset}, {rate} Hz, note {pitch}");
+					}
+					c.starts += 1;
+					e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+					assert_eq!(e.vs[0].hole_t, 1.0);
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn bass_tracks_the_fundamental_after_a_downward_fold() {
+		// SAFETY: zero is a valid initial value for the engine and its delay lines.
+		let mut e: std::boxed::Box<Clarinet> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		for rate in [44100, 48000, 96000] {
+			e.init(core::ptr::null_mut(), &mut *bulk, rate, 1);
+			let mut values = FACTORY[1];
+			// Raise the lattice cutoff to admit a stronger third harmonic.
+			values[LAT_HZ] = 1190.0;
+			e.load_params(&values, -1);
+			for speed in [0.044, 0.096] {
+				e.reset();
+				let mut c = NoteControls { pitch: 54.0, pressure: 0.55, starts: 1, gate: 1, ..NOTE_AT_REST };
+				let mut out = [0.0; BLOCK];
+				for i in 0..rate as usize / BLOCK {
+					let t = (i * BLOCK) as f32 / rate as f32;
+					c.pitch = 54.0 - 12.0 * clampr((t - 0.32) / speed, 0.0, 1.0);
+					e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+				}
+				let s = &e.vs[0];
+				let period = rate as f32 / note_freq(c.pitch);
+				assert_eq!(s.mode, 3);
+				assert!(
+					s.tcl > -2.0 * period && (s.pprev / period - 1.0).abs() < 0.02,
+					"lost the fundamental after {speed} s descent at {rate} Hz"
+				);
+			}
+		}
+	}
+
+	#[test]
+	fn soft_attacks_speak_in_both_registers() {
+		// SAFETY: zero is a valid initial value for the engine and its delay lines.
+		let mut e: std::boxed::Box<Clarinet> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		for rate in [44100, 48000, 96000, 192000] {
+			e.init(core::ptr::null_mut(), &mut *bulk, rate, 1);
+			for preset in 0..NUM_PRESETS as i32 {
+				e.set_preset(preset);
+				for step in [1, 9, 19, 21, 23] {
+					e.reset();
+					let pitch = e.low_note + step as f32;
+					let mut c =
+						NoteControls { pitch, pressure: 0.16, pressure_rate: 0.15, timbre: -0.25, starts: 1, gate: 1, ..NOTE_AT_REST };
+					let mut samples = std::vec::Vec::new();
+					let mut out = [0.0; BLOCK];
+					for block in 0..rate as usize / (5 * BLOCK) {
+						e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+						c.pressure_rate = 0.0;
+						if block * BLOCK >= rate as usize / 10 {
+							samples.extend_from_slice(&out);
+						}
+					}
+					// In the second 100 ms, listen for a pitched tone above the air noise.
+					let period = (rate as f32 / note_freq(pitch) + 0.5) as usize;
+					let error = |lag| samples.iter().zip(&samples[lag..]).map(|(a, b)| (a - b) * (a - b)).sum::<f32>();
+					let energy = samples.iter().map(|x| x * x).sum::<f32>() / samples.len() as f32;
+					assert!(
+						energy > 1e-6 && error(period) < 0.65 * error(period / 2),
+						"preset {preset}, {rate} Hz, note {pitch}, energy {energy}"
+					);
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn a_held_note_can_fall_quiet_and_return_without_a_strike() {
+		// SAFETY: zero is a valid initial value for the engine and its delay lines.
+		let mut e: std::boxed::Box<Clarinet> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		e.init(core::ptr::null_mut(), &mut *bulk, 48000, 1);
+		for preset in 0..NUM_PRESETS as i32 {
+			e.set_preset(preset);
+			e.reset();
+			let mut c = NoteControls { pitch: e.low_note + 11.0, starts: 1, gate: 1, ..NOTE_AT_REST };
+			let mut level = |pressure| {
+				c.pressure = pressure;
+				let mut sum = 0.0;
+				let mut out = [0.0; BLOCK];
+				for block in 0..900 {
+					e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+					if block >= 750 {
+						sum += out.iter().map(|x| x * x).sum::<f32>();
+					}
+				}
+				sum / (150 * BLOCK) as f32
+			};
+			let before = level(0.35);
+			let quiet = level(1.0 / 127.0);
+			let after = level(0.35);
+			assert!(quiet < 1e-9 && after > 0.1 * before && before > 1e-6, "preset {preset}: {before}, {quiet}, {after}");
+		}
+	}
+
+	#[test]
+	fn dark_short_notes_speak_and_note_off_sets_release_speed() {
+		// SAFETY: zero is a valid initial value for the engine and its delay lines.
+		let mut e: std::boxed::Box<Clarinet> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		e.init(core::ptr::null_mut(), &mut *bulk, 48000, 1);
+		let mut out = [0.0f32; BLOCK];
+		for pitch in [57.0, 69.0, 76.0] {
+			e.reset();
+			let mut c = NoteControls { pitch, pressure: 0.64, pressure_rate: 0.6, timbre: -0.87, gate: 1, starts: 1, ..NOTE_AT_REST };
+			let mut energy = 0.0;
+			for i in 0..270 {
+				e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+				c.pressure_rate = 0.0;
+				if i >= 150 {
+					energy += out.iter().map(|x| x * x).sum::<f32>();
+				}
+			}
+			assert!(energy / (120 * BLOCK) as f32 > 0.0001, "note {pitch}: {energy}");
+			(c.gate, c.pressure, c.pressure_rate) = (0, 0.0, -0.85);
+			e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+			assert_eq!(e.vs[0].vneg, 0.85);
 		}
 	}
 

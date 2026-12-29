@@ -37,7 +37,7 @@
 //! Pizzicato (preset / "pizz" parameter): no bow; a strike (or a new note) plucks the string with
 //! a half-sine velocity pulse at the bow position, the held string rings, a release damps it.
 //!
-//! Body: tone shelf (pressure, bow position) and a parallel bank of 5 resonators at violin body
+//! Body: tone shelf (pressure, bow position) and a parallel bank of 7 resonators at violin body
 //! modes scaled by the instrument size, plus a direct path. Section: two more "players" for the
 //! whole engine, read from a short delay of the mix with slow independent delay modulation.
 //!
@@ -76,7 +76,7 @@ const BRIDGE_LEN: usize = delay_len(BRIDGE48);
 const NECK_MASK: u32 = NECK_LEN as u32 - 1;
 const BRIDGE_MASK: u32 = BRIDGE_LEN as u32 - 1;
 /// body modes
-const NB: usize = 5;
+const NB: usize = 7;
 /// section delay (42 ms)
 const ENS48: usize = 2048;
 const ENS_LEN: usize = delay_len(ENS48);
@@ -297,6 +297,60 @@ const ONSET_EASE: f32 = 0.45;
 /// ... fading out towards the fingerboard (x (bq - 1))
 const ONSET_TASTO: f32 = 2.5;
 
+/// Let an actual finger vibrato take over from the automatic one. Measure
+/// half cycles on the input pitch (before the model's own pitch changes).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FingerVibrato {
+	turn: f32,
+	peak: f32,
+	elapsed: f32,
+	prev: f32,
+	target: f32,
+	mix: f32,
+}
+
+impl FingerVibrato {
+	const ZERO: Self = Self { turn: 0.0, peak: 0.0, elapsed: 0.0, prev: 0.0, target: 0.0, mix: 0.0 };
+
+	fn follow(&mut self, pitch: f32, dt: f32, start: bool, ensemble: f32) -> f32 {
+		if start {
+			// The initial approach to the note is not a complete stroke.
+			*self = Self { turn: pitch, peak: pitch, elapsed: 1.0, ..Self::ZERO };
+		}
+		self.elapsed = fmin(self.elapsed + dt, 1.0);
+		let rising = self.peak >= self.turn;
+		let back = if rising { self.peak - pitch } else { pitch - self.peak };
+		if back < 0.0 {
+			self.peak = pitch;
+		} else if back > 0.04 {
+			// Ignore single scoops, wide shifts and sensor jitter. Require
+			// two consecutive strokes in the 3–10 Hz region.
+			let span = (self.peak - self.turn).abs();
+			let valid = (0.045..=0.175).contains(&self.elapsed) && span < 0.85;
+			let amount = if valid { clampf((span - 0.22) * 6.25, 0.0, 1.0) } else { 0.0 };
+			self.target = fmin(self.prev, amount);
+			self.prev = amount;
+			self.turn = self.peak;
+			self.peak = pitch;
+			self.elapsed = 0.0;
+		}
+		if self.elapsed > 0.175 {
+			self.target = 0.0;
+			self.prev = 0.0;
+		}
+		// Yield promptly, then restore the running LFO more gradually.
+		let rate = if self.target > self.mix { 22.0 } else { 4.5 };
+		self.mix += fmin(1.0, rate * dt) * (self.target - self.mix);
+		if self.mix < 1e-6 {
+			self.mix = 0.0;
+		}
+		// A section keeps its own movement. Crossfade as the extra players
+		// join, preserving the original section motion from half level up.
+		1.0 - self.mix * clampf(1.0 - 2.0 * ensemble, 0.0, 1.0)
+	}
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct VoiceState {
@@ -304,6 +358,10 @@ struct VoiceState {
 	/// its string lines hold zeros (clear_lines): false from silence (reset_voice) until they are
 	/// cleared, a voice a block in the background (Bowed::process) or at once when it plays
 	clean: bool,
+	/// Blocks since the stroke started, saturating once the bridge history is full.
+	plate_blocks: u8,
+	/// Propagation time of one nominal millisecond in sixteenths of a sample.
+	plate_time: u16,
 	quiet: i32,
 	/// bow state: slipping (1) or sticking (0)
 	slip: i32,
@@ -312,7 +370,8 @@ struct VoiceState {
 	/// pluck pulse samples left
 	pzn: i32,
 	/// this note started from a seeded string
-	seeded: i32,
+	seeded: bool,
+	up_bow: bool,
 	/// adaptive tuning correction, fraction of the period
 	corr: f32,
 	/// DC reflection of the bridge
@@ -338,8 +397,16 @@ struct VoiceState {
 	by: f32,
 	/// seconds since the note started (vibrato delay)
 	age: f32,
+	/// Build-up of bow speed after the hair meets the string.
+	contact: f32,
+	/// Low-passed scrape of the bow hair against the string.
+	scrape: f32,
+	/// Smoothed attenuation of an unusually strong body resonance.
+	trim: f32,
+	trim_target: f32,
 	/// vibrato phase 0..1
 	vib_ph: f32,
+	finger: FingerVibrato,
 	/// per-sample ramped values at the end of the previous block
 	vb: f32,
 	ds: f32,
@@ -381,11 +448,14 @@ struct VoiceState {
 const VOICE_ZERO: VoiceState = VoiceState {
 	active: 0,
 	clean: false,
+	plate_blocks: 0,
+	plate_time: 0,
 	quiet: 0,
 	slip: 0,
 	cnt: 0,
 	pzn: 0,
-	seeded: 0,
+	seeded: false,
+	up_bow: false,
 	corr: 0.0,
 	dcr: 0.0,
 	w: 0,
@@ -400,7 +470,12 @@ const VOICE_ZERO: VoiceState = VoiceState {
 	lift: 0.0,
 	by: 0.0,
 	age: 0.0,
+	contact: 0.0,
+	scrape: 0.0,
+	trim: 0.0,
+	trim_target: 0.0,
 	vib_ph: 0.0,
+	finger: FingerVibrato::ZERO,
 	vb: 0.0,
 	ds: 0.0,
 	cw: 0.0,
@@ -443,6 +518,7 @@ pub struct Bowed {
 	vc: [NoteControls; MAX_VOICES],
 	nvoices: usize,
 	preset: i32,
+	next_up: bool,
 	/// the host's (init)
 	stream: *mut StreamMemory,
 	bulk: *mut BulkMemory,
@@ -530,9 +606,46 @@ fn bad(x: f32, lim: f32) -> bool {
 }
 
 /// body modes of a violin: frequency (Hz), Q, gain; the last one is the bridge hill
-const MODE_F: [f32; NB] = [275.0, 460.0, 565.0, 1150.0, 2700.0];
-const MODE_Q: [f32; NB] = [12.0, 16.0, 14.0, 6.0, 1.8];
-const MODE_G: [f32; NB] = [0.8, 1.0, 0.9, 0.55, 1.0];
+const MODE_F: [f32; NB] = [275.0, 460.0, 565.0, 1150.0, 835.0, 1660.0, 2700.0];
+const MODE_Q: [f32; NB] = [12.0, 16.0, 14.0, 6.0, 26.0, 23.0, 1.8];
+const MODE_G: [f32; NB] = [0.8, 1.0, 0.9, 0.55, 0.0, 0.0, 1.0];
+/// With broader damping, trade some low resonance for two out-of-phase plate modes.
+const MODE_BROAD: [f32; NB] = [-0.75, -0.7, -0.75, 0.32, -2.8, -2.45, 0.0];
+const PLATE_GAIN: [f32; 4] = [0.66, -0.75, -0.45, 0.61];
+
+/// Estimate the body response at the stopped string's fundamental. This is a
+/// feed-forward trim from pitch alone: a harder bow can still play louder.
+fn body_trim(bc: &[BodyCoef; NB], taps: [u32; 4], step: f32, life: f32) -> f32 {
+	let (mut re, mut im) = (0.0, 0.0);
+	let angle = step * 6.2831853;
+	let (sn, cs) = (sin_poly(angle), cos_poly(angle));
+	for b in bc {
+		// H(z) = b0 (z - z^-1) / (z + a1 + a2 z^-1).
+		let x = (1.0 + b.a2) * cs + b.a1;
+		let y = (1.0 - b.a2) * sn;
+		let k = 2.0 * b.b0 * sn / fmax(x * x + y * y, 1e-20);
+		re += k * y;
+		im += k * x;
+	}
+	// Use a nominal bow position and plate mix to keep pressure, vibrato
+	// and CC74 out of the correction. The taps use the next write slot.
+	let mix = 0.76 * life;
+	let (mut pr, mut pi) = (1.0 - 0.31 * mix, 0.0);
+	for (tap, gain) in taps.into_iter().zip(PLATE_GAIN) {
+		// Compared with br_in (0.12 periods back at the nominal bow point),
+		// the tap is (tap - 1) samples back. Add a full turn before wrapping.
+		let phase = (tap as f32 - 1.0) * step + 0.88;
+		let ph = phase - phase as i32 as f32;
+		let pc = ph + 0.25;
+		pr += mix * gain * sin_turn(pc - pc as i32 as f32);
+		pi += mix * gain * sin_turn(ph);
+	}
+	let power = (re * re + im * im) * (pr * pr + pi * pi);
+	// Below -5.2 dB leave the note alone. Even stacked resonances lose
+	// at most 4 dB. Apply one gain to the entire voice, after the body.
+	let excess = fmax(power - 0.30, 0.0);
+	fmin(0.37, life * 0.58 * excess / (0.76 + excess))
+}
 
 /// a voice's state from silence (what lasts across notes kept); its string lines are cleared before
 /// it plays (clear_lines), not here: a switch to the engine (init) and a reset would clear every
@@ -626,6 +739,7 @@ impl Steps {
 
 struct Ctx<'a> {
 	p: &'a [f32; NPARAMS],
+	up_bow: bool,
 	st: Steps,
 	block_dt: f32,
 	l_max: f32,
@@ -642,6 +756,11 @@ struct Ctx<'a> {
 
 /// the string loop's block values, the same for its sample loop's every variant
 struct Loop {
+	grain: f32,
+	grain_k: f32,
+	plate: f32,
+	dplate: f32,
+	taps: [u32; 4],
 	dvb: f32,
 	dds: f32,
 	dcw: f32,
@@ -692,6 +811,7 @@ fn run_string<const FAST: bool, const PIZZ: bool>(
 	let (fa, fa1) = (FRIC_A, 1.0 - FRIC_A);
 	let (mut peak, mut xprev) = (0.0f32, s.xprev);
 	let mut gn = s.gout;
+	let mut plate_mix = k.plate;
 	let mut pzn = s.pzn;
 	let (mut pzc, mut pzs) = (s.pzc, s.pzs);
 	let mut lh = k.lh;
@@ -734,7 +854,8 @@ fn run_string<const FAST: bool, const PIZZ: bool>(
 		let delta = vbn - (bref + nref);
 		// friction with bow noise (jitter of the static friction)
 		seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-		let dse = dsn * (1.0 + nzn * seed as i32 as f32 * 4.6566129e-10);
+		let hair = nzn * seed as i32 as f32 * 4.6566129e-10;
+		let dse = dsn * (1.0 + hair);
 		// slip branch: relative speed u >= 0 with x = u + dse*(a + (1-a)*c/(c+u))
 		let x = delta.abs();
 		let a_ = x - fa * dse;
@@ -785,7 +906,22 @@ fn run_string<const FAST: bool, const PIZZ: bool>(
 		put::<FAST, BRIDGE_LEN>(bbuf, cb + n, w, nref + f);
 		w = w.wrapping_add(1);
 		gn += k.dgn;
-		*so = br_in * gn;
+		// The hair also makes an audible, irregular scrape at the bridge. Keep this
+		// out of the feedback loop to avoid upsetting the slip timing at low pitches.
+		let scrape = k.grain * hair * (vbn + 0.16 * (delta - f));
+		s.scrape += k.grain_k * (scrape - s.scrape);
+		// A short, signed impulse response approximates waves reaching different
+		// areas of the plates. Read the outgoing string history after the write
+		// above (w now points at the next slot), never feeding it back to the bow.
+		let radiated = if PIZZ || (k.plate == 0.0 && k.dplate == 0.0) {
+			br_in
+		} else {
+			let tap = |i: usize| bbuf[(w.wrapping_sub(k.taps[i]) & BRIDGE_MASK) as usize];
+			let plate = PLATE_GAIN[0] * tap(0) + PLATE_GAIN[1] * tap(1) + PLATE_GAIN[2] * tap(2) + PLATE_GAIN[3] * tap(3);
+			plate_mix += k.dplate;
+			br_in + plate_mix * (plate - 0.31 * br_in)
+		};
+		*so = (radiated + s.scrape) * gn;
 		peak = fmax(peak, (br_in - ydc).abs()); // (the DC is not heard)
 	}
 	s.w = w;
@@ -851,14 +987,15 @@ fn process_voice(
 	let onset = pres > 0.0 && s.pres_prev <= 0.0;
 	if onset || new_note {
 		s.age = 0.0;
-		s.seeded = (onset && !pizz && *seed_budget > 0) as i32;
+		s.seeded = onset && !pizz && *seed_budget > 0;
 	}
 	s.age = fmin(s.age + e.block_dt, 100.0);
-	// life (micro-randomness, never a vibrato): every note draws a start pitch offset (+-2 cents x
-	// life, settling in ~0.1 s), its bow force (+-6%), corner sharpness (+-8%) and bow noise (+-30%);
+	// Life: every note draws a slightly flat start (1 to 13 cents x life, settling in
+	// ~0.1 s), its bow force (+-6%), corner sharpness (+-8%) and bow noise (+-30%).
 	// the bow pressure flickers (force and level together, ~60 ms one-pole noise, ~0.35 dB at life
 	// 1) and the bow noise too (~40 ms). Off (life 0): the voice as without it.
 	let life = clampf(p[LIFE], 0.0, 1.0);
+	let (old_lbp, old_lnz) = (s.lbp, s.lnz);
 	let life_on = life > 0.0;
 	let (mut l_cents, mut l_kap, mut l_tau, mut l_nz, mut l_lv) = (0.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32);
 	if life_on {
@@ -868,7 +1005,7 @@ fn process_voice(
 			r as i32 as f32 * (1.0 / 2147483648.0)
 		};
 		if onset || new_note {
-			s.lpo = 2.0 * rnd();
+			s.lpo = 6.0 * rnd() - 7.0;
 			s.lkf = 1.0 + 0.06 * rnd();
 			s.ltau = 1.0 + 0.08 * rnd();
 			s.lnn = 1.0 + 0.3 * rnd();
@@ -894,6 +1031,14 @@ fn process_voice(
 	let bow_onset = onset && !pizz;
 	if bow_onset {
 		s.p = pres;
+		s.contact = 0.0;
+		s.up_bow = e.up_bow;
+	}
+	if onset {
+		// Freeze the arrival times through this stroke. Live body-size edits
+		// move the modal bank but never jump the taps on a sounding string.
+		s.plate_blocks = 0;
+		s.plate_time = (16.0 / (1000.0 * e.inv_sr * clampf(p[BODY_SIZE], 0.2, 1.5)) + 0.5) as u16;
 	}
 	s.p += e.st.pressure * (pres - s.p);
 	// the bow position and the corner rounding follow the pressure slowly (~40 ms): they move the
@@ -911,7 +1056,14 @@ fn process_voice(
 	// 0.8). It only listens at a note start (first 100 ms) or to a real strike while held.
 	{
 		let vin = if s.age < 0.1 || vp > 0.6 { fmax(vp - 0.12, 0.0) } else { 0.0 };
-		s.acc = fmax(s.acc * exp2_fast(-1.442695 * e.block_dt / fmax(p[ACC_TIME], 0.002)), vin / (vin + 0.4));
+		let mut strike = vin / (vin + 0.4);
+		// An ongoing bow should not jump from no accent to more than half
+		// an accent at a single pressure-rate threshold. Fade the strike in
+		// above 0.6 and keep a full-strength reattack unchanged.
+		if !pizz && s.age >= 0.1 && vp > 0.6 && vp < 1.0 {
+			strike *= (vp - 0.6) * 2.5;
+		}
+		s.acc = fmax(s.acc * exp2_fast(-1.442695 * e.block_dt / fmax(p[ACC_TIME], 0.002)), strike);
 	}
 	let lift_now = fmax(-vp - 0.04, 0.0);
 	s.lift = if pres > 0.0 { fmax(s.lift * e.st.lift, lift_now) } else { fmax(s.lift, lift_now) };
@@ -920,12 +1072,21 @@ fn process_voice(
 		s.note_body = note0;
 	}
 	s.note_body += e.st.body * (note0 - s.note_body); // slow: vibrato doesn't move the body
+	let stroke = if s.up_bow { life } else { -life };
 
-	// automatic vibrato, fading in after vib_delay
-	s.vib_ph += clampf(p[VIB_HZ], 0.0, 12.0) * e.block_dt;
+	// Automatic vibrato fades in after vib_delay. Life varies its rate with the
+	// player's bow stroke. At zero depth the pitch stays entirely under finger control
+	// once the attack has settled.
+	let elapsed = fmax(0.0, s.age - p[VIB_DELAY]);
+	let bloom = clampf(elapsed * 1.25, 0.0, 1.0);
+	let rate = 1.0 + life * (s.lkf - 1.0 + 0.025 * s.lbp + 0.19 * bloom - 0.14 + 0.09 * (s.ps - 0.6));
+	s.vib_ph += clampf(p[VIB_HZ], 0.0, 12.0) * e.block_dt * rate;
 	s.vib_ph -= s.vib_ph as i32 as f32;
-	let vib_amt = clampf((s.age - p[VIB_DELAY]) * 3.0, 0.0, 1.0) * clampf(p[VIB], 0.0, 60.0) * 0.01;
-	let note = if life_on { note0 + vib_amt * sin_turn(s.vib_ph) + 0.01 * l_cents } else { note0 + vib_amt * sin_turn(s.vib_ph) };
+	let vib_amt = clampf(elapsed * 3.0, 0.0, 1.0) * clampf(p[VIB], 0.0, 60.0) * 0.01;
+	let depth = 1.0 + life * (0.15 * s.lbp + 0.44 * (s.ps - 0.6) + 0.4 * bloom - 0.29);
+	let auto = s.finger.follow(note0, e.block_dt, onset || new_note, p[ENS]);
+	let vibrato = clampf(vib_amt * depth, 0.0, 0.6) * sin_turn(s.vib_ph) * auto;
+	let note = if life_on { note0 + vibrato + 0.01 * l_cents } else { note0 + vibrato };
 
 	let p2 = math::fastpow2(note * (1.0 / 12.0));
 	let f0 = 8.1757989156 * p2;
@@ -1002,6 +1163,15 @@ fn process_voice(
 	let over = fmax(pp - 1.0, 0.0);
 	let osat = over / (1.0 + over);
 	let pe = pn + 0.35 * osat;
+	// MIDI keeps a held note alive at 1/127 even at zero pressure. Taper
+	// only the last two pressure steps so a stopped bow doesn't drone.
+	// Keep a trace for velocity 1, and carry the stroke through the pause.
+	let pe = if pe < 3.0 / 127.0 {
+		let x = fmin((3.0 - pe * 127.0) * 0.5, 1.0);
+		pe * (1.0 - 0.97 * x * x)
+	} else {
+		pe
+	};
 	// Loudness is an output gain, not the bow speed: the string always runs at a nominal bow speed
 	// (1, or 0 once the bow has left)
 	let amp_t = if life_on { pe * (1.0 - scur + scur * pe) * l_lv } else { pe * (1.0 - scur + scur * pe) };
@@ -1034,16 +1204,19 @@ fn process_voice(
 		// seeded start: the first corner arrives before the bow has built its usual stick force (the
 		// seed is the lossless motion): ease the force for the first ~2 periods so that corner
 		// releases the slip on time
-		let ofe = if s.seeded != 0 { clampf(1.0 - s.age / (2.0 * l * e.inv_sr), 0.0, 1.0) } else { 0.0 };
+		let ofe = if s.seeded { clampf(1.0 - s.age / (2.0 * l * e.inv_sr), 0.0, 1.0) } else { 0.0 };
 		kacc *= 1.0 - ONSET_EASE * ofe;
 	}
 	let accf = kacc / kap;
-	let ds = kacc / beta * amp;
+	// A slower stroke needs less normal force. Without this the force/speed
+	// ratio spikes on a shake and the string can stick for several periods.
+	let speed = vb.abs();
+	let ds = kacc / beta * speed;
 	// friction curve width: steep (hysteresis) on long strings, smooth on short ones and near the
 	// bridge, smoother still in the top octave; wider for the bass register
 	let soft = fmin(fmax((90.0 - l) * 0.02, 0.0), 1.0) * fmin(fmax(fmax((0.2 - beta) * 10.0, (24.0 - l) * 0.125), 0.0), 1.0);
 	let soft2 = soft + fmin(fmax((15.0 - l) * 0.3, 0.0), 2.5);
-	let cw = FRIC_C * fmax(l * (1.0 / 250.0), 1.0) * amp + FRIC_CD * soft2 * ds + 1e-7;
+	let cw = FRIC_C * fmax(l * (1.0 / 250.0), 1.0) * speed + FRIC_CD * soft2 * ds + 1e-7;
 	// bow noise: jitter of the static friction (on long strings the same jitter shakes the slip
 	// timing much more)
 	let nz = fmin(
@@ -1071,9 +1244,16 @@ fn process_voice(
 	// tone shelf above the corner rounding: a light bow (flautando) and the fingerboard are dark, a
 	// heavy bow, the bridge (ponticello) and a strike are bright
 	let (tlo, thi) = (clampf(p[TONE_LO], 0.0, 3.0), clampf(p[TONE_HI], 0.0, 3.0));
+	// At more than an octave of travel the bow hits the limits of the playable
+	// string. Carry that last half octave into the high shelf.
+	let tilt = fmax(p[POS_TILT] - 1.0, 0.0) * s.by;
+	// Broader damping also rounds off the exposed upper register.
+	let top = clampf((s.note_body - 69.0) / 10.0, 0.0, 1.0) * fmax(1.0 - p[BODY_Q], 0.0);
 	let shelf = fmin(
 		(tlo + (thi - tlo) * (if pizz { 0.6 } else { pn * math::sqrt(pn) }))
 			* math::sqrt(bq)
+			* (1.0 + 1.6 * tilt)
+			* (1.0 - top)
 			* (1.0 + 0.5 * osat)
 			* (1.0 + clampf(p[ACC_BRIGHT], 0.0, 2.0) * acc),
 		4.0,
@@ -1085,13 +1265,14 @@ fn process_voice(
 		let track = clampf(p[BODY_TRACK], 0.0, 1.0);
 		let sz = clampf(p[BODY_SIZE], 0.2, 1.5) * fmin(exp2_fast((s.note_body - 55.0) * 0.055 * track), 1.0) * body_shift;
 		let (bamt, qs) = (clampf(p[BODY_AMT], 0.0, 2.0), clampf(p[BODY_Q], 0.3, 3.0));
+		let broad = fmax(1.0 - qs, 0.0);
 		for (k, b) in bc.iter_mut().enumerate() {
 			// the bridge hill scales less with the size
 			let f = MODE_F[k] * (if k == NB - 1 { math::sqrt(sz) } else { sz });
 			let kk = math::tan0(fmin(e.pi_sr * f, 1.2));
 			let kq = kk / (MODE_Q[k] * (if k == NB - 1 { 1.0 } else { qs }));
 			let norm = 1.0 / (1.0 + kq + kk * kk);
-			let gk = if k == NB - 1 { clampf(p[HILL], 0.0, 3.0) } else { MODE_G[k] * bamt };
+			let gk = if k == NB - 1 { clampf(p[HILL], 0.0, 3.0) } else { (MODE_G[k] + broad * MODE_BROAD[k]) * bamt };
 			*b = BodyCoef { b0: gk * kq * norm, a1: 2.0 * (kk * kk - 1.0) * norm, a2: (1.0 - kq + kk * kk) * norm };
 		}
 	}
@@ -1179,7 +1360,12 @@ fn process_voice(
 	let gtarget = if pizz {
 		1.0
 	} else if pres > 0.0 {
-		amp_t * (1.0 + 0.3 * acc)
+		// The seeded string speaks at once but the bow takes time to get moving.
+		// A firm accent catches more quickly than a softly drawn stroke.
+		let bite = clampf(p[ACC_FORCE], 0.0, 1.0);
+		let time = p[ACC_TIME] * bite * (0.85 - acc) * (1.0 + 0.56 * stroke + 0.8 * top);
+		s.contact += fmin(1.0, e.block_dt / fmax(time, e.block_dt)) * (1.0 - s.contact);
+		amp_t * (1.0 + (0.3 - 0.21 * stroke) * acc) * s.contact
 	} else {
 		s.gout
 	};
@@ -1187,7 +1373,25 @@ fn process_voice(
 		s.gout = 0.0;
 	}
 	let dgn = (gtarget - s.gout) * r;
+	// Scale the four arrivals by instrument size. All live in the existing
+	// bridge buffer. Wait for the new stroke to fill the history at the
+	// longest tap before fading in over ~21 ms, even on a recycled voice.
+	let unit = s.plate_time as f32 * 0.0625;
+	let taps = [0.64, 1.39, 2.41, 3.92].map(|d| fmin(d * unit, e.b_max) as u32);
+	let plate_level = |blocks: u8, bp: f32, nz: f32| {
+		let ready = clampf(((blocks as f32 - 1.0) * e.block_dt - taps[3] as f32 * e.inv_sr) * 48.0, 0.0, 1.0);
+		life * (0.76 + 0.12 * bp - 0.07 * nz) * ready
+	};
+	let plate = plate_level(s.plate_blocks, old_lbp, old_lnz);
+	s.plate_blocks = s.plate_blocks.saturating_add(1);
 	let k = Loop {
+		// Scrape rises with an accent and eases into saturation as rosin increases.
+		// Like the string velocity, its level before the body scales with 1/beta.
+		grain: life * amp * (3.2 + 6.0 * pn + 45.0 * acc * (1.0 - 0.52 * stroke) * (1.0 - top)) / (beta * (1.0 + 20.0 * nz)),
+		grain_k: fmin(e.two_pi_sr * 1950.0, 1.0),
+		plate,
+		dplate: (plate_level(s.plate_blocks, s.lbp, s.lnz) - plate) * r,
+		taps,
 		dvb,
 		dds,
 		dcw,
@@ -1247,6 +1451,20 @@ fn process_voice(
 	{
 		let gain = 5.0 * clampf(p[GAIN], 0.0, 4.0) * beta;
 		let dir = clampf(p[DIRECT], 0.0, 2.0);
+		// Update on contact and every eight blocks (~5 ms at 48 kHz).
+		// Follow a bend smoothly, keeping the model outside the string loop.
+		if !life_on || pizz {
+			s.trim_target = 0.0;
+		} else if bow_onset || s.w.is_multiple_of(8 * BLOCK as u32) {
+			let step = fmin(8.1757989 * e.inv_sr * math::fastpow2(note0 / 12.0), 0.25);
+			s.trim_target = body_trim(&bc, taps, step, life);
+		}
+		if wake {
+			s.trim = s.trim_target;
+		}
+		let mut trim = s.trim;
+		s.trim += e.st.glide * (s.trim_target - s.trim);
+		let dtrim = (s.trim - trim) * r;
 		let hk = e.hp_k;
 		let (mut hp, mut ts, mut sh) = (s.hp, s.ts, s.shelf);
 		let (dsh, tk) = ((shelf - sh) * r, e.ts_k);
@@ -1268,7 +1486,8 @@ fn process_voice(
 				qk[1] = -bx - b.a2 * yk;
 				acc_o += yk;
 			}
-			let o = gain * acc_o;
+			trim += dtrim;
+			let o = gain * acc_o * (1.0 - trim);
 			*x = o;
 			opeak = fmax(opeak, o.abs());
 		}
@@ -1280,9 +1499,8 @@ fn process_voice(
 	}
 
 	// --- safety: non-finite or runaway state resets the voice (cannot happen in normal operation)
-	let bd = &s.bd;
 	if bad(s.y + s.ydc + s.yn, 1e3)
-		|| bad(s.hp + s.ts + bd[0][0] + bd[1][0] + bd[2][0] + bd[3][0] + bd[4][0], 1e4)
+		|| bad(s.bd.iter().fold(s.hp + s.ts + s.scrape, |sum, b| sum + b[0]), 1e4)
 		|| bad(peak, 1e3)
 		|| bad(s.pzc + s.pzs, 4.0)
 	{
@@ -1296,7 +1514,8 @@ fn process_voice(
 	if pres <= 0.0 && peak < 1e-5 && s.pzn == 0 {
 		// -100 dB re full level
 		s.quiet += 1;
-		if s.quiet * BLOCK as i32 > l as i32 + 2 * BLOCK as i32 {
+		let idle_after = if life_on && !pizz { fmax(l, taps[3] as f32) } else { l };
+		if s.quiet * BLOCK as i32 > idle_after as i32 + 2 * BLOCK as i32 {
 			s.active = 0;
 		}
 	} else {
@@ -1309,6 +1528,7 @@ impl Bowed {
 	/// silence (the parameters, their smoothed copy, the section's level and the preset are the
 	/// sound's, kept)
 	fn silence(&mut self) {
+		self.next_up = false;
 		self.shake = 1.0;
 		self.g = INSTRUMENT_AT_REST;
 		self.ew = 0;
@@ -1474,6 +1694,7 @@ unsafe impl Engine for Bowed {
 		self.seed_budget = SEED_BUDGET;
 		let ctx = Ctx {
 			p: &self.ps,
+			up_bow: self.next_up,
 			st: self.st,
 			block_dt: self.block_dt,
 			l_max: self.l_max,
@@ -1490,8 +1711,16 @@ unsafe impl Engine for Bowed {
 		// SAFETY: the host's stream region (init)
 		let st = unsafe { &mut *self.stream };
 		let nv = self.nvoices;
+		// A double stop shares one bow direction. Alternate once per block with
+		// fresh contact, regardless of voice order. A bend or slur keeps its bow.
+		let mut new_stroke = false;
 		for ((s, c), (neck, bridge)) in self.vs[..nv].iter_mut().zip(&self.vc[..nv]).zip(st.neck.iter_mut().zip(st.bridge.iter_mut())) {
+			let off = s.pres_prev <= 0.0;
 			process_voice(s, c, &ctx, trem, body_shift, &mut self.seed_budget, neck, bridge, &mut self.sbuf, output);
+			new_stroke |= off && s.pres_prev > 0.0;
+		}
+		if new_stroke && self.ps[PIZZ] < 0.5 {
+			self.next_up = !self.next_up;
 		}
 		// one silent voice's lines cleared a block (reset_voice leaves them), so a voice that wakes
 		// finds them clear and no block clears them all
@@ -1592,6 +1821,255 @@ mod tests {
 				assert_eq!(p.param(d.name.to_bytes()).map(f32::to_bits), Some(FACTORY[i][k].to_bits()), "preset {i}, {:?}", d.name);
 			}
 		}
+	}
+
+	#[test]
+	fn finger_vibrato_yields_and_recovers_without_resetting_the_note() {
+		for sr in [44100, 48000, 96000] {
+			let dt = BLOCK as f32 / sr as f32;
+			for hz in [4.2, 5.6, 7.0] {
+				let mut finger = FingerVibrato::ZERO;
+				let mut prev = 1.0;
+				for n in 0..(2.5 / dt) as usize {
+					let t = n as f32 * dt;
+					let ph = t * hz;
+					let pitch = if t < 1.0 { 60.0 + 0.23 * sin_turn(ph - ph as i32 as f32) } else { 60.0 };
+					let auto = finger.follow(pitch, dt, n == 0, 0.0);
+					assert!((0.0..=1.0).contains(&auto));
+					assert!((auto - prev).abs() <= 22.01 * dt);
+					if (0.8..1.0).contains(&t) {
+						assert!(auto < 0.01);
+						let mut next = finger;
+						assert_eq!(next.follow(62.0, dt, true, 0.0), 1.0);
+					}
+					if t > 1.2 {
+						assert!(auto >= prev && auto - prev <= 4.51 * dt);
+					}
+					prev = auto;
+				}
+				assert!(prev > 0.995);
+			}
+		}
+	}
+
+	#[test]
+	fn section_motion_returns_gradually_as_other_players_join() {
+		for (ensemble, expected) in [(0.0, 0.0), (0.125, 0.25), (0.25, 0.5), (0.375, 0.75), (0.5, 1.0), (0.8, 1.0), (1.5, 1.0)] {
+			let mut finger = FingerVibrato { mix: 1.0, target: 1.0, ..FingerVibrato::ZERO };
+			assert_eq!(finger.follow(60.0, BLOCK as f32 / 48000.0, false, ensemble), expected);
+		}
+	}
+
+	#[test]
+	fn holds_scoops_trills_and_bends_keep_the_automatic_vibrato() {
+		let dt = BLOCK as f32 / 48000.0;
+		let mut trackers = [FingerVibrato::ZERO; 5];
+		for n in 0..3000 {
+			let t = n as f32 * dt;
+			let cycle = 1.8 * t;
+			let offsets = [
+				0.0,
+				-0.45 * fmax(0.0, 1.0 - (10.0 * t - 1.0).abs()),
+				((t * 12.0) as i32 % 2) as f32,
+				0.1 * sin_turn(cycle - cycle as i32 as f32),
+				((n / 30) as f32 - 50.0).abs() * (48.0 / 8192.0),
+			];
+			for (finger, offset) in trackers.iter_mut().zip(offsets) {
+				assert_eq!(finger.follow(60.0 + offset, dt, n == 0, 0.0), 1.0);
+			}
+		}
+	}
+
+	/// With pressure and pitch fixed the bow still hears both Note On and Note Off.
+	#[test]
+	fn solo_strings_speak_faster_on_a_strike_and_ring_longer_on_a_lift() {
+		for (preset, pitch) in [(0, 69.0), (2, 45.0)] {
+			for rate in [44100, 48000, 96000] {
+				let play = |strike: f32, lift: f32| {
+					use std::boxed::Box;
+					// SAFETY: plain data, zeroed is a value (the Engine contract).
+					let mut e: Box<Bowed> = unsafe { Box::new_zeroed().assume_init() };
+					let mut stream: Box<StreamMemory> = unsafe { Box::new_zeroed().assume_init() };
+					let mut bulk: Box<BulkMemory> = unsafe { Box::new_zeroed().assume_init() };
+					e.init(&mut *stream, &mut *bulk, rate, 1);
+					e.set_preset(preset);
+					let mut c = NoteControls { pitch, gate: 1, starts: 1, pressure: 0.65, pressure_rate: strike, ..NOTE_AT_REST };
+					let mut out = [0.0; BLOCK];
+					let mut attack = 0.0;
+					let mut tail = 0.0;
+					for frame in (0..rate as usize).step_by(BLOCK) {
+						let t = frame as f32 / rate as f32;
+						if t >= 0.4 && c.gate == 1 {
+							c.gate = 0;
+							c.pressure = 0.0;
+							c.pressure_rate = -lift;
+						}
+						e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+						c.pressure_rate = 0.0;
+						let energy = out.iter().map(|x| x * x).sum::<f32>();
+						if t < 0.012 {
+							attack += energy;
+						} else if t >= 0.53 {
+							tail += energy;
+						}
+					}
+					(attack, tail)
+				};
+				let (soft, stopped) = play(0.05, 0.0);
+				let (accent, _) = play(0.92, 0.0);
+				let (_, lifted) = play(0.05, 1.0);
+				assert!(soft > 0.0 && accent > 2.0 * soft, "preset {preset}, {rate} Hz: {soft} vs {accent}");
+				assert!(stopped > 0.0 && lifted > 2.0 * stopped, "preset {preset}, {rate} Hz: {stopped} vs {lifted}");
+			}
+		}
+	}
+
+	#[test]
+	fn one_bow_per_chord_and_fresh_history_on_a_new_stroke() {
+		use std::boxed::Box;
+		// SAFETY: plain data, zeroed is a value (the Engine contract).
+		let mut e: Box<Bowed> = unsafe { Box::new_zeroed().assume_init() };
+		let mut stream: Box<StreamMemory> = unsafe { Box::new_zeroed().assume_init() };
+		let mut bulk: Box<BulkMemory> = unsafe { Box::new_zeroed().assume_init() };
+		for (rate, preset) in [(11025, 0), (48000, 2), (192000, 2)] {
+			e.init(&mut *stream, &mut *bulk, rate, 2);
+			e.set_preset(preset);
+			let mut play = |fill| {
+				e.reset();
+				// An old note may leave bridge samples beyond the newly seeded part.
+				// SAFETY: the engine owns its live stream region between calls.
+				let history = unsafe { &mut (*e.stream).bridge };
+				for (s, bridge) in e.vs.iter_mut().zip(history) {
+					bridge.fill(fill);
+					s.clean = true;
+				}
+				let mut chord = [NoteControls { pitch: 74.0, pressure: 0.61, gate: 1, starts: 1, ..NOTE_AT_REST }; 2];
+				chord[1].pitch += 7.0;
+				let mut result = std::vec::Vec::new();
+				for block in 0..400 {
+					match block {
+						90 => chord[0].pitch += 0.5,
+						120 => chord[1].starts += 1,
+						240 => chord[0].pressure = 0.0,
+						270 => chord[0].pressure = 0.61,
+						_ => {}
+					}
+					let mut out = [0.0; BLOCK];
+					e.process(&chord, &INSTRUMENT_AT_REST, &mut out);
+					assert_eq!(e.vs[0].up_bow, block >= 270);
+					assert!(!e.vs[1].up_bow);
+					result.extend(out.map(f32::to_bits));
+				}
+				result
+			};
+			assert!(play(0.0) == play(0.8), "stale bridge history at {rate} Hz");
+		}
+	}
+
+	#[test]
+	fn resonance_trim_is_bounded_and_independent_of_pressure_and_timbre() {
+		use std::boxed::Box;
+		// SAFETY: plain data, zeroed is a value (the Engine contract).
+		let mut e: Box<Bowed> = unsafe { Box::new_zeroed().assume_init() };
+		let mut stream: Box<StreamMemory> = unsafe { Box::new_zeroed().assume_init() };
+		let mut bulk: Box<BulkMemory> = unsafe { Box::new_zeroed().assume_init() };
+		for rate in [11025, 48000, 192000] {
+			e.init(&mut *stream, &mut *bulk, rate, 2);
+			for preset in [0, 2] {
+				e.set_preset(preset);
+				e.reset();
+				let mut quiet = false;
+				let mut resonant = false;
+				for pitch in 36..90 {
+					let soft = NoteControls { pitch: pitch as f32, pressure: 0.28, timbre: -0.7, gate: 1, starts: 1, ..NOTE_AT_REST };
+					let firm = NoteControls { pressure: 0.91, timbre: 0.56, ..soft };
+					for _ in 0..8 {
+						e.process(&[soft, firm], &INSTRUMENT_AT_REST, &mut [0.0; BLOCK]);
+						let s = &e.vs[0];
+						assert_eq!(s.trim, e.vs[1].trim);
+						assert!((0.0..=0.37).contains(&s.trim));
+						quiet |= s.trim_target == 0.0;
+						resonant |= s.trim_target > 0.06;
+					}
+				}
+				assert!(quiet && resonant, "preset {preset} at {rate} Hz");
+			}
+		}
+	}
+
+	#[test]
+	fn a_held_bow_rearticulates_continuously_from_the_strike_threshold() {
+		use std::boxed::Box;
+		// SAFETY: plain data, zeroed is a value (the Engine contract).
+		let mut e: Box<Bowed> = unsafe { Box::new_zeroed().assume_init() };
+		let mut stream: Box<StreamMemory> = unsafe { Box::new_zeroed().assume_init() };
+		let mut bulk: Box<BulkMemory> = unsafe { Box::new_zeroed().assume_init() };
+		e.init(&mut *stream, &mut *bulk, 48000, 1);
+		let mut play = |rate| {
+			e.reset();
+			let mut c = NoteControls { pitch: 57.0, pressure: 0.96, timbre: 0.87, gate: 1, starts: 1, ..NOTE_AT_REST };
+			for _ in 0..200 {
+				e.process(&[c], &INSTRUMENT_AT_REST, &mut [0.0; BLOCK]);
+			}
+			c.pressure_rate = rate;
+			e.process(&[c], &INSTRUMENT_AT_REST, &mut [0.0; BLOCK]);
+			e.vs[0].acc
+		};
+		assert_eq!(play(0.6), 0.0);
+		assert!((0.0..0.002).contains(&play(0.601)));
+		assert!((0.25..0.4).contains(&play(0.8)));
+		assert_eq!(play(1.0), 0.88 / 1.28);
+	}
+
+	#[test]
+	fn easing_the_bow_to_midi_zero_quiets_the_same_stroke() {
+		use std::boxed::Box;
+		// SAFETY: plain data, zeroed is a value (the Engine contract).
+		let mut e: Box<Bowed> = unsafe { Box::new_zeroed().assume_init() };
+		let mut stream: Box<StreamMemory> = unsafe { Box::new_zeroed().assume_init() };
+		let mut bulk: Box<BulkMemory> = unsafe { Box::new_zeroed().assume_init() };
+		e.init(&mut *stream, &mut *bulk, 48000, 1);
+		for (preset, pitch) in [(0, 69.0), (2, 45.0)] {
+			e.set_preset(preset);
+			e.reset();
+			let mut hold = |pressure| {
+				let c = NoteControls { pitch, gate: 1, starts: 1, pressure, ..NOTE_AT_REST };
+				for _ in 0..450 {
+					e.process(&[c], &INSTRUMENT_AT_REST, &mut [0.0; BLOCK]);
+				}
+				let s = &e.vs[0];
+				(s.gout, s.age, s.up_bow)
+			};
+			let (soft, _, stroke) = hold(4.0 / 127.0);
+			let (pause, age, _) = hold(1.0 / 127.0);
+			let (back, resumed, direction) = hold(4.0 / 127.0);
+			assert!(pause > 0.0 && pause < 0.015 * soft);
+			assert!(back > 0.7 * soft && resumed > age && direction == stroke);
+		}
+	}
+
+	#[test]
+	fn slowing_the_bow_on_a_shake_eases_its_force() {
+		use std::boxed::Box;
+		// SAFETY: plain data, zeroed is a value (the Engine contract).
+		let mut e: Box<Bowed> = unsafe { Box::new_zeroed().assume_init() };
+		let mut stream: Box<StreamMemory> = unsafe { Box::new_zeroed().assume_init() };
+		let mut bulk: Box<BulkMemory> = unsafe { Box::new_zeroed().assume_init() };
+		e.init(&mut *stream, &mut *bulk, 48000, 1);
+		let c = NoteControls { pitch: 67.0, pressure: 0.7, gate: 1, starts: 1, ..NOTE_AT_REST };
+		let mut play = |accel_g| {
+			e.reset();
+			let mut g = INSTRUMENT_AT_REST;
+			g.motion.accel_g = accel_g;
+			for _ in 0..240 {
+				e.process(&[c], &g, &mut [0.0; BLOCK]);
+			}
+			(e.vs[0].ds, e.vs[0].vb)
+		};
+		let (force, speed) = play(1.0);
+		let (slow_force, slow_speed) = play(2.1);
+		assert!(slow_speed > 0.0 && slow_speed < 0.8 * speed);
+		assert!((slow_force / slow_speed - force / speed).abs() < 0.001);
 	}
 
 	/// the shake follows in the same time at every rate (the per-block steps given at 48 kHz:

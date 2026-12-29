@@ -16,7 +16,7 @@ Crate `rust/engines/wind` (Rust), component id `com.sorbet-ai.awva.wind`.
 | pressure | `pressure`, 0 released .. 1 MIDI 2.0's full scale (engines take up to 1.5) | MPE: channel pressure of the note's channel; MIDI 1.0: poly or channel pressure; MIDI 2.0: Poly Pressure (full scale = 1) |
 | pressure rate | `pressure_rate`, how fast the pressure moves: > 0 while the note is struck, < 0 while it is released | note-on velocity (a strike that fades), note-off velocity (the release) |
 | timbre | `timbre`, -1 .. 1 | MPE: CC74 of the note's channel; MIDI 1.0: CC74 (64 = 0) or CC1; MIDI 2.0: Registered Per-Note Controller 74, CC74 (bipolar) |
-| acceleration | `motion.accel_g`, the acceleration's magnitude in g (1 at rest) | a host's motion sensor (not from MIDI yet) |
+| acceleration | `motion.accel_g`, the acceleration's magnitude in g (1 at rest) | CC16 on channel 1, a host's motion sensor or MIDI 2.0 Assignable Controller 0x10 |
 
 An input not listed makes no difference to the sound; each listed one changes it in at least one preset (the contract suite checks both). What each does in this engine: "Playing" below. MIDI in detail: [Playing with MIDI 2.0 and MPE](../midi.md).
 
@@ -93,9 +93,9 @@ Default: the value after `init()` (preset 0). The id is the component ABI's (FNV
 | channels | 1 (mono) |
 | CPU | 62.5 instructions a voice and frame (Cortex-M7 (FPv5-D16), gcc -O3, instructions counted under QEMU: 10 voices at 48 kHz, the engine's worst preset) |
 | tail | silent and idle within 2 s of the last release |
-| hot (the engine object) | 3.35938 KB (3440 bytes) (on a 64-bit host) |
+| hot (the engine object) | 3.55469 KB (3640 bytes) (on a 64-bit host) |
 | stream (StreamMemory) | none |
-| bulk (BulkMemory) | 240 KB |
+| bulk (BulkMemory) | 480 KB |
 
 <!-- awva_docs: end -->
 
@@ -111,9 +111,13 @@ The reed is a mass-spring reed with lip damping and Bernoulli flow, solved exact
 
 ## Playing
 
+Hold pressure steady and vary Note On velocity to change the attack. The sax reed has a sharper edge at the start of a strong note. Try lowering timbre through a long release to bring out the subtone. On flute the air jet moves slightly even when pressure is held steady, especially in the upper register.
+
 The controls are the engine's inputs above ([MIDI 2.0 and MPE](../midi.md)).
 
 - **pressure** (`pressure`: MIDI 2.0's Poly Pressure, MPE's channel pressure): the breath. Below the speaking pressure there is only a soft breath; then the tone blooms, louder and brighter.
 - **strike** (`pressure_rate` above 0: the Note On's velocity, or a fast rise of the pressure): tonguing: a fast strike gives a crisp attack (a pressure kick and a "t"); a slow press a breathy swell.
-- **timbre** (`timbre`: MIDI 2.0's Registered Per-Note Controller 74, MPE's CC74): the embouchure, subtly: above 0 brighter and edgier, below 0 darker and breathier (the saxes' subtone, the flute's covered tone).
-- **acceleration** (`motion.accel_g`, from a host's motion sensor): the saxophone presets growl (so do they when pushed past about 1.05); the other presets have no growl.
+- **timbre** (MIDI 2.0 Registered Per-Note Controller 74 or MPE CC74) opens up the bright edge of the sax and flute. Lower it for a soft, airy sax subtone or a covered flute tone. The flute's first puff helps the bore speak even on short notes.
+- **release velocity** on sax and flute controls how quickly the air stops. A quick lift gives a clean separation. A slow lift connects notes with a little trailing breath.
+- **growl** comes from high pressure on each sax note. Soprano, alto, tenor and baritone start at 0.84, 0.82, 0.81 and 0.80 respectively. The throat pulses independently of the pitch.
+- **acceleration** (motion sensor or AWVA MIDI 2.0 Assignable Controller 0x10) adds flutter tongue on saxes and flute. On flute, an extended pressure source above 1.05 can also bring in the roll.

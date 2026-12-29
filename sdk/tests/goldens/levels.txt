@@ -470,3 +470,347 @@ golden.va.p5.default -0.78 -16.61
 golden.va.p5.fx -1.12 -16.78
 golden.va.p6.default -1.89 -17.30
 golden.va.perf 2.86 -10.02
+
+## 2026-12-28: Trumpet breath, attack and brighter upper partials (peak up to +1.09 dB, RMS down to -1.61 dB relative to baseline). Brass now scales quiet strikes with pressure and honors Note Off velocity, shortening fast releases (other presets up to +0.25 dB peak).
+golden.brass.midi2 -2.46 -25.77
+golden.brass.midi2.500hz -2.33 -25.77
+golden.brass.midi2.mono -7.37 -28.34
+golden.brass.midi2.mono.500hz -7.07 -28.34
+golden.brass.mpe -3.47 -24.35
+golden.brass.mpe.500hz -3.11 -24.38
+golden.brass.mpe.mono -7.65 -27.97
+golden.brass.mpe.mono.500hz -7.32 -27.98
+golden.brass.p0.default -3.37 -26.31
+golden.brass.p0.midi2 -2.46 -25.77
+golden.brass.p0.mpe -3.47 -24.35
+golden.brass.p0.sensor -1.12 -24.38
+golden.brass.p1.default -1.94 -19.87
+golden.brass.p3.mpe -0.11 -17.77
+golden.brass.p4.mpe -0.60 -17.18
+golden.brass.p5.mpe -0.57 -16.73
+golden.brass.p6.mpe 0.21 -17.82
+golden.brass.p7.mpe 0.50 -17.32
+golden.brass.sensor -1.12 -24.38
+golden.brass.sensor.500hz -1.12 -24.38
+golden.brass.sensor.mono -5.24 -25.90
+golden.brass.sensor.mono.500hz -4.93 -25.92
+
+## 2026-12-28: Bow contact builds with the stroke. The solo strings have broader body modes and less direct sound. Motion now eases force with speed. Peak change -2.80 to +0.82 dB, RMS -5.22 to +0.54 dB.
+golden.bowed.midi2 0.95 -19.76
+golden.bowed.midi2.500hz 0.81 -19.74
+golden.bowed.midi2.mono -4.80 -24.21
+golden.bowed.midi2.mono.500hz -4.86 -24.20
+golden.bowed.mpe 1.35 -17.99
+golden.bowed.mpe.500hz 1.27 -17.92
+golden.bowed.mpe.mono -1.94 -20.21
+golden.bowed.mpe.mono.500hz -1.60 -20.21
+golden.bowed.p0.default -2.43 -19.93
+golden.bowed.p0.midi2 0.95 -19.76
+golden.bowed.p0.mpe 1.35 -17.99
+golden.bowed.p0.sensor -0.74 -19.57
+golden.bowed.p1.sensor 1.76 -17.88
+golden.bowed.p2.default 0.15 -15.21
+golden.bowed.p2.midi2 1.02 -16.01
+golden.bowed.p2.mpe 3.00 -14.13
+golden.bowed.p2.sensor 0.18 -15.13
+golden.bowed.p3.sensor -0.34 -18.29
+golden.bowed.p4.sensor 2.79 -16.98
+golden.bowed.p5.sensor 2.34 -19.32
+golden.bowed.p6.sensor 0.18 -19.56
+golden.bowed.p7.sensor 0.06 -19.22
+golden.bowed.perf 3.84 -14.49
+golden.bowed.sensor -0.74 -19.57
+golden.bowed.sensor.500hz -0.74 -19.57
+golden.bowed.sensor.mono -2.40 -20.92
+golden.bowed.sensor.mono.500hz -2.00 -20.89
+
+## 2026-12-28: Flutter interrupts the flow before lip closure and clears sooner. Soft leakage and cup tilt colour the breath. Trumpet growl reaches full depth under MIDI pressure. Peak change -2.56 to +1.34 dB, RMS -2.03 to +0.96 dB.
+golden.brass.midi2 -2.93 -26.01
+golden.brass.midi2.500hz -2.63 -26.06
+golden.brass.midi2.mono -7.05 -28.50
+golden.brass.midi2.mono.500hz -7.55 -28.45
+golden.brass.mpe -3.32 -24.68
+golden.brass.mpe.500hz -4.36 -24.78
+golden.brass.mpe.mono -7.37 -28.53
+golden.brass.mpe.mono.500hz -8.07 -28.59
+golden.brass.p0.default -5.73 -26.82
+golden.brass.p0.midi2 -2.93 -26.01
+golden.brass.p0.mpe -3.32 -24.68
+golden.brass.p0.sensor -3.64 -26.00
+golden.brass.p1.sensor -0.01 -17.60
+golden.brass.p2.sensor 0.44 -18.10
+golden.brass.p3.sensor -0.79 -18.51
+golden.brass.p4.sensor -1.56 -17.31
+golden.brass.p5.sensor -2.41 -17.82
+golden.brass.p6.sensor 0.43 -16.88
+golden.brass.p7.sensor 1.15 -16.48
+golden.brass.p8.sensor 0.47 -16.74
+golden.brass.sensor -3.64 -26.00
+golden.brass.sensor.500hz -3.64 -26.00
+golden.brass.sensor.mono -6.61 -27.80
+golden.brass.sensor.mono.500hz -7.49 -27.95
+
+## 2026-12-28: Embouchure tracks the speaking threshold. Note Off velocity shortens releases and the quiet air tapers earlier. Peak change -0.47 to +1.62 dB, RMS -0.18 to +1.69 dB.
+golden.clarinet.midi2 -4.10 -22.38
+golden.clarinet.midi2.500hz -5.04 -22.38
+golden.clarinet.midi2.mono -10.52 -26.20
+golden.clarinet.midi2.mono.500hz -10.54 -26.19
+golden.clarinet.mpe -2.08 -20.35
+golden.clarinet.mpe.500hz -1.78 -20.35
+golden.clarinet.mpe.mono -10.87 -25.63
+golden.clarinet.mpe.mono.500hz -10.87 -25.63
+golden.clarinet.p0.default -4.54 -17.58
+golden.clarinet.p0.midi2 -4.10 -22.38
+golden.clarinet.p0.mpe -2.08 -20.35
+golden.clarinet.p0.sensor -4.07 -20.37
+golden.clarinet.p1.midi2 -2.97 -19.69
+golden.clarinet.p1.mpe -1.05 -17.68
+golden.clarinet.p1.sensor -2.14 -17.43
+golden.clarinet.sensor -4.07 -20.37
+golden.clarinet.sensor.500hz -4.07 -20.37
+golden.clarinet.sensor.mono -11.09 -24.52
+golden.clarinet.sensor.mono.500hz -11.08 -24.51
+
+## 2026-12-28: Flute jet attack, sax low register support, subtone and pressure growl change the envelope. Note Off velocity controls air decay on both. Peak change -1.53 to +2.35 dB, RMS -1.68 to +1.42 dB.
+golden.wind.p2.default -3.55 -21.10
+golden.wind.p2.midi2 -3.36 -23.40
+golden.wind.p2.mpe -2.12 -20.99
+golden.wind.p2.sensor -1.43 -21.00
+golden.wind.p3.default -0.44 -17.93
+golden.wind.p3.midi2 -0.15 -20.16
+golden.wind.p3.mpe 1.20 -18.14
+golden.wind.p3.sensor 0.60 -18.39
+golden.wind.p4.default 0.53 -16.60
+golden.wind.p4.midi2 0.79 -18.51
+golden.wind.p4.mpe 1.34 -16.89
+golden.wind.p4.sensor 1.73 -17.10
+golden.wind.p5.default 0.76 -15.82
+golden.wind.p5.midi2 2.29 -16.98
+golden.wind.p5.mpe 2.61 -15.31
+golden.wind.p5.sensor 1.69 -15.84
+golden.wind.p8.default -6.97 -21.45
+golden.wind.p8.midi2 -5.08 -21.89
+golden.wind.p8.mpe -2.99 -20.40
+golden.wind.p8.sensor -7.14 -21.23
+
+## 2026-12-28: Solo bow direction, body reflections and rosin respond to each stroke. Peak change -0.88 to +4.58 dB, RMS -1.46 to +1.52 dB.
+golden.bowed.midi2 0.84 -18.24
+golden.bowed.midi2.500hz 1.61 -18.22
+golden.bowed.midi2.mono -3.96 -23.35
+golden.bowed.midi2.mono.500hz -4.19 -23.34
+golden.bowed.mpe 1.53 -16.76
+golden.bowed.mpe.500hz 1.92 -16.69
+golden.bowed.mpe.mono -2.39 -19.89
+golden.bowed.mpe.mono.500hz -2.48 -19.88
+golden.bowed.p0.default -2.63 -18.76
+golden.bowed.p0.midi2 0.84 -18.24
+golden.bowed.p0.mpe 1.53 -16.76
+golden.bowed.p0.sensor -0.86 -18.49
+golden.bowed.p2.default 0.43 -16.14
+golden.bowed.p2.midi2 0.80 -17.05
+golden.bowed.p2.mpe 2.56 -15.33
+golden.bowed.p2.sensor 0.10 -16.59
+golden.bowed.perf 4.27 -14.70
+golden.bowed.sensor -0.86 -18.49
+golden.bowed.sensor.500hz -0.86 -18.49
+golden.bowed.sensor.mono 2.18 -19.96
+golden.bowed.sensor.mono.500hz -0.30 -19.97
+
+## 2026-12-28: Trumpet lip asymmetry and cup resonance track pressure, attack and the settling of the lips. Peak change +0.51 to +2.05 dB, RMS +0.79 to +1.33 dB.
+golden.brass.midi2 -2.08 -25.22
+golden.brass.midi2.500hz -1.83 -25.23
+golden.brass.midi2.mono -6.44 -27.30
+golden.brass.midi2.mono.500hz -6.81 -27.26
+golden.brass.mpe -2.43 -23.78
+golden.brass.mpe.500hz -2.31 -23.82
+golden.brass.mpe.mono -6.86 -27.40
+golden.brass.mpe.mono.500hz -7.54 -27.48
+golden.brass.p0.default -5.03 -25.93
+golden.brass.p0.midi2 -2.08 -25.22
+golden.brass.p0.mpe -2.43 -23.78
+golden.brass.p0.sensor -2.60 -24.92
+golden.brass.sensor -2.60 -24.92
+golden.brass.sensor.500hz -2.60 -24.92
+golden.brass.sensor.mono -6.05 -26.47
+golden.brass.sensor.mono.500hz -6.22 -26.63
+
+## 2026-12-28: Reed flow colours the radiated sound, which follows breath support through release. Peak change -0.82 to +1.13 dB, RMS -2.08 to +0.12 dB.
+golden.clarinet.midi2 -3.80 -23.02
+golden.clarinet.midi2.500hz -3.99 -23.03
+golden.clarinet.midi2.mono -9.44 -26.30
+golden.clarinet.midi2.mono.500hz -9.41 -26.29
+golden.clarinet.mpe -2.88 -20.98
+golden.clarinet.mpe.500hz -2.60 -20.97
+golden.clarinet.mpe.mono -10.06 -25.53
+golden.clarinet.mpe.mono.500hz -10.05 -25.52
+golden.clarinet.p0.default -5.36 -19.66
+golden.clarinet.p0.midi2 -3.80 -23.02
+golden.clarinet.p0.mpe -2.88 -20.98
+golden.clarinet.p0.sensor -4.74 -20.77
+golden.clarinet.p1.default -2.92 -17.34
+golden.clarinet.p1.midi2 -2.79 -19.88
+golden.clarinet.p1.mpe -0.31 -17.63
+golden.clarinet.sensor -4.74 -20.77
+golden.clarinet.sensor.500hz -4.74 -20.77
+golden.clarinet.sensor.mono -10.54 -24.40
+golden.clarinet.sensor.mono.500hz -10.92 -24.40
+
+## 2026-12-28: Sax reed attack, subtone, flute jet motion and dynamics respond to the strike and breath. Peak change -2.75 to +1.10 dB, RMS -2.05 to +0.89 dB.
+golden.wind.p2.default -2.81 -21.38
+golden.wind.p2.midi2 -2.26 -22.51
+golden.wind.p2.mpe -1.84 -20.77
+golden.wind.p2.sensor -1.74 -21.31
+golden.wind.p3.default -1.18 -18.97
+golden.wind.p3.midi2 -0.64 -19.48
+golden.wind.p3.mpe 0.38 -18.39
+golden.wind.p3.sensor 0.50 -18.95
+golden.wind.p4.default -0.70 -17.49
+golden.wind.p4.midi2 -0.20 -18.22
+golden.wind.p4.mpe 0.62 -17.04
+golden.wind.p4.sensor 0.10 -18.02
+golden.wind.p5.default -0.93 -16.93
+golden.wind.p5.midi2 1.50 -17.89
+golden.wind.p5.mpe 1.20 -16.60
+golden.wind.p5.sensor -1.06 -17.89
+golden.wind.p8.default -6.76 -21.44
+golden.wind.p8.midi2 -5.74 -21.83
+golden.wind.p8.mpe -3.34 -20.21
+golden.wind.p8.sensor -7.03 -21.16
+
+## 2026-12-29: Clarinet connected runs reach the intended upper notes. Mono RMS rises 1.40 to 2.64 dB. True peaks shift by -0.36 to +0.02 dB.
+golden.clarinet.midi2.mono -9.54 -24.89
+golden.clarinet.midi2.mono.500hz -9.52 -24.89
+golden.clarinet.mpe.mono -10.41 -22.89
+golden.clarinet.mpe.mono.500hz -10.40 -22.89
+golden.clarinet.sensor.mono -10.90 -22.16
+golden.clarinet.sensor.mono.500hz -10.90 -22.16
+
+## 2026-12-29: Brass follows rising pressure after a strike, with no slur accent across a lift. Peak change +0.12 to +0.13 dB, RMS -0.02 to -0.01 dB.
+golden.brass.mpe.500hz -2.19 -23.84
+golden.brass.mpe -2.30 -23.79
+golden.brass.p0.mpe -2.30 -23.79
+
+## 2026-12-29: Saxes settle sooner after the initial pitch scoop and the factory alto, tenor and baritone have more headroom. Flute rearticulation follows held strikes. Peak change -3.50 to +0.65 dB, RMS -2.30 to +0.01 dB.
+golden.wind.p2.default -2.16 -21.37
+golden.wind.p2.midi2 -3.19 -22.53
+golden.wind.p2.mpe -1.49 -20.81
+golden.wind.p2.sensor -1.44 -21.31
+golden.wind.p3.default -2.56 -21.00
+golden.wind.p3.midi2 -3.14 -21.53
+golden.wind.p3.mpe -1.39 -20.54
+golden.wind.p3.sensor -1.08 -21.03
+golden.wind.p4.default -3.02 -19.75
+golden.wind.p4.midi2 -2.69 -20.52
+golden.wind.p4.mpe -0.83 -19.27
+golden.wind.p4.sensor -2.57 -20.26
+golden.wind.p5.default -2.51 -18.98
+golden.wind.p5.midi2 -2.00 -19.85
+golden.wind.p5.mpe -0.68 -18.46
+golden.wind.p5.sensor -3.02 -19.74
+
+## 2026-12-29: Bowed strings soften the strongest body resonances and the factory violin and cello have more headroom. Peak change -4.02 to -0.67 dB, RMS -4.30 to -2.45 dB.
+golden.bowed.midi2.500hz -0.91 -21.16
+golden.bowed.midi2 -2.11 -21.18
+golden.bowed.midi2.mono.500hz -6.61 -25.79
+golden.bowed.midi2.mono -6.39 -25.81
+golden.bowed.mpe.500hz -0.48 -19.55
+golden.bowed.mpe -0.95 -19.63
+golden.bowed.mpe.mono.500hz -5.01 -22.70
+golden.bowed.mpe.mono -4.81 -22.71
+golden.bowed.p0.default -5.04 -21.78
+golden.bowed.p0.midi2 -2.11 -21.18
+golden.bowed.p0.mpe -0.95 -19.63
+golden.bowed.p0.sensor -3.98 -21.12
+golden.bowed.p2.default -3.59 -20.44
+golden.bowed.p2.midi2 -2.81 -20.74
+golden.bowed.p2.mpe -0.03 -19.03
+golden.bowed.p2.sensor -3.74 -20.74
+golden.bowed.perf 3.60 -17.34
+golden.bowed.sensor.500hz -3.98 -21.12
+golden.bowed.sensor -3.98 -21.12
+golden.bowed.sensor.mono.500hz -2.72 -22.64
+golden.bowed.sensor.mono 0.46 -22.62
+
+## 2026-12-29: Growl broadens the upper register and follows bends across the sung octave. Peak change -0.79 to +1.22 dB, RMS -0.66 to +0.00 dB.
+golden.brass.midi2.500hz -1.52 -25.23
+golden.brass.midi2 -1.79 -25.25
+golden.brass.midi2.mono.500hz -6.64 -27.49
+golden.brass.mpe.500hz -2.08 -24.01
+golden.brass.mpe -2.64 -23.99
+golden.brass.mpe.mono.500hz -7.03 -27.97
+golden.brass.mpe.mono -7.65 -27.90
+golden.brass.p0.default -4.71 -26.01
+golden.brass.p0.midi2 -1.79 -25.25
+golden.brass.p0.mpe -2.64 -23.99
+golden.brass.p0.sensor -3.10 -25.51
+golden.brass.sensor.500hz -3.10 -25.51
+golden.brass.sensor -3.10 -25.51
+golden.brass.sensor.mono.500hz -5.54 -27.29
+golden.brass.sensor.mono -4.83 -27.00
+
+## 2026-12-29: Low sax growl stays audible near unison. The flute can speak again after a breath-only dip. Peak change -0.13 to +0.30 dB, RMS +0.00 to +0.00 dB.
+golden.wind.p2.midi2 -2.89 -22.53
+golden.wind.p5.mpe -0.81 -18.46
+
+## 2026-12-29: Held bow accents build continuously above the strike threshold. Peak change -5.93 to -2.94 dB, RMS -0.31 to -0.31 dB.
+golden.bowed.sensor.mono.500hz -5.66 -22.95
+golden.bowed.sensor.mono -5.47 -22.93
+
+## 2026-12-29: Soften high-frequency flute air and smooth its gain. Peak change -0.11 to -0.11 dB, RMS +0.00 to +0.00 dB.
+golden.wind.p8.default -6.87 -21.44
+
+## 2026-12-29: Help soft notes speak and ease their register balance. Fade the air at zero pressure. Peak change -0.54 to +0.76 dB, RMS -0.02 to +0.18 dB.
+golden.clarinet.mpe.500hz -3.14 -20.86
+golden.clarinet.mpe -3.07 -20.86
+golden.clarinet.p0.default -5.07 -19.51
+golden.clarinet.p0.mpe -3.07 -20.86
+golden.clarinet.p0.sensor -4.91 -20.75
+golden.clarinet.p1.default -2.16 -17.36
+golden.clarinet.p1.midi2 -2.65 -19.89
+golden.clarinet.p1.sensor -2.25 -17.25
+golden.clarinet.sensor.500hz -4.91 -20.75
+golden.clarinet.sensor -4.91 -20.75
+
+## 2026-12-29: Align repeated flute attacks with the air column and support the saxophone reed on soft starts. Peak change -2.66 to +1.80 dB, RMS -0.37 to +0.08 dB.
+golden.wind.p2.default -4.82 -21.74
+golden.wind.p2.midi2 -3.47 -22.54
+golden.wind.p2.mpe -1.38 -20.84
+golden.wind.p2.sensor -2.66 -21.25
+golden.wind.p3.midi2 -2.40 -21.52
+golden.wind.p3.mpe -0.72 -20.50
+golden.wind.p3.sensor -2.51 -21.02
+golden.wind.p4.default -1.88 -19.81
+golden.wind.p4.mpe -0.95 -19.29
+golden.wind.p4.sensor -1.75 -20.23
+golden.wind.p5.default -1.31 -18.90
+golden.wind.p5.midi2 -1.82 -19.85
+golden.wind.p5.mpe -1.47 -18.44
+golden.wind.p5.sensor -1.22 -19.69
+
+## 2026-12-29: Vary the tongue closure in quiet flutter and smooth the puff as the air returns. Peak change -0.23 to -0.17 dB, RMS +0.29 to +0.37 dB.
+golden.brass.p0.sensor -3.30 -25.18
+golden.brass.sensor.500hz -3.30 -25.18
+golden.brass.sensor -3.30 -25.18
+golden.brass.sensor.mono.500hz -5.71 -26.92
+golden.brass.sensor.mono -5.06 -26.71
+
+## 2026-12-29: Let sustained finger vibrato take over from automatic vibrato. Peak change -0.72 to +0.50 dB, RMS -0.02 to +0.11 dB.
+golden.bowed.midi2.500hz -1.63 -21.08
+golden.bowed.midi2 -1.61 -21.13
+golden.bowed.midi2.mono.500hz -6.39 -25.81
+golden.bowed.midi2.mono -6.50 -25.83
+golden.bowed.p0.midi2 -1.61 -21.13
+golden.bowed.p2.midi2 -2.35 -20.63
+
+## 2026-12-29: Center the quiet trumpet sustain while preserving the attack scoop and release. Peak change -0.91 to +0.51 dB, RMS -0.21 to +0.11 dB.
+golden.brass.midi2.500hz -2.03 -25.17
+golden.brass.midi2 -2.09 -25.14
+golden.brass.midi2.mono.500hz -6.88 -27.43
+golden.brass.midi2.mono -6.20 -27.51
+golden.brass.mpe.500hz -2.76 -23.99
+golden.brass.mpe -3.55 -23.96
+golden.brass.mpe.mono.500hz -6.52 -27.91
+golden.brass.mpe.mono -7.36 -27.87
+golden.brass.p0.default -4.41 -25.96
+golden.brass.p0.midi2 -2.09 -25.14
+golden.brass.p0.mpe -3.55 -23.96

@@ -81,6 +81,23 @@ TEST_CASE("ump: every float pitch from 0.25 to 128 is exact in Pitch 7.25") {
 	}
 }
 
+TEST_CASE("ump: CC16 drives motion on channel one only and the sensor can take over") {
+	ump::Decoder<16> d;
+	Host h;
+	send(d, h, {0x20b0107fu, 0});
+	CHECK(h.accel == doctest::Approx(2.4f));
+	send(d, h, {0x20b11000u, 0});
+	send(d, h, ump::message(ump::op_control_change, 1, 16, 0, 0));
+	CHECK(h.accel == doctest::Approx(2.4f));
+	send(d, h, ump::message(ump::op_control_change, 0, 16, 0, 0x80000000u));
+	CHECK(h.accel == doctest::Approx(1.7f));
+	send(d, h, ump::message(ump::op_assignable_controller, 0, 0, ump::ac_accel, 0xc0000000u));
+	CHECK(h.accel == doctest::Approx(3.0f));
+	send(d, h, {0x20b01000u, 0});
+	CHECK(h.accel == 1.0f);
+	CHECK(h.log.empty());
+}
+
 TEST_CASE("ump: a packet's length from its message type") {
 	CHECK(ump::words(0x20000000u) == 1);
 	CHECK(ump::words(0x40000000u) == 2);
@@ -181,6 +198,28 @@ TEST_CASE("ump: a note's own timbre (Registered Per-Note Controller 74) is kept 
 	h.log.clear();
 	send(d, h, ump::message(ump::op_control_change, 1, 74, 0, 0xc0000000u)); // CC74 of the channel
 	CHECK(h.log == std::vector<std::string>{"change 0"});                    // (only the other note)
+}
+
+TEST_CASE("ump: MIDI 2.0 bends one held note relative to its tuning with a range per channel") {
+	ump::Decoder<16> d;
+	Host h;
+	send(d, h, ump::message(ump::op_registered_controller, 0, 0, 7, ump::to_pitch725(2.5f)));
+	send(d, h, ump::message(ump::op_note_on, 0, 60, 0, 0xffff0000u));
+	send(d, h, ump::message(ump::op_note_on, 0, 64, 0, 0xffff0000u));
+	send(d, h, ump::message(ump::op_note_on, 1, 60, 0, 0xffff0000u));
+	h.log.clear();
+	send(d, h, {0x40603c00u, 0xffffffffu});
+	CHECK(h.log == std::vector<std::string>{"change 0"});
+	CHECK(h.last.pitch == 62.5f);
+	send(d, h, ump::message(ump::op_registered_pnc, 0, 60, ump::RPNC_PITCH, ump::to_pitch725(60.25f)));
+	CHECK(h.last.pitch == 62.75f);
+	send(d, h, ump::message(ump::op_per_note_pitch_bend, 0, 60, 0, 0x80000000u));
+	CHECK(h.last.pitch == 60.25f);
+	send(d, h, ump::message(ump::op_per_note_pitch_bend, 1, 60, 0, 0x40000000u));
+	CHECK(h.last.pitch == 36.0f); // half down at the default range
+	send(d, h, ump::message(ump::op_note_off, 1, 60, 0, 0));
+	send(d, h, ump::message(ump::op_note_on, 1, 60, 0, 0xffff0000u));
+	CHECK(h.last.pitch == 60.0f);
 }
 
 TEST_CASE("ump: the instrument's messages: sustain, motion, the bend range") {

@@ -41,8 +41,8 @@
 //!
 //! How to play:
 //!   pressure  breath. Below the speaking pressure only a soft breath; then the tone blooms and
-//!          gets louder and brighter. The saxes growl when pushed very hard (pressure > ~1.05) or
-//!          shaken.
+//!          gets louder and brighter. The saxes growl at high pressure. Shaking the saxes
+//!          or flute rolls the tongue.
 //!   life   (a dial) micro-randomness, never a vibrato: every note a little different (start pitch
 //!          offset that settles, embouchure brightness, attack, tongue and breath noise), and a tiny
 //!          broadband pitch, level, brightness and breath-noise flicker, each voice its own
@@ -60,8 +60,8 @@
 
 use awva_component::conformance::{Conformance, RateTolerance};
 use awva_component::dsp::{
-	BLOCK, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoiseStep, NoteControls, NoteGlide, ParamDesc, ParamKind,
-	ParamText, decay48, delay_len, delay_max, glide_value, input,
+	BLOCK, DELAY_RATE, INSTRUMENT_AT_REST, InstrumentControls, MonoFamily, NOTE_AT_REST, NoiseStep, NoteControls, NoteGlide, ParamDesc,
+	ParamKind, ParamText, decay48, glide_value, input,
 	math::{self, clamp as clampr, fmax, fmin},
 	r48, step48, svf_hz, svf_tick,
 };
@@ -72,6 +72,7 @@ use core::ffi::CStr;
 mod param_text;
 #[rustfmt::skip]
 mod presets;
+mod sax;
 mod tune;
 
 /// a slur's fingering change (NoteGlide)
@@ -81,12 +82,17 @@ pub const MAX_VOICES: usize = 10;
 
 // delay lines (bulk memory): main bore up to a period (cone, flute) or half a period (cylinder) of
 // the lowest note (MIDI 20: 1881 samples at 48 kHz), short line for the cone apex / the flute's
-// jet. Their lengths at 48 kHz; their memory (delay_len) and the
-// longest delays they allow at a rate (delay_max: the same times, within the memory).
+// jet. Like brass, these lines live in bulk memory. Allow the full duration at 192 kHz
+// on desktop (480 KiB for 10 voices), keeping the board allocation at 120 KiB.
 const MAIN48: usize = 2048;
 const SHORT48: usize = 1024;
-const MAIN_LEN: usize = delay_len(MAIN48);
-const SHORT_LEN: usize = delay_len(SHORT48);
+const BORE_SCALE: usize = if DELAY_RATE == 48_000 { 1 } else { 4 };
+const MAIN_LEN: usize = MAIN48 * BORE_SCALE;
+const SHORT_LEN: usize = SHORT48 * BORE_SCALE;
+const _: () = assert!(MAIN_LEN.is_power_of_two() && SHORT_LEN.is_power_of_two());
+fn delay_max(len48: usize, margin: usize, x48: f32) -> f32 {
+	fmin((len48 - margin) as f32 * x48, (len48 * BORE_SCALE - margin) as f32)
+}
 const NOTE_MIN: f32 = 18.0;
 const NOTE_MAX: f32 = 122.0;
 /// gamma near the reeds' oscillation threshold
@@ -100,11 +106,10 @@ const KIND_JET: i32 = 2;
 
 // flute (jet) constants, found by sweeping the model on the host: the open pipe reflects without
 // inversion; the jet is deflected against the acoustic flow (sign -1) and travels half a period to
-// the edge, which keeps the fundamental in tune whatever the breath; gain, amplitude and the
-// asymmetry term give about -12 dB 2nd and -18 dB 3rd harmonic at mezzo forte.
+// the edge, which keeps the fundamental in tune whatever the breath. The jet offset and
+// the asymmetry term control the strength of the second harmonic.
 const JET_GAIN: f32 = 6.0;
 const JET_AMP: f32 = 0.05;
-const JET_H2: f32 = 1.0;
 
 #[inline(always)]
 fn cos_poly(x: f32) -> f32 {
@@ -374,15 +379,22 @@ struct VoiceState {
 	glide: NoteGlide,
 	/// smoothed pressure
 	ps: f32,
+	/// coefficient latched at the end of a breath (Note Off velocity lasts one block)
+	release_k: f32,
 	/// smoothed timbre
 	ty: f32,
 	/// articulation envelope
 	tongue: f32,
+	/// Sax lip recovery or flute articulation, slower than the tongue noise.
+	bite: f32,
+	bite_lag: f32,
+	/// Pressure relaxing behind the reed or jet. Its lag shapes the swell and last breath.
+	air: f32,
 	/// smoothed growl amount
 	growl: f32,
 	/// growl: throat phase (turns)
 	gph: f32,
-	/// growl: subharmonic phase (turns, f0 / 2)
+	/// growl: throat pitch (sax) or subharmonic phase (turns)
 	gsph: f32,
 	/// growl: rate and depth wander (slow noise), burst envelope
 	gn: f32,
@@ -406,14 +418,18 @@ struct VoiceState {
 	/// loop filter states
 	lp: f32,
 	lp2: f32,
-	/// apex lowpass state
+	/// cone apex lowpass state, or flute tone peak excluding the breath bus
 	ls: f32,
 	/// flute loop DC blocker
 	dcx: f32,
 	dcy: f32,
-	/// reed
+	/// flute attack: progress of the first pulse of air through the bore (one period)
+	jet_phase: f32,
+	/// reed, or flute air low-pass
 	x1: f32,
+	/// reed, or flute breath level
 	x2: f32,
+	/// reed, or flute attack pulse polarity
 	pm1: f32,
 	gm1: f32,
 	/// turbulence noise lowpass
@@ -444,8 +460,12 @@ const VOICE_ZERO: VoiceState = VoiceState {
 	starts: 0,
 	glide: NoteGlide { note: 0.0, goal: 0.0, left: 0, held: false },
 	ps: 0.0,
+	release_k: 0.0,
 	ty: 0.0,
 	tongue: 0.0,
+	bite: 0.0,
+	bite_lag: 0.0,
+	air: 0.0,
 	growl: 0.0,
 	gph: 0.0,
 	gsph: 0.0,
@@ -466,6 +486,7 @@ const VOICE_ZERO: VoiceState = VoiceState {
 	ls: 0.0,
 	dcx: 0.0,
 	dcy: 0.0,
+	jet_phase: 0.0,
 	x1: 0.0,
 	x2: 0.0,
 	pm1: 0.0,
@@ -594,6 +615,15 @@ fn drive_of(q: &[f32; NPARAMS], p: f32, kind: i32, inv_p0: f32, inv_1mp0: f32) -
 	if p < p0 { p * th * inv_p0 } else { th + (q[DYN] - th) * (p - p0) * inv_1mp0 }
 }
 
+/// Reduce the exposed breath behind quiet tones. Leave room for pure air
+/// below speaking pressure and for full projection on a strong breath.
+fn air_gain(ps: f32, nr: f32, note: f32, sax: bool) -> f32 {
+	let quiet = clampr((0.56 - ps) * 3.0, 0.0, 1.0);
+	let covered = if sax { 0.42 } else { 0.51 * clampr((note - 72.0) / 12.0, 0.0, 1.0) };
+	let seal = 0.27 + 0.73 * clampr((nr - 0.57) / 0.43, 0.0, 1.0);
+	1.0 - covered * quiet * seal
+}
+
 const MM: u32 = (MAIN_LEN - 1) as u32;
 const SM: u32 = (SHORT_LEN - 1) as u32;
 
@@ -671,8 +701,21 @@ struct BlockCoef {
 	soff: f32,
 	ja: f32,
 	jn: f32,
+	/// flute: attack pulse progress per sample and strength
+	jet_step: f32,
+	jet_kick: f32,
+	/// mouth hole: covered tone rolls off the upper modes
+	jet_cover: f32,
+	/// asymmetric radiation at the lip plate
+	jet_h2: f32,
+	jet_lp: f32,
 	/// breath brightness (first difference)
 	kb: f32,
+	/// sax subtone: additional radiation loss, outside the waveguide
+	cover: f32,
+	/// Mouthpiece-end radiation on the saxes.
+	apex_wave: f32,
+	reed_flow: f32,
 }
 
 /// The delay slots: writes at widx & mask, the Lagrange taps at (widx - i0 .. widx - i0 - 3) &
@@ -741,11 +784,19 @@ fn run_voice<const KIND: i32, const FAST: bool>(
 		rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
 		let wn = rng as i32 as f32 * (1.0 / 2147483648.0);
 		tn += ct * (wn - tn);
-		*no += bo * wn;
 		let drv = gam * (gm + turb * tn);
 		let bi = lagrange_read::<FAST>(mb, widx, cm + n + om, d1);
-		let y;
-		if KIND == KIND_JET {
+		// At the flute edge the rocking air column alternately masks
+		// and exposes the turbulent jet over each cycle of the tone.
+		let air = if KIND == KIND_JET { 1.0 + clampr(1.8 * bi, -0.85, 0.85) } else { 1.0 };
+		let hiss = if KIND == KIND_JET {
+			x1 += c.jet_lp * (wn - x1);
+			1.49 * x1 // restore breath level lost to the high-frequency rolloff
+		} else {
+			wn
+		};
+		*no += bo * hiss * air;
+		let y = if KIND == KIND_JET {
 			// bore: one-pole loss lowpass, DC blocker, reflection
 			lp += cbs * (bi - lp);
 			dcy = lp - dcx + gs * dcy;
@@ -762,9 +813,21 @@ fn run_voice<const KIND: i32, const FAST: bool>(
 			let (s0, s1) = (at::<FAST, SHORT_LEN>(sb, sf, c0), at::<FAST, SHORT_LEN>(sb, sf - 1, c0.wrapping_sub(1)));
 			let jx = clampr(drv * (jn * tn - JET_GAIN * (s0 + fj * (s1 - s0))) + joff, -1.5, 1.5);
 			let jt = (jx * (1.0 - 0.148148148 * jx * jx) - soff) * ja;
-			put::<FAST, MAIN_LEN>(mb, cm + n, widx, jt + tmp);
+			// The first puff of air displaces the column, then recoils. One smooth
+			// bipolar pulse seeds the bore's fundamental instead of waiting hundreds
+			// of milliseconds for tiny random eddies to build it from silence.
+			let mut pulse = 0.0;
+			if s.jet_phase < 1.0 {
+				let x = 2.0 * s.jet_phase - 1.0;
+				pulse = c.jet_kick * x * (1.0 - x.abs());
+				s.jet_phase += c.jet_step;
+			}
+			put::<FAST, MAIN_LEN>(mb, cm + n, widx, jt + tmp + pulse);
 			widx = widx.wrapping_add(1);
-			y = bi + body * jt + JET_H2 * joff * bi * bi; // bore, jet sound at the mouth hole, jet asymmetry
+			// Bore, edge tone and jet asymmetry through the mouth hole.
+			let edge = c.jet_h2 * (1.0 + 2.0 * turb * tn);
+			lp2 += c.jet_cover * (bi + body * jt + edge * bi * bi - lp2);
+			lp2
 		} else {
 			// lattice / bell: 2-pole lowpass, reflection
 			let yl = bb0 * bi + lp;
@@ -802,8 +865,10 @@ fn run_voice<const KIND: i32, const FAST: bool>(
 				put::<FAST, MAIN_LEN>(mb, cm + n, widx, am + u);
 			}
 			widx = widx.wrapping_add(1);
-			y = (bi + am) + body * bi; // radiated through the lattice + some internal wave
-		}
+			let bell = (bi + am) + body * bi;
+			if KIND == KIND_CONE { bell + c.apex_wave * bm + c.reed_flow * u } else { bell }
+		};
+		let y = if KIND == KIND_CONE { y + c.cover * (yp - y) } else { y };
 		let yo = og * (y + kb * (y - yp));
 		yp = y;
 		*mo += yo;
@@ -926,6 +991,15 @@ fn process_voice(
 	if new_note {
 		s.glide.held = false;
 	}
+	let sax = (2..=5).contains(&e.instrument);
+	if pres > 0.0 {
+		s.release_k = 0.0;
+	} else if s.glide.held && (sax || e.kind == KIND_JET) {
+		// A quick lift cuts the air in 3 ms. Ease it off for a 22 ms decay.
+		let ease = 1.0 - clampr(-c.pressure_rate, 0.0, 1.0);
+		let ms = 3.0 + 19.0 * ease * ease;
+		s.release_k = 1.0 - math::exp2(-1442.7 * BLOCK as f32 * e.inv_sr / ms);
+	}
 	let mut note = s.glide.next(c.pitch, pres > 0.0, e.glide_n);
 	if note.is_nan() {
 		note = 60.0;
@@ -968,24 +1042,52 @@ fn process_voice(
 		l_cents = life * (s.lpo + 1.6 * s.lnf + 1.2 * s.lns);
 		l_br = life * (s.lbo + 0.06 * s.lbr);
 		l_lv = 1.0 + 0.05 * life * s.llv;
-		l_nz = fmax(1.0 + life * (s.lnn - 1.0 + 0.35 * s.lnz), 0.0);
+		// Below the flute's speaking pressure, rapid changes in the exposed
+		// breath can sound like crackle. Keep the per-note variation.
+		let flicker = if kind == KIND_JET { 0.11 } else { 0.35 };
+		l_nz = fmax(1.0 + life * (s.lnn - 1.0 + flicker * s.lnz), 0.0);
 		l_kp = 1.0 + life * (s.lkp - 1.0);
 		l_tg = 1.0 + life * (s.ltg - 1.0);
 	}
 	// breath smoothing (attack), timbre, tongue, growl
-	s.ps += (if life_on { fmin(e.kp * l_kp, 1.0) } else { e.kp }) * (pres - s.ps);
+	let kp = if s.release_k > 0.0 { s.release_k } else { fmin(e.kp * l_kp, 1.0) };
+	s.ps += kp * (pres - s.ps);
 	if s.ps < 1e-6 {
 		s.ps = 0.0;
 	}
 	let ps = s.ps;
 	s.ty += e.st.timbre * (clampr(c.timbre, -1.0, 1.0) - s.ty);
 	let ty = s.ty;
-	s.tongue = fmax(s.tongue * e.st.tongue, vplev); // ~16 ms
+	// Taper the flute's faster transients below its natural range, where
+	// a long bass tube needs more time to establish the fundamental.
+	let natural = if kind == KIND_JET { clampr((note - 43.0) / 17.0, 0.0, 1.0) } else { 0.0 };
+	let strike = if kind == KIND_JET { vplev + natural * (vp * vp - vplev) } else { vplev };
+	// A mono fingering can pass a tongue strike while keeping the note count.
+	// Require a jump from a relaxed tongue, not a sustained pressure ramp.
+	let retongue = kind == KIND_JET && s.tongue < 0.1 && vp > 0.45;
+	s.tongue = fmax(s.tongue * e.st.tongue, strike); // ~16 ms
 	if s.tongue < 1e-6 {
 		s.tongue = 0.0;
 	}
 	let tg = s.tongue;
-	let gr_t = clampr((ps - q[GROWL_FROM]) * 3.0, 0.0, 1.0) + e.shake;
+	if sax {
+		// 58 ms lip recovery. Reset on a fresh articulation, leave bends and slurs alone.
+		if wake || new_note {
+			s.bite_lag = 0.0;
+			s.air = 0.0;
+		}
+		s.air += 23.0 * BLOCK as f32 * e.inv_sr * (ps - s.air);
+		let hold = if new_note || wake { 0.0 } else { s.bite * (1.0 - 17.0 * BLOCK as f32 * e.inv_sr) };
+		s.bite = fmax(hold, vp * q[TONGUE] * l_tg);
+		s.bite_lag += 7.2 * BLOCK as f32 * e.inv_sr * (s.bite - s.bite_lag);
+		if s.bite_lag < 1e-6 {
+			s.bite_lag = 0.0;
+		}
+		if s.bite < 1e-6 {
+			s.bite = 0.0;
+		}
+	}
+	let gr_t = if sax { sax::growl(ps, q[GROWL_FROM]) } else { clampr((ps - q[GROWL_FROM]) * 3.0, 0.0, 1.0) } + e.shake;
 	s.growl += e.st.growl * (fmin(gr_t, 1.2) - s.growl);
 	if s.growl < 1e-6 {
 		s.growl = 0.0;
@@ -993,9 +1095,52 @@ fn process_voice(
 	let ebr = if life_on { q[TILT_BRIGHT] * ty + l_br } else { q[TILT_BRIGHT] * ty }; // embouchure brightness -1..1
 	let sub = q[TILT_BREATH] * fmax(-ty, 0.0); // subtone / covered amount 0..1
 
+	// The flute jet outruns the player's adjustment of the lip opening.
+	// A surging breath exposes the edge, a falling breath leaves loose air.
+	let (rise, spill) = if kind == KIND_JET {
+		if wake || new_note || retongue {
+			// A soft articulation gradually opens the lip plate; a hard one
+			// exposes the edge immediately. Held pressure then takes over.
+			let target = natural * clampr((vp - 0.45) * 2.0 * q[TONGUE] * l_tg, -0.5, 0.65);
+			if wake || new_note {
+				s.air = 0.0;
+				s.bite = target;
+				s.bite_lag = 0.0;
+			} else {
+				// Open the edge over ~5 ms, keeping the breath and bore continuous.
+				s.bite_lag = target - s.bite;
+			}
+		} else {
+			s.bite *= 1.0 - 8.0 * BLOCK as f32 * e.inv_sr;
+			if s.bite_lag.abs() >= 1e-6 {
+				let step = 180.0 * BLOCK as f32 * e.inv_sr * s.bite_lag;
+				s.bite += step;
+				s.bite_lag -= step;
+			}
+			if s.bite.abs() < 1e-6 {
+				s.bite = 0.0;
+			}
+		}
+		s.air += 16.0 * BLOCK as f32 * e.inv_sr * (ps - s.air);
+		(fmax(ps - s.air, 0.0), fmax(s.air - ps, 0.0))
+	} else {
+		(0.0, 0.0)
+	};
+
 	// pitch (with the automatic vibrato) and the fundamental
 	let vibs = q[VIB] * sin_turns(e.vph + 0.13 * v as f32);
 	let nt = if life_on { note + vibs + 0.01 * l_cents } else { note + vibs };
+	let nt = if kind == KIND_JET { nt - natural * (0.14 * rise + 0.20 * spill) } else { nt };
+	// Compensate for the few cents the subtone flattens the reed. A tongued attack settles
+	// up into the note as lip pressure catches up.
+	let nt = if sax {
+		// Lip pressure catches up with the tongue after about 85 ms. Let pitch settle
+		// there while the slower recovery continues to shape tone and amplitude.
+		let scoop = fmax(s.bite - s.bite_lag * s.bite_lag / (s.bite + 1e-6), 0.0);
+		nt + 0.072 * sub - 1.55 * scoop * (1.0 + sub) - 0.26 * fmax(s.air - ps, 0.0) + 0.035 * life * s.lns
+	} else {
+		nt
+	};
 	let pp = (sr * (1.0 / 440.0)) * math::exp2((69.0 - nt) * (1.0 / 12.0));
 	let f0 = 440.0 * math::exp2((nt - 69.0) * (1.0 / 12.0));
 	let isr = e.inv_sr;
@@ -1013,7 +1158,10 @@ fn process_voice(
 		fc = fmin(fmax(fc, 3.0 * f0), 7.0 * f0);
 		let cp = math::exp2(-fc * (6.2831853 * 1.442695) * isr);
 		b.cbs = 1.0 - cp;
-		b.gs = e.st.jet_dc; // DC blocker pole
+		// On an extended tube the fixed DC blocker would remove much of the
+		// fundamental and let the third mode take over. Keep the corner below
+		// the playing frequency and account for its phase in the loop length.
+		b.gs = fmax(e.st.jet_dc, 1.0 - 0.14 * w0);
 		// phase delays at f0: one-pole lowpass (lag) and DC blocker (lead)
 		let t_lp = atan_pos(cp * sw / (1.0 - cp * cw)) * p_2pi;
 		let ph_dc = atan2_r(sw, 1.0 - cw) - atan2_r(b.gs * sw, 1.0 - b.gs * cw);
@@ -1091,13 +1239,13 @@ fn process_voice(
 			* (1.0 - 0.08 * sub),
 		if kind == KIND_JET { 1.4 } else { 0.94 },
 	);
+	let gam_t = if sax { sax::support(gam_t * (1.0 + s.bite), ps, q[SPEAK], s.air) } else { gam_t };
 	b.gam = s.gam;
 	b.dgam = (gam_t - s.gam) * (1.0 / BLOCK as f32);
 	s.gam = gam_t;
-	// growl: an irregular throat flutter (~15 Hz; rate and depth wander over ~0.15-0.25 s, every
-	// cycle its own depth and length, now and then a burst) dips the drive, and a drive modulation
-	// at half the pitch (up to 200 Hz) pulls alternate periods apart (a subharmonic), its depth
-	// random per throat cycle
+	// Each roll has its own length and depth. The flute and saxes flutter around 24 Hz, with
+	// a separate sung growl on the saxes. Other reeds dip the drive around 15 Hz and modulate it
+	// at half the pitch (up to 200 Hz) to pull alternate periods apart.
 	let mut gmod = 0.0f32;
 	if s.growl > 0.0 {
 		let bdt = BLOCK as f32 * isr;
@@ -1111,7 +1259,8 @@ fn process_voice(
 		e.st.growl_depth.tick(&mut s.gd, nz());
 		s.gd = clampr(s.gd, -1.0, 1.0);
 		s.gb *= 1.0 - 6.5 * bdt;
-		s.gph += 15.0 * (1.0 + 0.3 * s.gn) * s.gcr * bdt;
+		let rate = if kind == KIND_JET || sax { 24.0 } else { 15.0 };
+		s.gph += rate * (1.0 + 0.3 * s.gn) * s.gcr * bdt;
 		if s.gph >= 1.0 {
 			s.gph -= s.gph as i32 as f32;
 			s.gcd = 0.75 + 0.25 * nz();
@@ -1121,20 +1270,50 @@ fn process_voice(
 				s.gb = 1.0;
 			}
 		}
-		s.gsph += clampr(0.5 * f0, 25.0, 200.0) * bdt;
+		let hz = if sax { 103.0 + 13.0 * s.gn + 8.0 * s.gcr } else { clampr(0.5 * f0, 25.0, 200.0) };
+		s.gsph += hz * bdt;
 		s.gsph -= s.gsph as i32 as f32;
 		s.grng = gr;
 		let gdc = fmin(clampr(1.0 + 0.4 * s.gd, 0.3, 1.4) * s.gcd * (1.0 + 0.5 * s.gb), 1.4);
 		let w = 0.5 + 0.5 * sin_turns(s.gph);
-		gmod = -1.1 * gdc * w * w + 0.7 * gdc * s.gpz * sin_turns(s.gsph);
+		gmod = if sax {
+			sax::throat(s, e.shake, gdc, w, f0)
+		} else if kind == KIND_JET {
+			// Flutter tongue: a brief interruption of the jet on each roll.
+			-1.4 * w * w * w
+		} else {
+			-1.1 * gdc * w * w + 0.7 * gdc * s.gpz * sin_turns(s.gsph)
+		};
 	}
-	let gm_t = 1.0 + q[GROWL] * s.growl * gmod + q[VIB_BREATH] * sin_turns(e.vph + 0.13 * v as f32 + 0.25);
+	let mut throat = q[GROWL] * s.growl * gmod;
+	if kind == KIND_JET {
+		throat = fmax(throat, -1.0); // the tongue closes the jet, never reverses it
+	} else if sax {
+		throat = fmax(throat, -0.88);
+	}
+	let mut breath_vib = q[VIB_BREATH] * sin_turns(e.vph + 0.13 * v as f32 + 0.25);
+	if kind == KIND_JET {
+		// Let the breath pulse bloom after the attack. Life varies its depth.
+		breath_vib *= natural * clampr(s.air * 1.8, 0.0, 1.0) * clampr(1.0 + 0.52 * life * s.lbr, 0.0, 1.8);
+	}
+	let gm_t = 1.0 + throat + breath_vib;
 	b.gm = s.gm;
 	b.dgm = (gm_t - s.gm) * (1.0 / BLOCK as f32);
 	s.gm = gm_t;
 	// output gain: physics, optionally scaled with breath
 	let psc = clampr(ps, 0.0, 1.3);
 	let mut og_t = q[LEVEL] * ((1.0 - q[DYN_GAIN]) + q[DYN_GAIN] * psc);
+	if kind == KIND_JET {
+		og_t *= fmax(1.0 + 0.32 * throat + breath_vib + natural * (0.12 * life * s.llv - 0.36 * rise), 0.0);
+		og_t *= 1.0 + s.bite;
+	}
+	if sax {
+		og_t *= sax::bloom(ps, q[SPEAK], e.p_low * f0 * isr);
+		// A fast tongue opens the reed abruptly. Without this transient compensation the
+		// reed closes under the pressure kick and a strong attack can be quieter than a soft one.
+		let lift = 4.4 * s.bite - 0.95 * fmax(ps - s.air, 0.0);
+		og_t *= 1.0 + clampr(lift, -0.28, 0.4) - 0.18 * sax::relax(s);
+	}
 	if life_on {
 		og_t *= l_lv;
 	}
@@ -1145,7 +1324,19 @@ fn process_voice(
 	// speaking pressure, then settles to a quieter part of the tone; tongue "t" burst
 	b.turb = q[TURB] * (1.0 + 2.0 * sub) + 0.1 * tg;
 	b.ct = 0.25;
-	let nr = clampr(ps * e.inv_p0, 0.0, 1.0);
+	let mut nr = clampr(ps * e.inv_p0, 0.0, 1.0);
+	if kind == KIND_JET {
+		// Round seven-bit pressure steps in exposed air over ~18 ms.
+		// Keep tongue attacks, releases and bore excitation immediate.
+		if wake || new_note || pres <= 0.0 || tg > 0.1 {
+			s.x2 = nr;
+		} else {
+			// Limit the lag to roughly one step at the default threshold.
+			let prev = clampr(s.x2, nr - 0.08, nr + 0.08);
+			s.x2 = prev + 56.0 * BLOCK as f32 * e.inv_sr * (nr - prev);
+			nr = s.x2;
+		}
+	}
 	let speaking = clampr((ps - clampr(q[SPEAK], 0.02, 0.6)) * 4.0, 0.0, 1.0);
 	b.bo = 0.02 * (q[BREATH] * nr * nr * (1.0 - 0.6 * speaking) * (1.0 + 2.0 * sub) * (0.5 + 0.5 * psc) + q[TONGUE_NOISE] * tg * nr);
 	if life_on {
@@ -1153,7 +1344,50 @@ fn process_voice(
 	}
 	b.body = q[BODY];
 	b.kb = clampr(q[BR_BREATH], 0.0, 8.0) * psc * psc;
-	b.joff = clampr(q[JET_OFF], 0.0, 0.9);
+	if sax {
+		sax::voicing(&mut b, s, e, sub, ebr, e.p_low * f0 * isr);
+	}
+	if kind == KIND_JET {
+		// Also re-arm when a player takes a breath with the key held.
+		if new_note || wake || ps < q[SPEAK] * 0.25 {
+			s.jet_phase = 0.0;
+		}
+		if s.jet_phase < 1.0 && (ps >= q[SPEAK] || s.jet_phase > 0.0) {
+			// A quickly rearticulated tube may still be ringing. Align the
+			// first push with it so a soft attack cannot cancel the column.
+			if s.jet_phase == 0.0 {
+				let first = mb[(s.widx.wrapping_sub((0.75 * s.d1) as u32) & MM) as usize];
+				let last = mb[(s.widx.wrapping_sub((0.25 * s.d1) as u32) & MM) as usize];
+				s.pm1 = if first - last > 0.008 { -1.0 } else { 1.0 };
+			}
+			b.jet_step = f0 * isr;
+			b.jet_kick = s.pm1 * (0.22 + 0.82 * q[TONGUE] * tg * l_tg);
+		}
+		let upper = clampr((note - 58.0) / 28.0, 0.0, 1.0);
+		// A short upper-register tube needs a more definite puff to
+		// establish its tone before the player reaches full pressure.
+		let top = clampr((note - 72.0) / 12.0, 0.0, 1.0);
+		b.jet_kick *= 1.0 + 0.44 * top * clampr((0.35 - pres) * 5.0, 0.0, 1.0);
+		// A faster, narrower jet favours even harmonics in the upper
+		// register. Shape the radiation outside the feedback loop.
+		b.joff = clampr(q[JET_OFF] * (0.5 + 0.75 * psc + 0.7 * ebr), 0.0, 0.8);
+		let edge = 0.38 + 1.08 * psc + 0.36 * ebr + life * (1.1 * s.lbr + 0.6 * s.lns) + 1.8 * (gm_t - 1.0);
+		b.jet_h2 = b.joff * clampr(1.0 + upper * edge + 2.25 * rise - 1.6 * spill + 2.0 * s.bite, 0.25, 3.5);
+		// The breath bus bypasses the radiation high-pass. Follow its low
+		// register attenuation so air cannot drown out a transposed bass note.
+		let radiation = fmin(f0 / fmax(q[RAD_HP], 1.0), 1.0);
+		b.bo *= (1.0 + 2.5 * speaking - 2.0 * throat) * radiation;
+		b.bo *= 1.0 + 0.42 * upper + 1.35 * rise + spill;
+		b.turb = fmin(b.turb * (1.0 - 2.5 * throat + upper * (0.65 + 0.75 * rise)), 0.4);
+		b.body *= clampr(0.25 + 0.8 * psc + 0.32 * ebr + 0.45 * rise - 0.5 * spill, 0.1, 1.4);
+		b.jet_cover = 1.0 - math::exp2(-w0 * 1.442695 * fmax(1.2 + 1.55 * psc + 1.15 * ebr, 1.0));
+		// Round off the white hiss above the breath formant. Filter only
+		// the radiated air so the waveguide keeps its original turbulence.
+		b.jet_lp = 1.0 - math::exp2(-(1.4 - 0.46 * top) * q[NOISE_HZ] * (6.2831853 * 1.442695) * isr);
+	}
+	if sax || kind == KIND_JET {
+		b.bo *= air_gain(ps, nr, note, sax);
+	}
 	b.soff = b.joff * (1.0 - 0.148148148 * b.joff * b.joff);
 	b.ja = JET_AMP;
 	b.jn = if kind == KIND_JET { 4.0 * b.turb } else { 0.0 };
@@ -1178,7 +1412,17 @@ fn process_voice(
 		reset_voice(s, v);
 		return;
 	}
-	if pres <= 0.0 && peak < 2e-5 {
+	if kind == KIND_JET {
+		// A held key can fade to breath alone. Track the peak through
+		// zero crossings and scale the quiet threshold by voice gain.
+		// Re-arm well below speaking pressure so slight fluctuations
+		// can't repeatedly kick a sounding note.
+		s.ls = fmax(peak, s.ls * e.st.tongue);
+		if s.jet_phase >= 1.0 && ps < 0.88 * q[SPEAK] && s.ls < 0.025 * s.og {
+			s.jet_phase = 0.0;
+		}
+	}
+	if pres <= 0.0 && peak < 2e-5 && (!sax || s.air < 0.006) {
 		s.quiet += 1;
 		if s.quiet > (pp * (1.0 / BLOCK as f32)) as i32 + 3 {
 			s.active = 0;
@@ -1227,6 +1471,11 @@ impl Wind {
 		self.preset = index;
 		self.ps = self.p;
 		self.instrument_changed();
+		// A silent preset change must not inherit the previous instrument's
+		// vibrato clock. Keep the phase continuous across a live edit.
+		if self.active_voices() == 0 {
+			self.vph = 0.0;
+		}
 	}
 }
 
@@ -1237,7 +1486,7 @@ unsafe impl Engine for Wind {
 		title: Some(c"Wind"),
 		short_name: c"wind",
 		summary: c"woodwinds: reed and jet driven bores, cylindrical and conical (9 presets)",
-		// pressure, pressure_rate, timbre (the embouchure), motion.accel_g (the saxes' growl); sustain is not read
+		// pressure, pressure_rate, timbre (the embouchure), motion.accel_g (saxes and flute); sustain is not read
 		inputs: input::PRESSURE | input::PRESSURE_RATE | input::TIMBRE | input::ACCEL,
 		max_voices: MAX_VOICES as i32,
 		tail_seconds: 2.0,
@@ -1310,6 +1559,11 @@ unsafe impl Engine for Wind {
 		if self.shake.is_nan() {
 			self.shake = 0.0;
 		}
+		// Start a fresh air pulse after silence. A vibrato rate edit between
+		// phrases must not shift the attack of the next flute note.
+		if self.kind == KIND_JET && self.active_voices() == 0 {
+			self.vph = 0.0;
+		}
 		self.vph += clampr(self.ps[VIB_HZ], 0.1, 12.0) * (BLOCK as f32 / sr);
 		self.vph -= self.vph as i32 as f32;
 
@@ -1354,6 +1608,7 @@ unsafe impl Engine for Wind {
 		let g1 = (db2lin(clampr(q[F1_DB], -24.0, 24.0)) - 1.0) * c1.k;
 		let g2 = (db2lin(clampr(q[F2_DB], -24.0, 24.0)) - 1.0) * c2.k;
 		let cn = svf_hz(q[NOISE_HZ], sr, 0.7);
+		let sax = (2..=5).contains(&self.instrument);
 		let (mut hp, mut lpo, mut a1, mut a2, mut b1, mut b2) =
 			(self.hp_s, self.lp_s, self.f1s.ic1, self.f1s.ic2, self.f2s.ic1, self.f2s.ic2);
 		let (mut n1, mut n2) = (self.nbs.ic1, self.nbs.ic2);
@@ -1366,8 +1621,11 @@ unsafe impl Engine for Wind {
 			let (v1, _) = svf_tick(lpo, &mut a1, &mut a2, &c1);
 			let (w1, _) = svf_tick(lpo, &mut b1, &mut b2, &c2);
 			let nb = if nm.abs() < 1e4 { nm } else { 0.0 };
-			let (u1, _) = svf_tick(nb, &mut n1, &mut n2, &cn);
-			let y = lpo + g1 * v1 + g2 * w1 + cn.k * u1;
+			let (u1, u2) = svf_tick(nb, &mut n1, &mut n2, &cn);
+			// Blend the lower skirt of the breath formant into the sax
+			// sound, keeping air audible without a separate bright hiss.
+			let air = if sax { 0.49 * u1 + 0.69 * u2 } else { u1 };
+			let y = lpo + g1 * v1 + g2 * w1 + cn.k * air;
 			// DC blocker (~10 Hz) and soft limit above 4 (asymptote 8)
 			s1 = dc * s1 + y - xp;
 			xp = y;
@@ -1471,6 +1729,253 @@ mod tests {
 			for (k, d) in PARAMS.iter().enumerate() {
 				assert_eq!(p.param(d.name.to_bytes()).map(f32::to_bits), Some(FACTORY[i][k].to_bits()), "preset {i}, {:?}", d.name);
 			}
+		}
+	}
+
+	/// A staccato low C used to give only hiss for its first 100-200 ms. Measure
+	/// the pitch itself, so turning up the breath doesn't make the test pass.
+	#[test]
+	fn flute_speaks_in_a_short_note() {
+		for rate in [22050, 48000, 96000] {
+			// SAFETY: plain data, zeroed is a value (the Engine contract); the bulk region
+			let mut e: std::boxed::Box<Wind> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			e.init(core::ptr::null_mut(), &mut *bulk, rate, 1);
+			e.set_preset(8);
+			let mut c = NoteControls { pitch: 60.0, starts: 1, pressure: 0.05, gate: 1, ..NOTE_AT_REST };
+			let mut out = [0.0; BLOCK];
+			let mut tone = |c: NoteControls| {
+				let mut re = 0.0;
+				let mut im = 0.0;
+				let mut n = 0;
+				while n < rate / 10 {
+					e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+					for sample in out {
+						let phase = n as f32 * 261.626 / rate as f32;
+						re += sample * sin_turns(phase + 0.25);
+						im += sample * sin_turns(phase);
+						n += 1;
+					}
+				}
+				2.0 * math::sqrt(re * re + im * im) / n as f32
+			};
+			assert!(tone(c) < 0.001, "{rate}: below the speaking pressure");
+			c.pressure = 0.55;
+			assert!(tone(c) > 0.01, "{rate}: no low C in the first 100 ms");
+		}
+	}
+
+	#[test]
+	fn sax_and_flute_hold_the_release_velocity_until_the_next_breath() {
+		// SAFETY: plain data, zeroed is a value (the Engine contract).
+		let mut e: std::boxed::Box<Wind> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		e.init(core::ptr::null_mut(), &mut *bulk, 48000, 1);
+		for preset in [2, 3, 4, 5, 8] {
+			e.set_preset(preset);
+			let mut out = [0.0; BLOCK];
+			let mut release = |speed: f32| {
+				let mut c = NoteControls { pitch: 67.0, pressure: 0.7, starts: 1, gate: 1, ..NOTE_AT_REST };
+				for _ in 0..150 {
+					e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+				}
+				assert_eq!(e.vs[0].release_k, 0.0);
+				(c.gate, c.pressure, c.pressure_rate) = (0, 0.0, -speed);
+				for _ in 0..15 {
+					e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+					c.pressure_rate = 0.0;
+				}
+				e.vs[0].ps
+			};
+			assert!(release(0.1) > 4.0 * release(0.9));
+		}
+	}
+
+	/// At the same held pressure a quick tongue should speak more strongly
+	/// than a soft one, then the two should settle to a similar level.
+	#[test]
+	fn flute_strike_shapes_the_attack_then_yields_to_pressure() {
+		let play = |strike: f32| {
+			// SAFETY: plain data, zeroed is a value (the Engine contract); the bulk region
+			let mut e: std::boxed::Box<Wind> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			e.init(core::ptr::null_mut(), &mut *bulk, 48000, 1);
+			e.set_preset(8);
+			let mut c = NoteControls { pitch: 72.0, starts: 1, pressure: 0.625, pressure_rate: strike, gate: 1, ..NOTE_AT_REST };
+			let mut out = [0.0; BLOCK];
+			let mut energy = [0.0; 6];
+			for window in &mut energy {
+				for _ in 0..4800 / BLOCK {
+					e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+					c.pressure_rate = 0.0;
+					*window += out.iter().map(|x| x * x).sum::<f32>();
+				}
+			}
+			energy
+		};
+		let soft = play(0.25);
+		let sharp = play(0.82);
+		assert!(sharp[0] > 2.0 * soft[0]);
+		assert!((0.9..1.1).contains(&(sharp[5] / soft[5])));
+	}
+
+	/// A mono finger change can re-tongue without advancing starts. The strike
+	/// opens the edge once, leaving the air column and sustained pressure alone.
+	#[test]
+	fn flute_retongues_on_a_strike_but_not_a_pressure_ramp() {
+		// SAFETY: plain data, zeroed is a value (the Engine contract); the bulk region
+		let mut e: std::boxed::Box<Wind> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		e.init(core::ptr::null_mut(), &mut *bulk, 48000, 1);
+		e.set_preset(8);
+		let mut c = NoteControls { pitch: 72.0, starts: 1, pressure: 0.6, pressure_rate: 0.47, gate: 1, ..NOTE_AT_REST };
+		let mut out = [0.0; BLOCK];
+		let mut play = |rate: f32, blocks: usize| {
+			c.pressure_rate = rate;
+			for _ in 0..blocks {
+				e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+			}
+			let s = &e.vs[0];
+			assert!(s.air > 0.59 && s.jet_phase >= 1.0);
+			s.bite
+		};
+		assert_eq!(play(0.47, 1000), 0.0);
+		for i in 0..=100 {
+			assert_eq!(play(i as f32 * 0.01, 1), 0.0);
+		}
+		play(0.0, 150);
+		let peak = play(0.95, 40);
+		assert!(peak > 0.3);
+		assert!(play(0.95, 300) < peak * 0.3);
+	}
+
+	/// Let the tail of each low C ring into the next. Vary the gap by a
+	/// little more than one period to cover both signs of the returning wave.
+	#[test]
+	fn flute_soft_repeats_keep_the_fundamental() {
+		// SAFETY: plain data, zeroed is a value (the Engine contract).
+		let mut e: std::boxed::Box<Wind> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		e.init(core::ptr::null_mut(), &mut *bulk, 48000, 1);
+		e.set_preset(8);
+		let mut out = [0.0; BLOCK];
+		let mut first = 0.0;
+		for starts in 1..=24 {
+			let mut c = NoteControls { pitch: 60.0, starts, pressure_rate: 0.35, gate: 1, ..NOTE_AT_REST };
+			let (mut re, mut im) = (0.0, 0.0);
+			for block in 0..165 {
+				c.pressure = fmin(0.05 + 0.01 * block as f32, 0.25);
+				e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+				c.pressure_rate = 0.0;
+				if block >= 45 {
+					for (i, y) in out.iter().enumerate() {
+						let phase = (block * BLOCK + i) as f32 * (261.626 / 48000.0);
+						re += y * sin_turns(phase + 0.25);
+						im += y * sin_turns(phase);
+					}
+				}
+			}
+			let power = re * re + im * im;
+			if starts == 1 {
+				first = power;
+			}
+			assert!(power > 0.4 * first, "strike {starts}: {power} vs {first}");
+			(c.gate, c.pressure, c.pressure_rate) = (0, 0.0, -0.55);
+			for _ in 0..56 + starts % 9 {
+				e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+				c.pressure_rate = 0.0;
+			}
+		}
+	}
+
+	/// Preserve the crescendo up to speaking pressure, then let a quiet
+	/// sounding note stand out from the hiss, especially high on the flute.
+	#[test]
+	fn winds_keep_the_air_crescendo_and_full_breath() {
+		for (sax, pitch) in [(true, 44.0), (true, 63.0), (false, 84.0)] {
+			let mut last = 0.0;
+			for step in 1..=127 {
+				let nr = step as f32 / 127.0;
+				let level = nr * nr * air_gain(0.12 * nr, nr, pitch, sax);
+				assert!(level > last);
+				last = level;
+			}
+			assert!(air_gain(0.06, 0.5, pitch, sax) > 0.8);
+			assert!((0.45..0.62).contains(&last));
+			assert_eq!(air_gain(0.7, 1.0, pitch, sax), 1.0);
+		}
+		assert_eq!(air_gain(0.13, 1.0, 72.0, false), 1.0);
+	}
+
+	/// A steady, sub-threshold breath should have audible air without
+	/// random dropouts or bright static. Measure 50 ms windows after onset.
+	#[test]
+	fn flute_air_stays_even_below_the_speaking_pressure() {
+		// SAFETY: plain data, zeroed is a value (the Engine contract).
+		let mut e: std::boxed::Box<Wind> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+		e.init(core::ptr::null_mut(), &mut *bulk, 48000, 1);
+		e.set_preset(8);
+		e.p[LIFE] = 0.52;
+		e.ps[LIFE] = 0.52;
+		let mut c = NoteControls { pitch: 72.0, starts: 1, gate: 1, pressure: 11.0 / 127.0, ..NOTE_AT_REST };
+		let mut out = [0.0; BLOCK];
+		let (mut min, mut max, mut energy, mut diff, mut prev) = (1.0, 0.0, 0.0, 0.0, 0.0);
+		for i in 0..32 {
+			let mut power = 0.0;
+			for _ in 0..2400 / BLOCK {
+				e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+				for y in out {
+					power += y * y;
+					diff += (y - prev) * (y - prev);
+					prev = y;
+				}
+			}
+			energy += power;
+			if i >= 4 {
+				min = fmin(min, power);
+				max = fmax(max, power);
+			}
+		}
+		assert!(min > 1e-6 && max < 2.0 * min, "{min}..{max}");
+		assert!(diff < 0.22 * energy, "{diff} vs {energy}");
+
+		// One MPE pressure step: take the edge off, then settle.
+		let start = e.vs[0].x2;
+		c.pressure = 12.0 / 127.0;
+		let target = c.pressure / e.ps[SPEAK];
+		for _ in 0..288 / BLOCK {
+			e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+		}
+		assert!(e.vs[0].x2 > start && e.vs[0].x2 < (start + target) * 0.5);
+		for _ in 0..4800 / BLOCK {
+			e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+		}
+		assert!((e.vs[0].x2 - target).abs() < 0.001);
+	}
+
+	/// Two gentle swells with one held key. A small pressure dip must not kick
+	/// the tube again, but a breath-only interval must allow the next swell to speak.
+	#[test]
+	fn flute_recovers_after_the_tone_fades_with_the_key_held() {
+		for rate in [48000, 96000, 192000] {
+			// SAFETY: plain data, zeroed is a value (the Engine contract); the bulk region
+			let mut e: std::boxed::Box<Wind> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			let mut bulk: std::boxed::Box<BulkMemory> = unsafe { std::boxed::Box::new_zeroed().assume_init() };
+			e.init(core::ptr::null_mut(), &mut *bulk, rate, 1);
+			e.set_preset(8);
+			let mut out = [0.0; BLOCK];
+			let mut blow = |pressure: f32| {
+				let c = NoteControls { pitch: 72.0, starts: 1, gate: 1, pressure, ..NOTE_AT_REST };
+				for _ in 0..rate as usize / (2 * BLOCK) {
+					e.process(&[c], &INSTRUMENT_AT_REST, &mut out);
+				}
+				e.vs[0].jet_phase
+			};
+			assert!(blow(0.147) >= 1.0);
+			assert!(blow(0.115) >= 1.0);
+			assert_eq!(blow(0.06), 0.0);
+			assert!(blow(0.147) >= 1.0);
 		}
 	}
 

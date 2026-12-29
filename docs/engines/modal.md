@@ -17,7 +17,7 @@ Crate `rust/engines/modal` (Rust), component id `com.sorbet-ai.awva.modal`.
 | pressure rate | `pressure_rate`, how fast the pressure moves: > 0 while the note is struck, < 0 while it is released | note-on velocity (a strike that fades), note-off velocity (the release) |
 | timbre | `timbre`, -1 .. 1 | MPE: CC74 of the note's channel; MIDI 1.0: CC74 (64 = 0) or CC1; MIDI 2.0: Registered Per-Note Controller 74, CC74 (bipolar) |
 | sustain | `sustain`, 0 .. 1 (0 at rest) | CC64 |
-| spin | `motion.spin[3]`, the angular rate about each axis, -1 .. 1 | a host's gyroscope (not from MIDI yet) |
+| spin | `motion.spin[3]`, the angular rate about each axis, -1 .. 1 | a host's gyroscope or AWVA MIDI 2.0 Assignable Controllers 0x14 to 0x16 |
 
 An input not listed makes no difference to the sound; each listed one changes it in at least one preset (the contract suite checks both). What each does in this engine: "Playing" below. MIDI in detail: [Playing with MIDI 2.0 and MPE](../midi.md).
 

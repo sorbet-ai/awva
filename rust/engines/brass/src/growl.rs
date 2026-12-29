@@ -10,7 +10,8 @@
 //! takes pressure away, and the cavity smooths what it takes (a few ms).
 //!   cavity    dr/dt = (U_g - U_r) / C, r = p_mouth / p_lung (C: a 3 ms drain through the reed)
 //!   glottis   U_g = A_g sqrt(1 - r), A_g = A0 (1 - d a (1 - g)), the reed U_r = AR sqrt(r)
-//!   m         r / r0 (r0: the open glottis's r, so m = 1 with no voice)
+//!   m         r / r0 times a blend of steady and instantaneous glottal flow.
+//!             With the glottis open r = r0 and m = 1.
 //!   g(t)      the glottal opening: a Rosenberg pulse (open quotient 0.62, the closing over 27 % of
 //!             the cycle), a per pulse (shimmer), every 2nd or 3rd pulse less open in an episode
 //!             (the supraglottic folds: period 2 or 3), glottal aspiration noise (white, 500 Hz to
@@ -20,8 +21,8 @@
 //!             sign) drifting (Ornstein-Uhlenbeck, sigma 4 Hz, 0.3 s; never within 6 Hz); a legato
 //!             change glides it over 50 ms and draws the detune again
 //!   jitter    the period as AR(1) noise (phi 0.5), 1 % (calm) to 4 % (full chaos) local jitter
-//!   depth     d = growl x S((p - growl_from) / 0.35) (S a smoothstep; 0.05 hysteresis down) x
-//!             sqrt(p / (growl_from + 0.35)) x a per-note factor (+-3 dB) x a slow random intensity
+//!   depth     d = growl x S (smoothstep over the remaining pressure, with a little hysteresis) x
+//!             sqrt(p / (growl_from + span)) x a per-note factor (+-1.5 dB) x a slow random intensity
 //!             (log-normal, Ornstein-Uhlenbeck, 130 ms, growl_wander dB rms) x rare dropouts (0.3 a
 //!             second, 60-150 ms at 0.3, 20 ms edges) x an onset burst (1 + B e^(-t / 60 ms), B =
 //!             growl_attack x the strike) x the engine's scale; at most 0.9
@@ -61,10 +62,9 @@ pub struct Params {
 pub struct Voice {
 	rng: u32,
 	held_prev: i32,
-	latch: i32,
 	on: i32,
 	/// the pressure law S, smoothed
-	sp: f32,
+	pub(super) sp: f32,
 	/// the onset delay left (s)
 	dly: f32,
 	/// the onset burst's envelope and amplitude B
@@ -101,14 +101,13 @@ pub struct Voice {
 	r: f32,
 	/// the depth at the end of the last block
 	d_last: f32,
-	/// the engine's flow noise factor (1: none extra; up to 3 at full growl)
+	/// Extra turbulence proportional to the actual depth, unity at rest.
 	pub chan: f32,
 }
 
 pub const VOICE_ZERO: Voice = Voice {
 	rng: 0,
 	held_prev: 0,
-	latch: 0,
 	on: 0,
 	sp: 0.0,
 	dly: 0.0,
@@ -206,6 +205,18 @@ fn hum_of(p: &Params, f0: f32) -> f32 {
 	f
 }
 
+/// Keep a sung octave through vibrato at the fold. A fresh breath uses
+/// 106–212 Hz. Allow about two semitones of overlap in either direction.
+fn follow_octave(target: f32, current: f32) -> f32 {
+	if target < 119.0 && current > 160.0 {
+		target * 2.0
+	} else if target > 189.0 && current < 150.0 {
+		target * 0.5
+	} else {
+		target
+	}
+}
+
 fn draw_detune(g: &mut Voice, p: &Params) {
 	g.dsign = if uni(&mut g.rng) < 0.0 { -1.0 } else { 1.0 };
 	g.delta = g.dsign * clampf(p.detune, 6.0, 50.0) * (1.05 + 0.55 * uni(&mut g.rng)); // x 0.5 .. 1.6
@@ -219,7 +230,7 @@ fn note(g: &mut Voice, p: &Params, f0: f32, strike: f32, legato: bool) {
 	}
 	g.fv = hum_of(p, f0) + g.delta;
 	g.dly = 0.03 + 0.03 * uni(&mut g.rng); // 0 .. 60 ms
-	g.base = exp2s(0.5 * uni(&mut g.rng)); // +-3 dB
+	g.base = exp2s(0.25 * uni(&mut g.rng)); // +-1.5 dB
 	g.x = gauss(&mut g.rng);
 	let st = clampf(strike, 0.0, 1.0);
 	g.bamp = clampf(p.attack, 0.0, 3.0) * st;
@@ -264,13 +275,11 @@ pub fn block(
 	let bdt = n as f32 * dt;
 
 	// the pressure law (hysteresis on the way down), the onset delay, the release
-	let from = clampf(pp.from, 0.3, 1.5);
-	if p > from {
-		g.latch = 1;
-	} else if p < from - 0.05 {
-		g.latch = 0;
-	}
-	let xs = clampf((p - from + (if g.latch != 0 { 0.05 } else { 0.0 })) * (1.0 / 0.35), 0.0, 1.0);
+	// Leave room to reach full growl on MIDI (maximum pressure 1), even
+	// with a late threshold. Keep a playable transition on extended sensors.
+	let from = clampf(pp.from, 0.0, 1.5);
+	let span = clampf(1.0 - from, 0.15, 0.35);
+	let xs = clampf((p - from) / span + 0.12 * g.sp, 0.0, 1.0);
 	let mut st = if held { fmin(xs * xs * (3.0 - 2.0 * xs) + fmax(shake, 0.0), 1.2) } else { 0.0 };
 	if g.dly > 0.0 {
 		g.dly -= bdt;
@@ -294,7 +303,7 @@ pub fn block(
 		g.burst *= fmax(1.0 - bdt * (1.0 / 0.06), 0.0);
 	}
 	let wl = clampf(pp.wander, 0.0, 6.0) * (1.0 / 6.0206); // dB -> octaves of level
-	let pr = fsqrt(clampf(p, 0.0, 2.0) * (1.0 / (from + 0.35)));
+	let pr = fsqrt(clampf(p, 0.0, 2.0) * (1.0 / (from + span)));
 	let d_t = clampf(growl * g.sp * pr * g.base * exp2s(wl * g.x) * g.drop * (1.0 + g.bamp * g.burst) * scale, 0.0, 0.9);
 	// the chaos: with the pressure and growl_rough, raised by the burst
 	let c = clampf(
@@ -306,7 +315,7 @@ pub fn block(
 	let shim = (0.5 + 2.5 * c) * (1.0 / 6.8); // octaves of spread (/ 1.13 / 6.02 dB)
 	let share = 0.1 + 0.4 * c;
 	let nlev = exp2s((-30.0 + 20.0 * c) * (1.0 / 6.0206)) * 4.0;
-	g.chan = 1.0 + 2.0 * g.sp * (if growl > 0.0 { 1.0 } else { 0.0 });
+	g.chan = 1.0 + d_t;
 	// the episodes: in one, leave with 1 / 250 ms; out, enter with share / (1 - share) / 250 ms
 	{
 		let k = bdt * (1.0 / 0.25);
@@ -328,7 +337,7 @@ pub fn block(
 		if g.dsign * g.delta < 6.0 {
 			g.delta = g.dsign * (12.0 - g.dsign * g.delta);
 		}
-		let ft = hum_of(pp, f0) + g.delta;
+		let ft = follow_octave(hum_of(pp, f0), g.fv - g.delta) + g.delta;
 		if g.fv <= 0.0 {
 			g.fv = ft;
 		}
@@ -376,7 +385,10 @@ pub fn block(
 		let ag = A0 * clampf(1.0 - fmin(d * amp, 0.95) * (1.0 - open), 0.02, 1.0);
 		r += hc * (ag * fsqrt(fmax(1.0 - r, 0.0)) - AR * fsqrt(fmax(r, 0.0)));
 		r = clampf(r, 0.01, R0);
-		*mi = fmin(r * INV_R0, 1.0);
+		// The cavity averages the pressure. A portion of the airflow still
+		// follows the glottal pulse directly, carrying its irregular edges.
+		let flow = 0.74 + (0.26 / A0) * ag;
+		*mi = fmin(r * INV_R0, 1.0) * flow;
 	}
 	g.ph = ph;
 	g.ej = ej;
@@ -393,4 +405,22 @@ pub fn block(
 		g.r = R0;
 	}
 	true
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn vibrato_across_the_fold_keeps_the_sung_octave() {
+		for start in [107.0, 211.0] {
+			let mut f = start;
+			for target in [106.1, 211.9, 106.1, 211.9] {
+				f = follow_octave(target, f);
+				assert!((f - start).abs() < 2.0);
+			}
+		}
+		assert_eq!(follow_octave(124.0, 210.0), 124.0);
+		assert_eq!(follow_octave(180.0, 106.0), 180.0);
+	}
 }

@@ -114,6 +114,7 @@ pub const OP_REGISTERED_PNC: u8 = 0x0;
 pub const OP_ASSIGNABLE_PNC: u8 = 0x1;
 pub const OP_REGISTERED_CONTROLLER: u8 = 0x2;
 pub const OP_ASSIGNABLE_CONTROLLER: u8 = 0x3;
+pub const OP_PER_NOTE_PITCH_BEND: u8 = 0x6;
 pub const OP_NOTE_OFF: u8 = 0x8;
 pub const OP_NOTE_ON: u8 = 0x9;
 pub const OP_POLY_PRESSURE: u8 = 0xa;
@@ -164,6 +165,10 @@ pub const fn channel_pressure(channel: u8, pressure: u32) -> [u32; 4] {
 /// the channel's pitch bend (bipolar 32-bit: 0x8000_0000 the centre)
 pub const fn pitch_bend(channel: u8, bend: u32) -> [u32; 4] {
 	event(OP_PITCH_BEND, channel, 0, 0, bend)
+}
+/// a note's pitch bend (bipolar 32-bit, relative to the note's tuning)
+pub const fn per_note_pitch_bend(channel: u8, key: u8, bend: u32) -> [u32; 4] {
+	event(OP_PER_NOTE_PITCH_BEND, channel, key, 0, bend)
 }
 /// a note's own pitch, absolute (Registered Per-Note Controller 3, Pitch 7.25: to_pitch725)
 pub const fn note_pitch(channel: u8, key: u8, pitch: u32) -> [u32; 4] {
@@ -235,6 +240,7 @@ struct Slot {
 	pending: u8,
 	age: u32,
 	abs_pitch: f32,
+	note_bend: f32,
 	pitch: f32,
 	pres: f32,
 	rate: f32,
@@ -256,6 +262,7 @@ const SLOT_FREE: Slot = Slot {
 	pending: 0,
 	age: 0,
 	abs_pitch: 0.0,
+	note_bend: 0.0,
 	pitch: 69.0,
 	pres: 0.0,
 	rate: 0.0,
@@ -289,8 +296,9 @@ pub struct Decoder<const NOTES: usize> {
 	fade: f32, // the strike's fade a step
 	age: u32,
 	members: i32,
-	bend: f32,            // the instrument's bend (semitones)
-	chan_bend: [f32; 16], // semitones, member channels
+	bend: f32,                  // the instrument's bend (semitones)
+	chan_bend: [f32; 16],       // semitones, member channels
+	note_bend_range: [f32; 16], // Registered Controller 0/7, independent of the MPE range
 	chan_timbre: [f32; 16],
 	chan_pres: [f32; 16],
 	chan_pres_set: [bool; 16],
@@ -316,6 +324,7 @@ impl<const NOTES: usize> Decoder<NOTES> {
 		self.members = 15;
 		self.bend = 0.0;
 		self.chan_bend = [0.0; 16];
+		self.note_bend_range = [48.0; 16];
 		self.chan_timbre = [0.0; 16];
 		self.chan_pres = [0.0; 16];
 		self.chan_pres_set = [false; 16];
@@ -478,14 +487,15 @@ impl<const NOTES: usize> Decoder<NOTES> {
 		}
 		-1
 	}
-	/// a slot's pitch: its key, the instrument's bend and its channel's (or its own, absolute)
+	/// A per-note bend offsets either the key with its channel bend or an absolute tuning.
 	fn pitch_of(&self, s: usize) -> f32 {
 		let m = &self.slot[s];
-		if m.absolute {
+		let base = if m.absolute {
 			m.abs_pitch + self.bend
 		} else {
 			m.key as f32 + self.bend + if self.member(m.channel as i32) { self.chan_bend[m.channel as usize] } else { 0.0 }
-		}
+		};
+		base + m.note_bend
 	}
 	fn set_pitch(&mut self, s: usize) {
 		self.slot[s].pitch = self.pitch_of(s);
@@ -544,6 +554,9 @@ impl<const NOTES: usize> Decoder<NOTES> {
 					}
 					h.zone_configured(ch, d2 as i32);
 				}
+			} else if d1 == 16 && channel == 0 {
+				// AWVA motion on the lower-zone master. Zero is rest.
+				h.set_accel(1.0 + 1.4 * (d2 as f32 * (1.0 / 127.0)));
 			} else if d1 == 64 {
 				h.set_sustain(d2 as f32 * (1.0f32 / 127.0f32));
 			}
@@ -566,6 +579,7 @@ impl<const NOTES: usize> Decoder<NOTES> {
 			return;
 		}
 		let note_data = op == OP_NOTE_ON
+			|| op == OP_PER_NOTE_PITCH_BEND
 			|| op == OP_POLY_PRESSURE
 			|| op == OP_CHANNEL_PRESSURE
 			|| op == OP_REGISTERED_PNC
@@ -581,6 +595,14 @@ impl<const NOTES: usize> Decoder<NOTES> {
 				OP_POLY_PRESSURE => self.pressure(channel as i32, d1 as i32, unsigned32(w1, self.range[ch])),
 				OP_CHANNEL_PRESSURE => self.pressure(channel as i32, -1, unsigned32(w1, self.range[ch])),
 				OP_PITCH_BEND => self.bend_member(h, ch, bipolar32(w1, 1.0)),
+				OP_PER_NOTE_PITCH_BEND => {
+					let s = self.find(channel as i32, d1 as i32);
+					if s >= 0 {
+						let s = s as usize;
+						self.slot[s].note_bend = bipolar32(w1, self.note_bend_range[ch] as f64);
+						self.set_pitch(s);
+					}
+				}
 				OP_REGISTERED_PNC => {
 					if d2 == RPNC_PITCH {
 						// Pitch 7.25: the note's absolute pitch
@@ -634,6 +656,8 @@ impl<const NOTES: usize> Decoder<NOTES> {
 					self.set_members(top);
 				}
 				h.zone_configured(ch, top);
+			} else if d1 == 0 && i7 == 7 {
+				self.note_bend_range[ch] = pitch725(w1);
 			}
 		} else if op == OP_ASSIGNABLE_CONTROLLER && d1 == 0 {
 			if i7 == AC_SENSOR_RANGE {
@@ -644,6 +668,8 @@ impl<const NOTES: usize> Decoder<NOTES> {
 			} else if (AC_SPIN..AC_SPIN + 3).contains(&i7) {
 				h.set_spin((i7 - AC_SPIN) as usize, bipolar32(w1, 1.0));
 			}
+		} else if op == OP_CONTROL_CHANGE && d1 == 16 && channel == 0 {
+			h.set_accel(1.0 + 1.4 * unsigned32(w1, 1.0));
 		} else if op == OP_CONTROL_CHANGE && d1 == 64 {
 			h.set_sustain(unsigned32(w1, 1.0));
 		} else if op == OP_PITCH_BEND {
@@ -713,6 +739,7 @@ impl<const NOTES: usize> Decoder<NOTES> {
 			m.key = key as u8;
 			m.age = self.age;
 			m.absolute = false;
+			m.note_bend = 0.0;
 			m.own_timbre = false;
 			m.sensor = false;
 			m.pressure = self.chan_pres_set[ch]; // MPE: the pressure sent before the Note On
@@ -869,6 +896,7 @@ mod tests {
 		assert_eq!(poly_pressure(0, 64, 0x8000_0000), [0x40a0_4000, 0x8000_0000, 0, 0]);
 		assert_eq!(channel_pressure(1, 7), [0x40d1_0000, 7, 0, 0]);
 		assert_eq!(pitch_bend(2, 0x8000_0000), [0x40e2_0000, 0x8000_0000, 0, 0]);
+		assert_eq!(per_note_pitch_bend(2, 64, 0x8000_0000), [0x4062_4000, 0x8000_0000, 0, 0]);
 		assert_eq!(note_pitch(0, 64, to_pitch725(64.5)), [0x4000_4003, 0x8100_0000, 0, 0]);
 		assert_eq!(registered_per_note(0, 64, RPNC_BRIGHTNESS, 1), [0x4000_404a, 1, 0, 0]);
 		assert_eq!(assignable_per_note(0, 64, APNC_TIMBRE, 1), [0x4010_4002, 1, 0, 0]);
@@ -917,6 +945,34 @@ mod tests {
 		d.packet(&mut h, &message(OP_REGISTERED_CONTROLLER, 3, 0, 0, (12 << 25) | (50 << 18)));
 		assert_eq!(h.range, 12.0 + 50.0 * 0.01f32);
 		assert_eq!(words(0x4000_0000), 2);
+	}
+
+	#[test]
+	fn midi2_per_note_bend_follows_the_note_without_restarting_it() {
+		let mut d = decoder();
+		let mut h = Rec::default();
+		for packet in [
+			[0x4020_0007, to_pitch725(2.5)], // per-note sensitivity on channel 1
+			[0x4090_3c00, 0xffff_0000],
+			[0x4090_4000, 0xffff_0000],
+			[0x4091_3c00, 0xffff_0000],
+			[0x4060_3c00, 0xffff_ffff],        // full up
+			[0x4061_3c00, 0x4000_0000],        // half down at the default ±48 on channel 2
+			[0x4000_3c03, to_pitch725(60.25)], // tune while bent
+			[0x40e0_0000, 0xc000_0000],        // instrument +1
+		] {
+			d.packet(&mut h, &packet);
+			d.flush(&mut h);
+		}
+		assert_eq!(h.started.len(), 3);
+		assert_eq!((d.controls(0).pitch, d.controls(1).pitch, d.controls(2).pitch), (63.75, 65.0, 37.0));
+		d.packet(&mut h, &[0x4060_3c00, 0x8000_0000]); // centre, tuning still applies
+		assert_eq!(d.controls(0).pitch, 61.25);
+		d.packet(&mut h, &[0x4060_3c00, 0]);
+		assert_eq!(d.controls(0).pitch, 58.75);
+		d.packet(&mut h, &[0x4080_3c00, 0]);
+		d.packet(&mut h, &[0x4090_3c00, 0xffff_0000]);
+		assert_eq!(d.controls(0).pitch, 61.0); // a new note starts unbent
 	}
 
 	#[test]
